@@ -18,7 +18,7 @@
     "test": "pnpm build && vitest run"
   },
   "peerDependencies": {
-    "nexus-terminal": "^1.2.0"
+    "nexus-terminal": "^0.0.1"
   },
   "nexus": {
     "kind": "application",

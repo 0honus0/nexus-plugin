@@ -36,7 +36,7 @@
     "kysely": "^0.29.9",
     "markdown-it": "^15.0.3",
     "monaco-editor": "0.57.0",
-    "nexus-terminal": "file:vendor/nexus-terminal-1.2.0.tgz",
+    "nexus-terminal": "file:vendor/nexus-terminal-0.0.1.tgz",
     "openid-client": "6.9.0",
     "p-queue": "^9.3.5",
     "papaparse": "^5.7.1",

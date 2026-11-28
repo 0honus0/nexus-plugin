@@ -7,7 +7,7 @@
     "dist"
   ],
   "peerDependencies": {
-    "nexus-terminal": "^1.0.0"
+    "nexus-terminal": "^0.0.1"
   },
   "nexus": {
     "kind": "extension",

@@ -266,8 +266,8 @@ importers:
         specifier: 0.57.0
         version: 0.57.0
       nexus-terminal:
-        specifier: file:vendor/nexus-terminal-1.2.0.tgz
-        version: file:vendor/nexus-terminal-1.2.0.tgz(@lucide/vue@1.72.0(vue@3.5.45(typescript@6.0.3)))(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(interactjs@1.10.28)(kysely@0.29.9)(motion-v@2.12.0(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3)))(neverthrow@8.2.0)(reka-ui@2.11.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3))(zod@4.6.7)
+        specifier: file:vendor/nexus-terminal-0.0.1.tgz
+        version: file:vendor/nexus-terminal-0.0.1.tgz(@lucide/vue@1.72.0(vue@3.5.45(typescript@6.0.3)))(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(interactjs@1.10.28)(kysely@0.29.9)(motion-v@2.12.0(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3)))(neverthrow@8.2.0)(reka-ui@2.11.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3))(zod@4.6.7)
       openid-client:
         specifier: 6.9.0
         version: 6.9.0
@@ -1599,9 +1599,9 @@ packages:
     resolution: {integrity: sha512-kOCT/1MCPAxY5iUV3wytNFUMUolzuwd/VF/1KCx7kf6CutrOsTie+84zTGTpgQycjvfLdBBdvBvFLqFD2c0wkQ==}
     engines: {node: '>=18'}
 
-  nexus-terminal@file:vendor/nexus-terminal-1.2.0.tgz:
-    resolution: {integrity: sha512-H/HEvbHrUDhrSwCMQJEbHq9anhuHfX3lIc61oOvLZiRKEbnPp51ssD6AAXXw7cE/35foFQo+5LYMSSPXmz8Q3w==, tarball: file:vendor/nexus-terminal-1.2.0.tgz}
-    version: 1.2.0
+  nexus-terminal@file:vendor/nexus-terminal-0.0.1.tgz:
+    resolution: {integrity: sha512-BJP4CydMxHTW9ntrsbJr7bfviarvvzHIhr/X0syr3eHAqAhkBHme0/tcSr+8UHV16oKlgFys2g9KYZLx9CHWpw==, tarball: file:vendor/nexus-terminal-0.0.1.tgz}
+    version: 0.0.1
     engines: {node: '>=26.13.1'}
     peerDependencies:
       '@lucide/vue': 1.72.0
@@ -3221,7 +3221,7 @@ snapshots:
     optionalDependencies:
       '@rollup/rollup-linux-x64-gnu': 4.68.5
 
-  nexus-terminal@file:vendor/nexus-terminal-1.2.0.tgz(@lucide/vue@1.72.0(vue@3.5.45(typescript@6.0.3)))(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(interactjs@1.10.28)(kysely@0.29.9)(motion-v@2.12.0(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3)))(neverthrow@8.2.0)(reka-ui@2.11.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3))(zod@4.6.7):
+  nexus-terminal@file:vendor/nexus-terminal-0.0.1.tgz(@lucide/vue@1.72.0(vue@3.5.45(typescript@6.0.3)))(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(interactjs@1.10.28)(kysely@0.29.9)(motion-v@2.12.0(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3)))(neverthrow@8.2.0)(reka-ui@2.11.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3))(zod@4.6.7):
     dependencies:
       '@lucide/vue': 1.72.0(vue@3.5.45(typescript@6.0.3))
       '@types/express': 5.0.6

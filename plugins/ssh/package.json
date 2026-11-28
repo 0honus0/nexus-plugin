@@ -12,7 +12,7 @@
     }
   },
   "peerDependencies": {
-    "nexus-terminal": "^1.2.0"
+    "nexus-terminal": "^0.0.1"
   },
   "engines": {
     "node": ">=26.13.1"

@@ -1,6 +1,6 @@
 {
   "name": "@nexus-terminal/workspace",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "type": "module",
   "description": "SSH terminals, files, server status and quick commands",
   "files": [
@@ -29,7 +29,7 @@
     },
     "dependsOn": {
       "@nexus-terminal/credentials": "^0.0.1",
-      "@nexus-terminal/connections": "^0.0.1",
+      "@nexus-terminal/connections": "^0.0.1 || ^0.0.2",
       "@nexus-terminal/ssh": "^0.0.1",
       "@nexus-terminal/remote-tools": "^0.0.1"
     },

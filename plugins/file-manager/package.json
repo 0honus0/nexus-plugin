@@ -1,6 +1,6 @@
 {
   "name": "@nexus-terminal/file-manager",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "type": "module",
   "displayName": "File Manager",
   "description": "Browse and transfer files on saved SSH connections",
@@ -26,7 +26,7 @@
       "frontend": "dist/browser/index.js"
     },
     "dependsOn": {
-      "@nexus-terminal/workspace": "^0.0.1"
+      "@nexus-terminal/workspace": "^0.0.1 || ^0.0.2"
     },
     "i18n": {
       "zh-CN": {

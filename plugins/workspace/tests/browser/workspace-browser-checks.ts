@@ -68,7 +68,19 @@ export async function verifyWorkspaceAppearance(page: Page, workspace: Locator, 
 	await workspace.getByRole('button', { name: 'Terminal settings', exact: true }).click();
 	const settings = page.getByRole('dialog', { name: 'Terminal settings', exact: true });
 	const terminal = workspace.locator('.workspace-terminal-frame');
-	await settings.getByRole('tab', { name: 'Colors', exact: true }).click();
+	const colorsTab = settings.getByRole('tab', { name: 'Colors', exact: true });
+	await expect(colorsTab).toHaveCSS('font-size', '13px');
+	await settings.evaluate((element) => element.style.setProperty('--ui-dialog-width', '360px'));
+	const tabs = settings.getByRole('tab');
+	await expect(tabs).toHaveCount(4);
+	for (const tab of await tabs.all()) {
+		await expect(tab).toHaveCSS('font-size', '0px');
+		await expect(tab.locator('svg')).toBeVisible();
+	}
+	await colorsTab.click();
+	await expect(colorsTab).toHaveAttribute('aria-selected', 'true');
+	await settings.evaluate((element) => element.style.removeProperty('--ui-dialog-width'));
+	await expect(colorsTab).toHaveCSS('font-size', '13px');
 	const colors = settings.locator('.workspace-theme-panel');
 	await expect(colors.locator('.workspace-theme-card')).toHaveCount(403);
 	await colors.getByRole('button', { name: 'Apply theme · Dracula', exact: true }).click();
@@ -627,6 +639,10 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 			const status = page.getByRole('dialog', { name: 'Server status', exact: true });
 			await expect(status.locator('.workspace-status-panel')).toHaveAttribute('data-status-scale', '1.20');
 			await expect(status.locator('.metric-row')).toHaveCount(5);
+			await expect(status.locator('.monitor-header > strong')).toBeHidden();
+			await expect(
+				status.getByRole('button', { name: 'Copy server address: sdk-repository.test' }),
+			).toBeVisible();
 			await status.getByRole('button', { name: 'Close', exact: true }).click();
 		}
 		expect(
@@ -703,6 +719,22 @@ export async function verifyWorkspaceSessionPresentation(
 	const suspendedWidth = await width();
 	const fontSize = await terminalRows.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
 	await active.locator('.workspace-terminal').dispatchEvent('wheel', { ctrlKey: true, deltaY: -90 });
+	await expect(terminalRows).toHaveCSS('font-size', `${fontSize + 1}px`);
+	const surface = active.locator('.workspace-surface');
+	const viewport = page.viewportSize()!;
+
+	const savedFont = async (profile: 'compact' | 'wide') =>
+		WorkspaceLayoutResponseSchema.parse(await host.json(base + '/layouts/' + profile)).layout?.scales?.terminal;
+
+	await expect.poll(() => savedFont('wide')).toBe(fontSize + 1);
+	await page.setViewportSize({ width: 390, height: viewport.height });
+	await expect(surface).toHaveAttribute('data-profile', 'compact');
+	await expect(terminalRows).toHaveCSS('font-size', `${fontSize}px`);
+	await active.locator('.workspace-terminal').dispatchEvent('wheel', { ctrlKey: true, deltaY: 90 });
+	await expect(terminalRows).toHaveCSS('font-size', `${fontSize - 1}px`);
+	await expect.poll(() => savedFont('compact')).toBe(fontSize - 1);
+	await page.setViewportSize(viewport);
+	await expect(surface).toHaveAttribute('data-profile', 'wide');
 	await expect(terminalRows).toHaveCSS('font-size', `${fontSize + 1}px`);
 	const markPath = base + '/sessions/' + session.id + '/mark';
 

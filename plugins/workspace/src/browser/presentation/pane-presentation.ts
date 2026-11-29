@@ -17,7 +17,7 @@ export interface PanePresentation {
 export const panePresentationKey: InjectionKey<{
 	scales: Partial<Record<WorkspacePane, number>>;
 	defaultScale(id: WorkspacePane): number | undefined;
-	changed(): void;
+	changed(id: WorkspacePane): void;
 }> = Symbol('pane-presentation');
 
 /** Pane zoom changes content only. Container queries own responsive geometry;
@@ -41,7 +41,7 @@ export function usePanePresentation(target: Ref<HTMLElement | undefined>, defini
 			if (next === scale.value) return;
 			if (host) {
 				host.scales[definition.id] = next;
-				host.changed();
+				host.changed(definition.id);
 			} else fallback.value = next;
 		},
 	});

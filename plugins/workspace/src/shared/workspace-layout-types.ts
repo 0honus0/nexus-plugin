@@ -79,7 +79,11 @@ export const WorkspaceDockSchema = z
 	})
 	.transform((value) => value as unknown as SerializedDockview);
 
-const PaneScalesSchema = z.object({ status: PaneScaleSchema.optional(), files: PaneScaleSchema.optional() });
+const PaneScalesSchema = z.object({
+	terminal: z.number().min(8).max(40).optional(),
+	status: PaneScaleSchema.optional(),
+	files: PaneScaleSchema.optional(),
+});
 
 export const WorkspaceLayoutSchema = z.object({
 	version: z.literal(4),
@@ -100,7 +104,7 @@ export const WorkspaceSessionPresentationSchema = z.partialRecord(
 		sizes: z
 			.record(z.string().max(48), z.number().min(0).max(1))
 			.refine((sizes) => Object.keys(sizes).length <= 32),
-		scales: PaneScalesSchema.extend({ terminal: z.number().min(8).max(40).optional() }),
+		scales: PaneScalesSchema,
 	}),
 );
 

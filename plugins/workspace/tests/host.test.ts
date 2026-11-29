@@ -423,6 +423,24 @@ it('installs and opens Workspace, confirms a host key and streams terminal and f
 	await browserExpect(workspace.locator('.xterm')).toBeVisible();
 	expect((await appearanceReload).status()).toBe(200);
 	await browserExpect(workspace.locator('.workspace-file-list')).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, 0)');
+	const reconnectedSurface = workspace.locator('.workspace-surface');
+	const reconnectedRows = reconnectedSurface.locator('.xterm-rows');
+	const viewport = page.viewportSize()!;
+
+	const savedFont = async (profile: 'compact' | 'wide') => {
+		const { layout } = WorkspaceLayoutResponseSchema.parse(await host.json(base + '/layouts/' + profile));
+		expect(layout?.scales?.terminal).toBeTypeOf('number');
+		return layout?.scales?.terminal;
+	};
+
+	const wideFont = await savedFont('wide');
+	const compactFont = await savedFont('compact');
+	expect(wideFont).not.toEqual(compactFont);
+	await browserExpect(reconnectedRows).toHaveCSS('font-size', `${wideFont}px`);
+	await page.setViewportSize({ width: 390, height: viewport.height });
+	await browserExpect(reconnectedSurface).toHaveAttribute('data-profile', 'compact');
+	await browserExpect(reconnectedRows).toHaveCSS('font-size', `${compactFont}px`);
+	await page.setViewportSize(viewport);
 
 	await setEnabled(host, '@nexus-terminal/connections', false);
 	await browserExpect(workspace).toBeVisible();

@@ -143,7 +143,7 @@
 		onFontSizeChange(size) {
 			if (!presentation) return;
 			presentation.scales.terminal = size;
-			presentation.changed();
+			presentation.changed('terminal');
 		},
 
 		resize,

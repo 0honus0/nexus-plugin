@@ -3,6 +3,7 @@ import { useClipboard, useEventListener, useResizeObserver, useDocumentVisibilit
 import { useInputScale } from '../input/input-scale-api.js';
 import { useInputGestures } from '../input/input-gesture-api.js';
 import type { Terminal } from '@xterm/xterm';
+import { defaultTerminalFontSize } from '../../shared/workspace-terminal-types';
 import { createTerminalSelection } from './terminal-selection';
 type Point = { x: number; y: number };
 
@@ -18,7 +19,7 @@ export function useTerminalInteractions(options: {
 	onPaste?(): void;
 	report(code: string): void;
 }) {
-	const size = ref(options.fontSize?.() ?? 13),
+	const size = ref(options.fontSize?.() ?? defaultTerminalFontSize),
 		menu = ref<Point>(),
 		selected = ref(false);
 	const selection = createTerminalSelection(options.terminal, () => options.frame.value);

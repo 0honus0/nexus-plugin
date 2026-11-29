@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
-export const terminalFontFamily = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+export const terminalFontFamily = 'Consolas, "Courier New", monospace, "Microsoft YaHei", "微软雅黑"';
+
+export const defaultTerminalFontSize = 14;
 
 export const TerminalFontSizeSchema = z.number().int().min(8).max(40);
 
@@ -14,7 +16,10 @@ const color = z.string().regex(/^#[0-9a-f]{6}$/i);
 /** Workspace-owned display preferences. Width profiles describe available app space, never device identity. */
 export const TerminalDisplaySchema = z.strictObject({
 	fontFamily: z.string().trim().min(1).max(500).default(terminalFontFamily),
-	fontSizes: TerminalFontSizesSchema.default(() => ({ compact: 13, wide: 13 })),
+	fontSizes: TerminalFontSizesSchema.default(() => ({
+		compact: defaultTerminalFontSize,
+		wide: defaultTerminalFontSize,
+	})),
 	stroke: z
 		.strictObject({
 			enabled: z.boolean().default(false),

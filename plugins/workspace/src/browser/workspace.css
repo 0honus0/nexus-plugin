@@ -28,9 +28,10 @@
 	overflow: hidden;
 }
 .workspace-terminal .xterm {
+	box-sizing: border-box;
 	height: 100%;
-	/* FitAddon measures xterm's padding; keep text inset without insetting its scrollbar. */
-	padding: 8px 0 8px 10px;
+	/* FitAddon includes this inset when measuring the cell grid. */
+	padding: 4px 5px 3px;
 }
 /* xterm owns a 14px scroll/drag target. Paint a 6px rounded thumb inside it
  * without changing the library's geometry or coupling it to the host palette. */
@@ -819,16 +820,23 @@
 .workspace-navigation[data-placement='bottom'] {
 	order: 5;
 	align-items: stretch;
+	justify-content: center;
+	gap: 5px;
 	border-top: 1px solid var(--ui-border);
 	border-bottom: 0;
-	padding-block: 4px max(4px, env(safe-area-inset-bottom));
+	padding: 2px 8px max(2px, env(safe-area-inset-bottom));
 }
 .workspace-navigation[data-placement='bottom'] .ui-button {
-	--ui-button-height: 36px;
+	--ui-button-height: 30px;
 	--ui-button-border: color-mix(in srgb, var(--ui-border) 65%, transparent);
 	--ui-button-hover-border: var(--ui-border);
 	flex: 1 1 0;
 	min-width: 0;
+	max-width: 80px;
+}
+.workspace-navigation[data-placement='bottom'] .ui-button svg {
+	width: 15px;
+	height: 15px;
 }
 .workspace-navigation[data-placement='bottom'] [aria-pressed='true'] {
 	--ui-button-border: color-mix(in srgb, var(--ui-primary) 32%, var(--ui-border));
@@ -869,6 +877,39 @@
 	flex: 1;
 	min-height: 0;
 	min-width: 0;
+}
+@media (max-width: 699px) {
+	.workspace-tool-sheet :is(.workspace-file-header, .workspace-quick-controls) {
+		--workspace-control-height: 29px;
+		padding-block: 5px;
+	}
+	.workspace-tool-sheet .workspace-file-tools {
+		gap: 4px;
+	}
+	.workspace-tool-sheet .workspace-quick-title {
+		display: none;
+	}
+	.workspace-tool-sheet .workspace-quick-controls .workspace-panel-primary {
+		margin-inline-start: auto;
+	}
+	.workspace-tool-sheet .workspace-file-upload-label {
+		display: none;
+	}
+	.workspace-tool-sheet .workspace-file-tools .workspace-file-upload {
+		--ui-button-padding-inline: 0px;
+	}
+	.workspace-tool-sheet .status-surface .monitor-header {
+		padding-block: calc(4px / var(--status-scale, 1)) 0;
+		border-bottom: 0;
+		background: transparent;
+	}
+	.workspace-tool-sheet .status-surface .monitor-header > strong,
+	.workspace-tool-sheet .status-surface .monitor-header:not(:has(.live-state)) {
+		display: none;
+	}
+	.workspace-tool-sheet .status-surface .monitor-header .live-state {
+		margin-left: 0;
+	}
 }
 .workspace-keyboard {
 	width: 100%;
@@ -1306,6 +1347,7 @@
 	background: #000;
 }
 .workspace-appearance-tabs {
+	container: workspace-appearance / inline-size;
 	display: flex;
 	flex-direction: column;
 	width: 100%;
@@ -1315,6 +1357,18 @@
 .workspace-appearance-tabs > .ui-tabs__list {
 	margin: 10px 14px 0;
 	flex: none;
+}
+@container workspace-appearance (max-width: 440px) {
+	.workspace-appearance-tabs > .ui-tabs__list .ui-tabs__trigger {
+		min-width: 0;
+		gap: 0;
+		padding-inline: 6px;
+		/* Keep the tab label available to assistive technology. */
+		font-size: 0;
+	}
+	.workspace-appearance-tabs > .ui-tabs__list .ui-tabs__trigger > svg {
+		flex: none;
+	}
 }
 .workspace-appearance-tabs > .ui-tabs__panels {
 	flex: 1;

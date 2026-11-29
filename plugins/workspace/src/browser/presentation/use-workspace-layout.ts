@@ -70,8 +70,8 @@ export function useWorkspaceLayout(props: {
 
 		defaultScale: (id) => config.value.defaultScales?.[id],
 
-		changed: () => {
-			if (props.active) capture();
+		changed: (id) => {
+			if (props.active) capture(false, id);
 		},
 	});
 
@@ -113,7 +113,7 @@ export function useWorkspaceLayout(props: {
 		);
 	}
 
-	function capture(force = false) {
+	function capture(force = false, changedScale?: WorkspacePane) {
 		if (
 			!api.value ||
 			!api.value.width ||
@@ -137,16 +137,20 @@ export function useWorkspaceLayout(props: {
 			const structure = dockStructure(dock, tools);
 			const structureChanged = structure !== currentStructure;
 			const sizesChanged = !gridResized && !sameDockSizes(sizes, currentSizes);
-			if (!force && !structureChanged && !sizesChanged) return;
-			const value = WorkspaceLayoutSchema.parse({
-				version: 4,
-				scales: shared.values.get(currentProfile)?.value.scales,
-				tools,
-				locked: true,
-				dock,
-			});
-			currentStructure = structure;
-			currentSizes = sizes;
+			const layoutChanged = force || structureChanged || sizesChanged;
+			const saved = shared.values.get(currentProfile)?.value;
+			const terminalChanged = changedScale === 'terminal' && saved?.scales?.terminal !== scales.terminal;
+			if (!layoutChanged && !terminalChanged) return;
+			const savedScales = terminalChanged ? { ...saved?.scales, terminal: scales.terminal } : saved?.scales;
+			const value = WorkspaceLayoutSchema.parse(
+				!layoutChanged && saved
+					? { ...saved, scales: savedScales }
+					: { version: 4, scales: savedScales, tools, locked: true, dock },
+			);
+			if (layoutChanged) {
+				currentStructure = structure;
+				currentSizes = sizes;
+			}
 			shared.update(currentProfile, value, owner, force || structureChanged);
 			appliedStructureRevision = shared.values.get(currentProfile)?.structureRevision;
 		} catch (cause) {
@@ -227,6 +231,8 @@ export function useWorkspaceLayout(props: {
 		const local = presentation[target];
 		for (const id of Object.keys(scales) as WorkspacePane[]) delete scales[id];
 		Object.assign(scales, local?.scales ?? saved?.scales ?? {});
+		if (scales.terminal === undefined && saved?.scales?.terminal !== undefined)
+			scales.terminal = saved.scales.terminal;
 		// Editing is temporary UI state; reopening a session always uses normal mode.
 		locked.value = true;
 		// Restore persisted tools per profile; transient tools keep their live state and drafts.

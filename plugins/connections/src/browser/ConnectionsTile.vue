@@ -79,7 +79,7 @@
 					}}</strong>
 				</span>
 			</span>
-			<span class="connections-tile__bar" aria-hidden="true">
+			<span v-if="shape !== 'tall'" class="connections-tile__bar" aria-hidden="true">
 				<span
 					v-for="seg in segments"
 					:key="seg.type"
@@ -308,32 +308,51 @@
 		font-size: 11px;
 	}
 
-	/* 1×2 Tall：图例纵向排列，标签居左、数量居右 */
+	/* 1×2、1×3：总数紧接标题，三个协议均分剩余高度。 */
 	.connections-tile[data-shape='tall'] :deep(.ui-action-card__content) {
-		padding: 12px 11px;
+		grid-template-rows: auto auto minmax(0, 1fr);
+		padding: 12px clamp(7px, 10cqi, 14px);
+		row-gap: 8px;
 	}
 	.connections-tile[data-shape='tall'] .connections-tile__header > svg {
 		display: none;
 	}
 	.connections-tile[data-shape='tall'] .connections-tile__total {
-		flex-direction: column;
-		gap: 2px;
+		flex-wrap: wrap;
+		gap: 2px 5px;
 	}
 	.connections-tile[data-shape='tall'] .connections-tile__total strong {
-		font-size: clamp(12px, min(30cqi, calc(120cqi / max(2, var(--count-characters)))), 30px);
+		font-size: clamp(12px, min(30cqi, calc(105cqi / max(2, var(--count-characters)))), 32px);
+	}
+	.connections-tile[data-shape='tall'] .connections-tile__total > span {
+		font-size: 10.5px;
+	}
+	.connections-tile[data-shape='tall'] .connections-tile__summary {
+		grid-template-rows: minmax(0, 1fr);
+		min-height: 0;
 	}
 	.connections-tile[data-shape='tall'] .connections-tile__groups {
 		grid-template-columns: minmax(0, 1fr);
-		gap: 6px;
+		grid-template-rows: repeat(3, minmax(0, 1fr));
+		gap: 0;
+		border-block-start: 1px solid color-mix(in srgb, var(--_ink) 14%, transparent);
 	}
 	.connections-tile[data-shape='tall'] .connections-tile__group {
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
+		gap: 4px;
+	}
+	.connections-tile[data-shape='tall'] .connections-tile__group + .connections-tile__group {
+		border-block-start: 1px solid color-mix(in srgb, var(--_ink) 9%, transparent);
+	}
+	.connections-tile[data-shape='tall'] .connections-tile__group-label {
+		gap: 4px;
 	}
 	.connections-tile[data-shape='tall'] .connections-tile__group > strong {
+		flex: none;
 		padding: 0;
-		font-size: 12.5px;
+		font-size: clamp(8px, calc(95cqi / max(2, var(--count-characters))), 14px);
 	}
 
 	@container (max-width: 138px) {
@@ -377,13 +396,6 @@
 			flex-direction: column-reverse;
 			align-items: flex-start;
 			gap: 2px;
-		}
-		.connections-tile[data-shape='tall'] .connections-tile__group {
-			flex-direction: column;
-			align-items: flex-start;
-		}
-		.connections-tile[data-shape='tall'] .connections-tile__proto-dot {
-			display: none;
 		}
 	}
 </style>

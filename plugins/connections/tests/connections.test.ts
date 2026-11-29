@@ -131,6 +131,23 @@ test(
 		expect(wideCountOffsets[1]).toEqual(wideCountOffsets[0]);
 
 		await sizeButton.click();
+		await size.getByRole('button', { name: '1 × 2', exact: true }).click();
+		await size.getByRole('button', { name: 'Close application' }).click();
+		const tallRowHeights: number[] = [];
+		for (const height of [2, 3]) {
+			if (height === 3) await tile.getByRole('button', { name: 'Move Connections' }).press('Shift+ArrowDown');
+			await expect(sizeButton).toHaveText('1 × ' + height);
+			await expect(tile.locator('.connections-tile')).toHaveAttribute('data-shape', 'tall');
+			const groups = tile.locator('.connections-tile__group');
+			await expect(groups).toHaveCount(3);
+			await expect(tile.locator('.connections-tile__bar')).toHaveCount(0);
+			const heights = await groups.evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
+			expect(Math.max(...heights) - Math.min(...heights)).toBeLessThan(0.1);
+			tallRowHeights.push(heights[0]);
+		}
+		expect(tallRowHeights[1]).toBeGreaterThan(tallRowHeights[0]);
+
+		await sizeButton.click();
 		await size.getByRole('button', { name: '1 × 1', exact: true }).click();
 		await size.getByRole('button', { name: 'Close application' }).click();
 		await page.locator('.dock-reveal').evaluate((button: HTMLElement) => button.click());

@@ -8,10 +8,11 @@
 .status-surface {
 	container: status-content / size;
 	--status-text: var(--ui-text);
-	--status-muted: var(--ui-muted);
+	--status-muted: color-mix(in srgb, var(--ui-muted) 76%, var(--status-text));
 	--status-border: var(--ui-border);
 	--status-card: var(--ui-surface);
-	--status-fill-strength: 55%;
+	--status-fill-strength: 58%;
+	--status-fill-label: var(--status-text);
 	--status-download: var(--ui-success);
 	--status-upload: var(--ui-primary);
 	--status-danger: var(--ui-danger);
@@ -23,9 +24,10 @@
 	color: var(--status-text);
 	background: transparent;
 }
-:global(:root[data-ui-mode='dark']:not([data-ui-theme-mode='light'])) .status-surface,
-:global(:root[data-ui-theme-mode='dark']) .status-surface {
-	--status-fill-strength: 46%;
+:global(html[data-ui-mode='dark']:not([data-ui-theme-mode='light']) .status-surface),
+:global(html[data-ui-theme-mode='dark'] .status-surface) {
+	--status-fill-strength: 72%;
+	--status-fill-label: color-mix(in srgb, var(--status-card) 65%, black);
 }
 .status-loading {
 	display: flex;
@@ -311,9 +313,9 @@ button.live-state:focus-visible {
 	min-height: 0;
 	padding: min(0.38rem, 0.9cqh) min(0.55rem, 3.2cqw) min(0.4rem, 0.95cqh) min(0.6rem, 3.6cqw);
 	overflow: hidden;
-	border: calc(1px / var(--status-scale, 1)) solid color-mix(in srgb, var(--metric-tone) 20%, var(--status-border));
+	border: calc(1px / var(--status-scale, 1)) solid color-mix(in srgb, var(--metric-tone) 29%, var(--status-border));
 	border-radius: calc(8px / var(--status-scale, 1));
-	background: color-mix(in srgb, var(--metric-tone) 7%, var(--status-card));
+	background: color-mix(in srgb, var(--metric-tone) 9%, var(--status-card));
 	box-shadow: none;
 	color: inherit;
 	font: inherit;
@@ -348,7 +350,7 @@ button.live-state:focus-visible {
 	max-height: 100%;
 	min-height: 0;
 	border-radius: calc(6px / var(--status-scale, 1));
-	background: color-mix(in srgb, currentColor 17%, transparent);
+	background: color-mix(in srgb, currentColor 22%, transparent);
 	color: var(--metric-tone);
 }
 .metric-icon svg,
@@ -448,7 +450,7 @@ button.live-state:focus-visible {
 	top: 50%;
 	left: var(--metric-value, 0%);
 	padding-right: calc(7px / var(--status-scale, 1));
-	color: var(--status-text);
+	color: var(--status-fill-label);
 	font-size: 0.63em;
 	font-variant-numeric: tabular-nums;
 	font-weight: 700;
@@ -462,7 +464,7 @@ button.live-state:focus-visible {
 .metric-track.is-low .metric-track-label {
 	padding-right: 0;
 	padding-left: calc(7px / var(--status-scale, 1));
-	color: color-mix(in srgb, var(--status-text) 68%, transparent);
+	color: var(--status-muted);
 	transform: translate(0, -50%);
 }
 .monitor-content:not(.has-history) .network-row .metric-body {

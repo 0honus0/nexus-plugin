@@ -328,6 +328,46 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 		}
 		await expect.poll(geometry).toEqual(original);
 	}
+	const statusGrip = workspace.locator('.workspace-pane-grip').filter({ hasText: 'Server status' });
+	const commandsGrip = workspace.locator('.workspace-pane-grip').filter({ hasText: 'Quick commands' });
+	const statusGripBounds = (await statusGrip.boundingBox())!;
+	const commandsGripBounds = (await commandsGrip.boundingBox())!;
+	const statusIsAbove = statusGripBounds.y < commandsGripBounds.y;
+	const dragStart = statusIsAbove ? statusGripBounds : commandsGripBounds;
+	const targetGrip = statusIsAbove ? commandsGrip : statusGrip;
+	const targetGripBounds = (await targetGrip.boundingBox())!;
+	const lowerContent = workspace
+		.locator('.dv-groupview')
+		.filter({
+			has: page
+				.locator('.workspace-pane-grip')
+				.filter({ hasText: statusIsAbove ? 'Quick commands' : 'Server status' }),
+		})
+		.locator('.dv-content-container');
+	const dropBounds = (await lowerContent.boundingBox())!;
+	await page.mouse.move(dragStart.x + dragStart.width / 2, dragStart.y + dragStart.height / 2);
+	await page.mouse.down();
+	try {
+		for (const fraction of [0.1, 0.9]) {
+			await page.mouse.move(targetGripBounds.x + targetGripBounds.width * fraction, targetGripBounds.y + 12, {
+				steps: 15,
+			});
+			await expect(preview).toHaveCount(0);
+		}
+		await page.mouse.move(dropBounds.x + dropBounds.width / 2, dropBounds.y + dropBounds.height * 0.72, {
+			steps: 15,
+		});
+		await expect(workspace.locator('.dv-drop-target-selection.dv-drop-target-bottom:visible')).toHaveCount(1);
+	} finally {
+		await page.mouse.up();
+	}
+	await expect
+		.poll(async () => (await statusGrip.boundingBox())!.y > (await commandsGrip.boundingBox())!.y)
+		.toBe(statusIsAbove);
+	await layout.click();
+	await page.getByRole('menuitem', { name: 'Reset layout', exact: true }).click();
+	await expect.poll(geometry).toEqual(original);
+
 	// The terminal itself must move for a valid half-pane preview.
 	const profile = await workspace.locator('.workspace-surface').getAttribute('data-profile');
 	const layoutPath = base + '/layouts/' + profile;
@@ -513,13 +553,12 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 	await historyButton.click();
 	await expect(folder).toBeVisible();
 	const toolbar = files.locator('.workspace-file-tools');
-	await expect(toolbar.getByRole('button')).toHaveCount(9);
+	await expect(toolbar.getByRole('button')).toHaveCount(8);
 	for (const name of [
 		'Upload files',
 		'Refresh directory',
 		'Search this folder and subfolders',
 		'Sort files',
-		'List zoom (100%)',
 		'Show hidden files',
 		'Change terminal to this directory',
 		'Follow terminal directory',
@@ -527,15 +566,6 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 	]) {
 		await expect(toolbar.getByRole('button', { name, exact: true })).toHaveAttribute('title', name);
 	}
-	const listZoom = toolbar.getByRole('button', { name: /^List zoom/ });
-	const rowHeight = (await entry.boundingBox())!.height;
-	await listZoom.click();
-	await page.getByRole('menuitem', { name: '150%', exact: true }).click();
-	await expect.poll(async () => (await entry.boundingBox())!.height).toBeGreaterThan(rowHeight);
-	await expect(listZoom).toHaveAccessibleName('List zoom (150%)');
-	await listZoom.click();
-	await page.getByRole('menuitem', { name: '100%', exact: true }).click();
-	await expect.poll(async () => (await entry.boundingBox())!.height).toBe(rowHeight);
 	const follow = toolbar.getByRole('button', { name: 'Follow terminal directory', exact: true });
 	const refresh = toolbar.getByRole('button', { name: 'Refresh directory', exact: true });
 	const releaseFollow = Promise.withResolvers<void>();

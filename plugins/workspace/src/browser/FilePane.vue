@@ -11,7 +11,6 @@
 		Eye,
 		EyeOff,
 		ListFilter,
-		ZoomIn,
 		RefreshCw,
 		Upload,
 		Download,
@@ -92,13 +91,6 @@
 		showHidden = ref(false),
 		sort = ref('name');
 	const { scale: fileScale, style: fileScaleStyle, inputScale } = usePanePresentation(surface, filesPresentation);
-	const zoomItems = computed<UiMenuItem[]>(() =>
-		[65, 80, 100, 125, 150, 160].map((percent) => ({
-			id: String(percent),
-			label: `${percent}%`,
-			disabled: Math.round(fileScale.value * 100) === percent,
-		})),
-	);
 	usePinchZoom(surface, inputScale.beginPinch, inputScale.pinch);
 	const textClipboard = useClipboard({ legacy: true });
 	const selected = ref<string[]>([]),
@@ -285,7 +277,6 @@
 				},
 			});
 			if (opened) emit('fileOpened');
-			else await files.download(entry);
 		} catch (cause) {
 			client.report(cause);
 		}
@@ -558,114 +549,103 @@
 	>
 		<input ref="uploadInput" type="file" multiple hidden @change="uploadSelected" />
 		<div class="workspace-file-header workspace-panel-bar">
-			<WorkspacePathBar
-				:ctx="ctx"
-				:signal="signal"
-				:i18n="i18n"
-				:path="path"
-				:loaded="loaded"
-				:enabled="enabled"
-				:navigate="files.load"
-			/>
 			<div class="workspace-file-tools">
-				<template v-if="filesOnly || !searchExpanded">
+				<UiButton
+					class="workspace-file-upload workspace-panel-primary"
+					:appearance="filesOnly ? 'solid' : 'soft'"
+					:icon-only="!filesOnly"
+					tone="primary"
+					:aria-label="t('upload')"
+					:title="t('upload')"
+					:disabled="!enabled || !loaded || directoryChanging || busy"
+					@click="uploadInput?.click()"
+				>
+					<template #leading><Upload :size="16" /></template>
+					<span class="workspace-file-upload-label">{{ t('upload') }}</span>
+				</UiButton>
+				<div class="workspace-tool-group">
 					<UiButton
-						class="workspace-file-upload workspace-panel-primary"
-						:appearance="filesOnly ? 'solid' : 'soft'"
-						tone="primary"
-						:aria-label="t('upload')"
-						:title="t('upload')"
-						:disabled="!enabled || !loaded || directoryChanging || busy"
-						@click="uploadInput?.click()"
+						appearance="ghost"
+						icon-only
+						:aria-label="t('refreshFiles')"
+						:title="t('refreshFiles')"
+						:loading="showRefreshLoading"
+						loading-animation="spinner"
+						:disabled="!enabled"
+						@click="files.load()"
+						><RefreshCw :size="16"
+					/></UiButton>
+					<Teleport
+						v-if="!searchExpanded && (!filesOnly || searchDock)"
+						:to="searchDock"
+						:disabled="!filesOnly"
 					>
-						<template #leading><Upload :size="16" /></template>
-						<span class="workspace-file-upload-label">{{ t('upload') }}</span>
-					</UiButton>
-					<div class="workspace-tool-group">
 						<UiButton
+							ref="searchTrigger"
+							class="workspace-file-search-trigger"
 							appearance="ghost"
 							icon-only
-							:aria-label="t('refreshFiles')"
-							:title="t('refreshFiles')"
-							:loading="showRefreshLoading"
-							loading-animation="spinner"
-							:disabled="!enabled"
-							@click="files.load()"
-							><RefreshCw :size="16"
+							:aria-label="t('searchFiles')"
+							:title="t('searchFiles')"
+							:disabled="!enabled || !loaded"
+							@click="showSearch"
+							><Search :size="16"
 						/></UiButton>
-						<Teleport
-							v-if="!searchExpanded && (!filesOnly || searchDock)"
-							:to="searchDock"
-							:disabled="!filesOnly"
-						>
-							<UiButton
-								ref="searchTrigger"
-								class="workspace-file-search-trigger"
-								appearance="ghost"
-								icon-only
-								:aria-label="t('searchFiles')"
-								:title="t('searchFiles')"
-								:disabled="!enabled || !loaded"
-								@click="showSearch"
-								><Search :size="16"
-							/></UiButton>
-						</Teleport>
-					</div>
-					<div class="workspace-tool-group">
-						<UiDropdownMenu
-							:items="[
-								{ id: 'name', label: t('sortName') },
-								{ id: 'size', label: t('sortSize') },
-								{ id: 'modified', label: t('sortModified') },
-							]"
-							@select="sort = $event"
-							><UiButton appearance="ghost" icon-only :aria-label="t('sortFiles')" :title="t('sortFiles')"
-								><ListFilter :size="16" /></UiButton
-						></UiDropdownMenu>
-						<UiDropdownMenu :items="zoomItems" @select="inputScale.setScale(Number($event) / 100)">
-							<UiButton
-								appearance="ghost"
-								icon-only
-								:aria-label="t('fileZoom', { percent: Math.round(fileScale * 100) })"
-								:title="t('fileZoom', { percent: Math.round(fileScale * 100) })"
-								><ZoomIn :size="16"
-							/></UiButton>
-						</UiDropdownMenu>
-						<UiButton
-							appearance="ghost"
-							icon-only
-							:aria-label="t('showHidden')"
-							:title="t('showHidden')"
-							:aria-pressed="showHidden"
-							@click="showHidden = !showHidden"
-							><component :is="showHidden ? Eye : EyeOff" :size="16"
-						/></UiButton>
-					</div>
-					<div v-if="!filesOnly" class="workspace-tool-group">
-						<UiButton
-							appearance="ghost"
-							icon-only
-							:aria-label="t('filesMenu.terminalToFiles')"
-							:title="t('filesMenu.terminalToFiles')"
-							:loading="syncing === 'toTerminal'"
-							loading-animation="spinner"
-							:disabled="!enabled || !connected || !loaded || !!syncing"
-							@click="synchronize('toTerminal')"
-							><Terminal :size="16"
-						/></UiButton>
-						<UiButton
-							appearance="ghost"
-							icon-only
-							:aria-label="t('filesMenu.filesToTerminal')"
-							:title="t('filesMenu.filesToTerminal')"
-							:loading="syncing === 'fromTerminal'"
-							loading-animation="spinner"
-							:disabled="!enabled || !connected || !!syncing"
-							@click="synchronize('fromTerminal')"
-							><FolderSync :size="16"
-						/></UiButton>
-					</div>
-				</template>
+					</Teleport>
+				</div>
+				<div class="workspace-tool-group">
+					<UiDropdownMenu
+						:items="[
+							{ id: 'name', label: t('sortName') },
+							{ id: 'size', label: t('sortSize') },
+							{ id: 'modified', label: t('sortModified') },
+						]"
+						@select="sort = $event"
+						><UiButton appearance="ghost" icon-only :aria-label="t('sortFiles')" :title="t('sortFiles')"
+							><ListFilter :size="16" /></UiButton
+					></UiDropdownMenu>
+					<UiButton
+						appearance="ghost"
+						icon-only
+						:aria-label="t('showHidden')"
+						:title="t('showHidden')"
+						:aria-pressed="showHidden"
+						@click="showHidden = !showHidden"
+						><component :is="showHidden ? Eye : EyeOff" :size="16"
+					/></UiButton>
+				</div>
+				<div v-if="!filesOnly" class="workspace-tool-group">
+					<UiButton
+						appearance="ghost"
+						icon-only
+						:aria-label="t('filesMenu.terminalToFiles')"
+						:title="t('filesMenu.terminalToFiles')"
+						:loading="syncing === 'toTerminal'"
+						loading-animation="spinner"
+						:disabled="!enabled || !connected || !loaded || !!syncing"
+						@click="synchronize('toTerminal')"
+						><Terminal :size="16"
+					/></UiButton>
+					<UiButton
+						appearance="ghost"
+						icon-only
+						:aria-label="t('filesMenu.filesToTerminal')"
+						:title="t('filesMenu.filesToTerminal')"
+						:loading="syncing === 'fromTerminal'"
+						loading-animation="spinner"
+						:disabled="!enabled || !connected || !!syncing"
+						@click="synchronize('fromTerminal')"
+						><FolderSync :size="16"
+					/></UiButton>
+				</div>
+				<div class="workspace-tool-group">
+					<PathFavorites
+						:path="path"
+						:enabled="enabled && loaded"
+						:i18n="i18n"
+						@navigate="files.load($event)"
+					/>
+				</div>
 				<Teleport v-if="searchExpanded && (!filesOnly || searchDock)" :to="searchDock" :disabled="!filesOnly">
 					<form
 						class="workspace-file-search"
@@ -709,15 +689,16 @@
 						</UiInput>
 					</form>
 				</Teleport>
-				<div class="workspace-tool-group">
-					<PathFavorites
-						:path="path"
-						:enabled="enabled && loaded"
-						:i18n="i18n"
-						@navigate="files.load($event)"
-					/>
-				</div>
 			</div>
+			<WorkspacePathBar
+				:ctx="ctx"
+				:signal="signal"
+				:i18n="i18n"
+				:path="path"
+				:loaded="loaded"
+				:enabled="enabled"
+				:navigate="files.load"
+			/>
 		</div>
 		<p v-if="browserSearch.active.value && truncated" class="workspace-search-limit">
 			{{ t('searchTruncated') }}
@@ -781,12 +762,9 @@
 	}
 	.workspace-file-header {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-columns: minmax(0, 1fr);
 		align-items: center;
-		gap: 8px;
-	}
-	.workspace-file-header:has(.workspace-file-search) {
-		grid-template-columns: minmax(0, 1fr) minmax(260px, 42%);
+		gap: 6px;
 	}
 	.workspace-file-tools {
 		display: flex;
@@ -825,15 +803,35 @@
 	.workspace-file-search .workspace-file-search-submit:disabled:not([aria-busy]) {
 		opacity: 1;
 	}
-	@container file-pane (max-width: 610px) {
-		.workspace-file-header,
-		.workspace-file-header:has(.workspace-file-search) {
-			grid-template-columns: minmax(0, 1fr);
-			gap: 6px;
+	.workspace-files:not([data-files-only]) .workspace-file-tools {
+		--workspace-file-action-size: 28px;
+		gap: 4px;
+	}
+	.workspace-files:not([data-files-only]) .workspace-tool-group {
+		display: contents;
+	}
+	.workspace-files:not([data-files-only]) .workspace-file-tools :deep(.ui-button:not(.workspace-file-search-action)) {
+		--ui-button-height: var(--workspace-file-action-size);
+		--ui-button-radius: 6px;
+		--ui-button-padding-inline: 0px;
+		--ui-button-border: var(--workspace-panel-edge);
+		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 25%, var(--ui-border));
+		flex: none;
+	}
+	.workspace-files:not([data-files-only]) .workspace-file-upload-label {
+		display: none;
+	}
+	.workspace-file-search {
+		flex-basis: 100%;
+	}
+	@container file-pane (max-width: 320px) {
+		.workspace-files:not([data-files-only]) .workspace-file-tools {
+			--workspace-file-action-size: 26px;
+			gap: 3px;
 		}
 	}
 	@container file-pane (max-width: 345px) {
-		.workspace-file-tools {
+		[data-files-only] .workspace-file-tools {
 			gap: 4px;
 		}
 		.workspace-file-tools .workspace-file-upload {
@@ -844,6 +842,8 @@
 		}
 	}
 	[data-files-only] .workspace-file-header {
+		grid-template-columns: auto minmax(0, 1fr);
+		gap: 8px;
 		padding: 11px 14px;
 		border-bottom: 0;
 		background: var(--ui-surface);
@@ -879,6 +879,8 @@
 	}
 	@container file-pane (max-width: 610px) {
 		[data-files-only] .workspace-file-header {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 6px;
 			padding: 10px;
 		}
 	}

@@ -20,9 +20,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 	const previews = new Map<PluginWindowApi, (document: PreviewDocument) => void>();
 
 	const openFile: FileManagerOpenFile = (file) => {
-		const format = previewFormat(file.name);
-		if (!format) return false;
-		const document = createDocument(file, format);
+		const document = createDocument(file, previewFormat(file.name));
 		if (file.mode === 'reuse') {
 			const targets = [...previews].filter(([view]) => !view.signal.aborted);
 			const target = targets.find(([view]) => view.state.value.focused) ?? targets.at(-1);

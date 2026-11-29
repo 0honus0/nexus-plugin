@@ -34,6 +34,7 @@ export const messages = {
 		discardWindowQuestion: 'Discard the unsaved changes in this window?',
 		previewStatus: {
 			loading: 'Loading file…',
+			binary: 'Preview is unavailable for this binary file.',
 			tooLarge: 'This file is too large to preview.',
 			invalidText: 'Could not decode this file. Choose another encoding to reopen it.',
 			failed: 'The file could not be previewed.',
@@ -83,6 +84,7 @@ export const messages = {
 		discardWindowQuestion: '要放弃此窗口中所有未保存的更改吗？',
 		previewStatus: {
 			loading: '正在读取文件…',
+			binary: '此二进制文件暂不支持预览。',
 			tooLarge: '文件超过预览大小限制。',
 			invalidText: '无法解码文件。请选择其他编码重新打开。',
 			failed: '无法预览此文件。',

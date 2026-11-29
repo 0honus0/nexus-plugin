@@ -15,9 +15,11 @@ export type EncodingChoice = 'auto' | TextEncoding;
 
 export class UnrepresentableTextError extends Error {}
 
+export class BinaryFileError extends TypeError {}
+
 function decode(bytes: Uint8Array<ArrayBuffer>, encoding: TextEncoding, bom = false) {
 	const text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
-	if (text.includes('\0')) throw new TypeError('Binary file');
+	if (text.includes('\0')) throw new BinaryFileError('Binary file');
 	return { text, encoding, bom };
 }
 
@@ -34,7 +36,7 @@ export async function decodeText(buffer: ArrayBuffer, choice: EncodingChoice) {
 					: undefined;
 	if (choice !== 'auto') return decode(bytes, choice, signature === choice);
 	if (signature) return decode(bytes, signature, true);
-	if (bytes.includes(0)) throw new TypeError('Binary file');
+	if (bytes.includes(0)) throw new BinaryFileError('Binary file');
 	try {
 		return decode(bytes, 'utf-8');
 	} catch {

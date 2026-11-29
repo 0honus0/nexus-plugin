@@ -9,6 +9,7 @@
 		Columns2,
 		Ellipsis,
 		Eye,
+		File,
 		Maximize,
 		Minus,
 		Pencil,
@@ -18,7 +19,7 @@
 		Search,
 		ZoomIn,
 	} from '@lucide/vue';
-	import { UiButton, UiDialog, UiDropdownMenu, UiSelect } from 'nexus-terminal/browser/ui';
+	import { UiButton, UiDialog, UiDropdownMenu, UiEmptyState, UiSelect } from 'nexus-terminal/browser/ui';
 	import { sha256 } from '@noble/hashes/sha2.js';
 	import { bytesToHex } from '@noble/hashes/utils.js';
 	import Papa from 'papaparse';
@@ -26,6 +27,7 @@
 	import { renderMarkdown } from './preview-markdown.js';
 	import { language, messages } from './messages.js';
 	import {
+		BinaryFileError,
 		decodeText,
 		encodeText,
 		textEncodings,
@@ -39,7 +41,7 @@
 	const props = defineProps<{ tab: PreviewDocument; signal: AbortSignal }>();
 	const { locale } = useI18n({ useScope: 'global' });
 	const copy = computed(() => messages[language(locale.value)]);
-	const state = ref<'loading' | 'tooLarge' | 'invalidText' | 'failed' | 'ready'>(
+	const state = ref<'loading' | 'tooLarge' | 'binary' | 'invalidText' | 'failed' | 'ready'>(
 		props.tab.text ? 'ready' : 'loading',
 	);
 	const objectUrl = ref('');
@@ -162,11 +164,11 @@
 	}
 
 	async function load() {
+		const { file, format } = props.tab;
 		request?.abort();
 		const controller = new AbortController();
 		request = controller;
 		const signal = AbortSignal.any([active, controller.signal]);
-		const { file, format } = props.tab;
 		state.value = 'loading';
 		saveStatus.value = undefined;
 		reloadPrompt.value = false;
@@ -184,10 +186,10 @@
 				let decoded;
 				try {
 					decoded = await decodeText(bytes, props.tab.encodingChoice);
-				} catch {
+				} catch (cause) {
 					if (signal.aborted) return;
 					props.tab.text = undefined;
-					state.value = 'invalidText';
+					state.value = cause instanceof BinaryFileError ? 'binary' : 'invalidText';
 					return;
 				}
 				if (signal.aborted) return;
@@ -237,15 +239,16 @@
 
 	async function save() {
 		const { tab } = props;
-		const text = tab.text;
-		if (!text || !dirty.value || tab.saving || active.aborted || state.value !== 'ready') return;
+		const { format, text } = tab;
+		if (!('language' in format) || !text || !dirty.value || tab.saving || active.aborted || state.value !== 'ready')
+			return;
 		const draft = text.draft;
 		tab.saving = true;
 		saveStatus.value = undefined;
 		try {
 			const encoded = await encodeText(draft.replaceAll('\n', text.lineEnding), text.encoding, text.bom);
 			if (active.aborted) return;
-			if (encoded.byteLength > tab.format.maxBytes) {
+			if (encoded.byteLength > format.maxBytes) {
 				saveStatus.value = 'tooLarge';
 				return;
 			}
@@ -338,7 +341,13 @@
 
 <template>
 	<section class="file-preview" :aria-label="tab.file.name" @keydown.capture="shortcut">
-		<template v-if="state === 'ready'">
+		<UiEmptyState v-if="state === 'binary'" :icon="File" :title="copy.previewStatus.binary">
+			<UiButton tone="primary" @click="download">
+				<template #leading><ArrowDownToLine :size="16" /></template>
+				{{ copy.download }}
+			</UiButton>
+		</UiEmptyState>
+		<template v-else-if="state === 'ready'">
 			<div v-if="tab.format.kind === 'image'" ref="zoomFrame" class="file-preview__image">
 				<img
 					:src="objectUrl"
@@ -426,7 +435,7 @@
 				>
 				<span v-else>{{ tab.file.path }}</span>
 			</div>
-			<div class="file-preview__tools">
+			<div v-if="state !== 'binary'" class="file-preview__tools">
 				<UiSelect
 					v-if="editor"
 					class="file-preview__encoding"

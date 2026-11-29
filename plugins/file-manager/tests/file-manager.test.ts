@@ -56,6 +56,9 @@ test(
 		resources.defer(() => rm(directory, { recursive: true, force: true }));
 		await writeFile(join(directory, 'fixture.json'), '{\n  "project": {\n    "name": "nexus"\n  }\n}\n');
 		await writeFile(join(directory, 'legacy.txt'), Uint8Array.of(0x93, 0xed, 0xd9, 0xf1, 0x8f, 0xf0));
+		await writeFile(join(directory, 'opaque.bin'), Uint8Array.of(0, 0xff, 0x01));
+		await writeFile(join(directory, 'terminal-config'), '连接名称=Nexus\n');
+		await writeFile(join(directory, 'settings.custom'), 'enabled=true\n');
 		const gbkFixture = Buffer.from('d6d0cec40d0a41', 'hex');
 		await writeFile(join(directory, 'explicit.gbk'), gbkFixture);
 		await mkdir(join(directory, 'nested'));
@@ -131,6 +134,34 @@ test(
 		await expect(parent.locator('.workspace-file-icon')).toHaveAttribute('data-file-icon', 'parent');
 		await expect(parent).toHaveText('..');
 		await parent.click();
+		const binaryRequests: string[] = [];
+		const downloads: string[] = [];
+		page.on('download', (download) => downloads.push(download.suggestedFilename()));
+		page.on('request', (request) => {
+			const url = new URL(request.url());
+			if (url.pathname.endsWith('/file') && url.searchParams.get('path') === '/opaque.bin')
+				binaryRequests.push(request.method());
+		});
+		await files.getByRole('button', { name: 'opaque.bin', exact: true }).dblclick();
+		const opaque = page.getByRole('region', { name: 'opaque.bin', exact: true });
+		const binaryNotice = 'Preview is unavailable for this binary file.';
+		await expect(opaque.getByText(binaryNotice)).toBeVisible();
+		assert.deepEqual(binaryRequests, ['GET']);
+		assert.deepEqual(downloads, []);
+		await page
+			.locator('.application-window')
+			.filter({ has: opaque })
+			.getByRole('button', { name: 'Close application', exact: true })
+			.click();
+		await files.getByRole('button', { name: 'terminal-config', exact: true }).dblclick();
+		const extensionless = page.getByRole('region', { name: 'terminal-config', exact: true });
+		await expect(extensionless.locator('.view-lines')).toContainText('连接名称=Nexus');
+		await expect(extensionless.locator('.file-preview__info')).toHaveText('UTF-8 · LF');
+		await page
+			.locator('.application-window')
+			.filter({ has: extensionless })
+			.getByRole('button', { name: 'Close application', exact: true })
+			.click();
 		await files.getByRole('button', { name: 'fixture.json', exact: true }).dblclick();
 		const json = page.getByRole('region', { name: 'fixture.json', exact: true }).last();
 		await expect(json.locator('.view-lines')).toContainText('"project"');
@@ -223,5 +254,15 @@ test(
 		await legacy.getByRole('combobox', { name: 'File encoding' }).click();
 		await page.getByRole('option', { name: 'GB18030', exact: true }).click();
 		await expect(legacy.locator('.view-lines')).toHaveText('擁亳忦');
+		await workspace.getByRole('button', { name: 'settings.custom', exact: true }).press('Enter');
+		const custom = page.getByRole('region', { name: 'settings.custom', exact: true });
+		await expect(custom.locator('.view-lines')).toHaveText('enabled=true');
+		await workspace.getByRole('button', { name: 'opaque.bin', exact: true }).press('Enter');
+		await expect(opaque.getByText(binaryNotice)).toBeVisible();
+		assert.deepEqual(binaryRequests, ['GET', 'GET']);
+		assert.deepEqual(downloads, []);
+		const requestedDownload = page.waitForEvent('download');
+		await opaque.getByRole('button', { name: 'Download', exact: true }).click();
+		assert.equal((await requestedDownload).suggestedFilename(), 'opaque.bin');
 	},
 );

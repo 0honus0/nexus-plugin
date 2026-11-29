@@ -522,12 +522,36 @@
 		--ui-button-height: 18px;
 		padding: 2px;
 	}
-	@container quick-commands (max-width: 230px) {
+	.workspace-quick-controls > :deep(.ui-button[data-appearance='ghost']),
+	.workspace-quick-controls .workspace-tool-group > :deep(.ui-button) {
+		--ui-button-border: var(--workspace-panel-edge);
+		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 25%, var(--ui-border));
+	}
+	@container quick-commands (max-width: 440px) {
+		.workspace-quick-controls {
+			display: grid;
+			grid-template-columns: repeat(5, minmax(0, 1fr));
+			gap: 4px;
+		}
+		.workspace-quick-controls:has(.workspace-quick-search) {
+			grid-template-columns: repeat(4, minmax(0, 1fr));
+		}
 		.workspace-quick-title {
 			display: none;
 		}
-		.workspace-quick-controls .workspace-panel-primary {
-			margin-inline-start: auto;
+		.workspace-quick-search {
+			grid-column: 1 / -1;
+		}
+		.workspace-quick-controls .workspace-tool-group {
+			display: contents;
+		}
+		.workspace-quick-controls > :deep(.ui-button),
+		.workspace-quick-controls .workspace-tool-group > :deep(.ui-button) {
+			--ui-button-height: var(--workspace-control-height);
+			--ui-button-radius: var(--workspace-control-radius);
+			--ui-button-padding-inline: 0px;
+			width: 100%;
+			min-width: 0;
 		}
 	}
 	.workspace-quick-search :deep(input::-webkit-search-cancel-button) {

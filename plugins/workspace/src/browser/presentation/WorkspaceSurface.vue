@@ -1,7 +1,7 @@
 <script setup lang="ts">
 	import { computed, ref, shallowReactive, type ComponentPublicInstance } from 'vue';
 	import { useResizeObserver } from '@vueuse/core';
-	import { DockviewVue } from 'dockview-vue';
+	import { DockviewVue, type DockviewOptions } from 'dockview-vue';
 	import { Check, GripHorizontal } from '@lucide/vue';
 	import { UiButton, UiDialog, UiTransition } from 'nexus-terminal/browser/ui';
 	import { createPresentationRegistry, type PresentationContext } from './presentation-registry';
@@ -59,6 +59,9 @@
 		{ box: 'border-box' },
 	);
 	const theme = { name: 'nexus', className: 'workspace-dock-theme' };
+
+	const dropOverlayModel: DockviewOptions['dropOverlayModel'] = ({ location }) =>
+		location === 'content' ? { activationSize: { type: 'percentage', value: 35 } } : undefined;
 </script>
 <template>
 	<section ref="root" class="workspace-session workspace-surface" :data-profile="profile">
@@ -88,6 +91,7 @@
 					:disable-floating-groups="true"
 					single-tab-mode="fullwidth"
 					dnd-strategy="pointer"
+					:drop-overlay-model="dropOverlayModel"
 					default-renderer="always"
 					@ready="ready"
 				>

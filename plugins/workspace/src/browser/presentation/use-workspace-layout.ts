@@ -297,11 +297,12 @@ export function useWorkspaceLayout(props: {
 		// Preview and commit must agree: only a split into a different group (or
 		// the outer grid edge) can rearrange our single-pane groups.
 		const validateDrop = (
-			drop: Pick<DockviewWillDropEvent, 'position' | 'group' | 'getData' | 'preventDefault'>,
+			drop: Pick<DockviewWillDropEvent, 'kind' | 'position' | 'group' | 'getData' | 'preventDefault'>,
 		) => {
 			const source = drop.getData();
 			if (
 				locked.value ||
+				(drop.kind !== 'content' && drop.kind !== 'edge') ||
 				drop.position === 'center' ||
 				!source ||
 				source.viewId !== event.api.id ||

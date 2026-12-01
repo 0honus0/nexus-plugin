@@ -38,6 +38,13 @@ test('shared files and removed plugin directories trigger the whole matrix', () 
 	assert.deepEqual(selectPlugins(plugins, [], true), all);
 });
 
+test('updating only the root catalog leaves the plugin matrix empty', () => {
+	assert.deepEqual(selectPlugins(plugins, ['catalog.json']), []);
+	const ssh = 'plugins/ssh/src/node/index.ts';
+	assert.deepEqual(selectPlugins(plugins, ['catalog.json', ssh]), selectPlugins(plugins, [ssh]));
+	assert.deepEqual(selectPlugins(plugins, ['catalog.json', 'pnpm-lock.yaml']), selectPlugins(plugins, [], true));
+});
+
 test('a version tag selects one public plugin with a matching version', () => {
 	assert.equal(releasePlugin(plugins, 'ssh/v0.1.3').manifest.name, '@nexus-terminal/ssh');
 	for (const tag of ['v0.1.3', 'ssh/v0.1.2', 'test/v0.1.3', '../v0.1.3', 'ssh/v0.1.3/extra'])
@@ -63,7 +70,7 @@ test('merges new versions without changing published versions or other entries',
 	assert.throws(() => addVersion(after, { ...published, distributions: [] }), /already exists/u);
 });
 
-test('retries a catalog write conflict against the other release’s version', async (context) => {
+test('retries a catalog write conflict on main against the other release’s version', async (context) => {
 	const ssh = { package: { name: '@nexus-terminal/ssh', version: '0.1.3' }, distributions: [] };
 	const oidc = { package: { name: '@nexus-terminal/oidc', version: '0.1.0' }, distributions: [] };
 
@@ -71,20 +78,22 @@ test('retries a catalog write conflict against the other release’s version', a
 		Response.json({ sha, content: Buffer.from(JSON.stringify(catalog)).toString('base64') });
 
 	const catalog = addVersion([], oidc);
-	const fetch = context.mock.method(globalThis, 'fetch', (_url, request) => {
+	const api = 'https://api.github.com/repos/test/repository/contents/catalog.json';
+	const fetch = context.mock.method(globalThis, 'fetch', (url, request) => {
+		assert.equal(url, api + (request.method === 'GET' ? '?ref=main' : ''));
 		switch (fetch.mock.callCount()) {
 			case 0:
-				return Response.json({ ref: 'refs/heads/catalog' });
-			case 1:
 				return content([], 'before');
-			case 2:
+			case 1:
 				assert.equal(request.method, 'PUT');
+				assert.equal(JSON.parse(request.body).branch, 'main');
 				assert.equal(JSON.parse(request.body).sha, 'before');
 				return new Response(null, { status: 409 });
-			case 3:
+			case 2:
 				return content(catalog, 'after');
-			case 4: {
+			case 3: {
 				const update = JSON.parse(request.body);
+				assert.equal(update.branch, 'main');
 				assert.equal(update.sha, 'after');
 				assert.deepEqual(JSON.parse(Buffer.from(update.content, 'base64')), addVersion(catalog, ssh));
 				return new Response(null, { status: 200 });
@@ -94,5 +103,19 @@ test('retries a catalog write conflict against the other release’s version', a
 		}
 	});
 	await updateCatalog(ssh, { GH_REPO: 'test/repository', GH_TOKEN: 'test-token' });
-	assert.equal(fetch.mock.callCount(), 5);
+	assert.equal(fetch.mock.callCount(), 4);
+});
+
+test('requires an existing root catalog on main', async (context) => {
+	const fetch = context.mock.method(globalThis, 'fetch', (url, request) => {
+		assert.match(url, /\/contents\/catalog\.json\?ref=main$/u);
+		assert.equal(request.method, 'GET');
+		return new Response(null, { status: 404 });
+	});
+	const ssh = { package: { name: '@nexus-terminal/ssh', version: '0.1.3' }, distributions: [] };
+	await assert.rejects(
+		updateCatalog(ssh, { GH_REPO: 'test/repository', GH_TOKEN: 'test-token' }),
+		/Cannot read catalog on main: 404/u,
+	);
+	assert.equal(fetch.mock.callCount(), 1);
 });

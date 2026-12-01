@@ -6,7 +6,7 @@ import { basename, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const branch = 'catalog';
+const branch = 'main';
 
 function gh(args) {
 	return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -74,6 +74,7 @@ export async function updateCatalog(version, env = process.env) {
 	const headers = {
 		accept: 'application/vnd.github+json',
 		authorization: `Bearer ${env.GH_TOKEN}`,
+		'cache-control': 'no-cache',
 		'content-type': 'application/json',
 		'x-github-api-version': '2022-11-28',
 	};
@@ -82,24 +83,12 @@ export async function updateCatalog(version, env = process.env) {
 		return fetch(url + path, { method, headers, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
 	}
 
-	let ref = await request('/git/ref/heads/' + branch);
-	if (ref.status === 404) {
-		const created = await request('/git/refs', 'POST', {
-			ref: 'refs/heads/' + branch,
-			sha: env.CATALOG_BASE_SHA,
-		});
-		// Another plugin release may have created the catalog branch first.
-		if (!created.ok && created.status !== 422)
-			throw new Error(`Cannot create catalog branch: ${created.status} ${await created.text()}`);
-		ref = await request('/git/ref/heads/' + branch);
-	}
-	if (!ref.ok) throw new Error(`Cannot read catalog branch: ${ref.status}`);
-
 	for (let attempt = 0; attempt < 6; attempt++) {
 		const response = await request('/contents/catalog.json?ref=' + branch);
-		if (!response.ok && response.status !== 404) throw new Error(`Cannot read catalog: ${response.status}`);
-		const current = response.ok ? await response.json() : undefined;
-		const catalog = current ? JSON.parse(Buffer.from(current.content, 'base64').toString('utf8')) : [];
+		if (!response.ok) throw new Error(`Cannot read catalog on ${branch}: ${response.status}`);
+		const current = await response.json();
+		if (typeof current.sha !== 'string' || !current.sha) throw new Error(`Catalog on ${branch} has no file SHA`);
+		const catalog = JSON.parse(Buffer.from(current.content, 'base64').toString('utf8'));
 		const updated = addVersion(catalog, version);
 		if (catalog === updated) return;
 
@@ -108,7 +97,7 @@ export async function updateCatalog(version, env = process.env) {
 			message: `Publish ${version.package.name}@${version.package.version}`,
 			branch,
 			content: Buffer.from(JSON.stringify(updated, null, 2) + '\n').toString('base64'),
-			sha: current?.sha,
+			sha: current.sha,
 		});
 		if (saved.ok) return;
 		if (saved.status !== 409 && saved.status !== 422)

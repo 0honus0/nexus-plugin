@@ -2,7 +2,7 @@
 
 ## 简介
 
-Nexus 插件为 Nexus Terminal 添加远程连接、文件操作、远程桌面和登录能力。通过本体的插件市场安装，确认前可预览所需依赖。 [官方插件目录](https://raw.githubusercontent.com/0honus0/nexus-plugin/catalog/catalog.json)
+Nexus 插件为 Nexus Terminal 添加远程连接、文件操作、远程桌面和登录能力。通过本体的插件市场安装，确认前可预览所需依赖。 [官方插件目录](https://raw.githubusercontent.com/0honus0/nexus-plugin/main/catalog.json)
 
 ## 架构
 

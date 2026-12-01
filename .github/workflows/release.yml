@@ -55,11 +55,9 @@ jobs:
         with:
           name: plugin-release
           path: ${{ runner.temp }}/plugin-release
-      - name: Publish package and update market catalog
+      - name: Publish package and update the catalog on main
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          export CATALOG_BASE_SHA="$(git rev-parse HEAD)"
-          node scripts/ci/publish.mjs "$RELEASE_TAG" "$RUNNER_TEMP/plugin-release"
+        run: node scripts/ci/publish.mjs "$RELEASE_TAG" "$RUNNER_TEMP/plugin-release"

@@ -27,6 +27,7 @@ export function selectPlugins(plugins, files, all = false) {
 	const selected = new Set();
 	const names = new Set([...plugins.values()].map(({ name }) => name));
 	for (const file of files) {
+		if (file === 'catalog.json') continue;
 		const [directory, name] = file.split('/');
 		// A root tooling, configuration or SDK change can affect every package.
 		if (directory !== 'plugins' || !names.has(name)) all = true;

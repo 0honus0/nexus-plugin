@@ -1,8 +1,13 @@
 import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 import { PluginHttpError, type PluginContextApi, type PluginViewApi } from 'nexus-terminal/browser';
-import { computed, readonly, ref, shallowReadonly, shallowRef, type Ref } from 'vue';
+import { computed, readonly, ref, shallowReactive, shallowReadonly, shallowRef } from 'vue';
 import { z } from 'zod';
-import { ConnectionCatalogResponseSchema } from '../shared/connection-http-types.js';
+import { waitForSharedRead } from '../../../../shared/browser/wait-for-shared-read.mjs';
+import {
+	ConnectionCatalogResponseSchema,
+	ConnectionTestResponseSchema,
+	type ConnectionTestInput,
+} from '../shared/connection-http-types.js';
 import {
 	ConnectionEditorRequestSchema,
 	ConnectionInputSchema,
@@ -13,38 +18,9 @@ import {
 	type ConnectionInput,
 	type ConnectionEditorRequest,
 } from '../shared/connection-types.js';
+import type { ConnectionTestResult } from '../shared/ssh-route-types.js';
 
-export type {
-	Connection,
-	ConnectionCatalog,
-	ConnectionInput,
-	ConnectionEditorRequest,
-	ConnectionType,
-	Tag,
-} from '../shared/connection-types.js';
-
-export interface ConnectionCreateOptions {
-	readonly view?: PluginViewApi;
-	readonly signal?: AbortSignal;
-}
-
-export interface ConnectionsClientApi {
-	readonly catalog: Readonly<Ref<ConnectionCatalog>>;
-	readonly loaded: Readonly<Ref<boolean>>;
-	readonly desktopAvailable: Readonly<Ref<boolean>>;
-	refresh(signal?: AbortSignal): Promise<void>;
-	openManager(): void;
-	openDesktop(id: string): void;
-	registerDesktopOpener(open: (id: string) => void): () => void;
-	openEditor(request: ConnectionEditorRequest, signal?: AbortSignal): Promise<void>;
-	create(input: ConnectionInput, options?: ConnectionCreateOptions): Promise<Connection>;
-}
-
-declare module 'nexus-terminal/browser' {
-	interface PluginServicesApi {
-		readonly '@nexus-terminal/connections': { readonly connections: ConnectionsClientApi };
-	}
-}
+import type { ConnectionCreateOptions, ConnectionsClientApi } from './connections-client-contract.js';
 
 export class ConnectionsClient implements ConnectionsClientApi {
 	readonly #catalog = shallowRef<ConnectionCatalog>({ connections: [], tags: [] });
@@ -52,7 +28,8 @@ export class ConnectionsClient implements ConnectionsClientApi {
 	readonly #loaded = ref(false);
 	readonly #credentials = shallowRef<CredentialsClientApi>();
 	readonly #editor = shallowRef<ConnectionEditorRequest>();
-	readonly #desktopOpener = shallowRef<(id: string) => void>();
+	readonly #desktopOpeners = shallowReactive(new Set<{ open: (id: string) => void }>());
+	readonly #desktopOpener = computed(() => [...this.#desktopOpeners].at(-1)?.open);
 	readonly catalog = shallowReadonly(this.#catalog);
 	readonly loaded = readonly(this.#loaded);
 	readonly requests = readonly(this.#requests);
@@ -89,9 +66,10 @@ export class ConnectionsClient implements ConnectionsClientApi {
 
 	registerDesktopOpener(open: (id: string) => void): () => void {
 		this.#context.signal.throwIfAborted();
-		this.#desktopOpener.value = open;
+		const registration = { open };
+		this.#desktopOpeners.add(registration);
 		return () => {
-			if (this.#desktopOpener.value === open) this.#desktopOpener.value = undefined;
+			this.#desktopOpeners.delete(registration);
 		};
 	}
 
@@ -127,16 +105,12 @@ export class ConnectionsClient implements ConnectionsClientApi {
 			.then(() => this.#read())
 			.finally(() => {
 				this.#reading = undefined;
+			})
+			.then(() => {
+				if (this.#revision !== undefined && (this.#snapshotRevision ?? -1) < this.#revision)
+					return this.refresh();
 			}));
-		if (!signal) return reading;
-
-		// 关闭一个窗口只取消它的等待，桌面和其他窗口仍可使用共享读取。
-		return new Promise((resolve, reject) => {
-			const abort = () => reject(signal.reason);
-
-			signal.addEventListener('abort', abort, { once: true });
-			void reading.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
-		});
+		return waitForSharedRead(reading, signal);
 	}
 
 	async #read(): Promise<void> {
@@ -161,7 +135,6 @@ export class ConnectionsClient implements ConnectionsClientApi {
 		this.#requests.value++;
 		try {
 			for (;;) {
-				const observed = this.#revision;
 				const generation = this.#generation;
 				const { revision, ...catalog } = await this.#context.app.http.json(
 					'/catalog',
@@ -169,12 +142,9 @@ export class ConnectionsClient implements ConnectionsClientApi {
 					{ signal },
 				);
 				signal.throwIfAborted();
-				if (
-					generation !== this.#generation ||
-					(this.#revision !== observed && this.#revision !== undefined && this.#revision !== revision)
-				)
+				if (generation !== this.#generation || (this.#revision !== undefined && revision < this.#revision))
 					continue;
-				this.#snapshotRevision = revision ?? observed;
+				this.#snapshotRevision = revision;
 				this.#catalog.value = catalog;
 				this.#loaded.value = true;
 				return;
@@ -228,6 +198,21 @@ export class ConnectionsClient implements ConnectionsClientApi {
 				this.#context.app.log.report({ level: 'info', code: 'CONNECTION_SAVED', userVisible: true });
 				return result;
 			},
+			{ view, signal },
+		);
+	}
+
+	testConnection(input: ConnectionTestInput, { view, signal }: ConnectionCreateOptions = {}) {
+		return this.#context.app.tasks.run(
+			async (active) =>
+				(
+					await this.#context.app.http.json('/connections/test', ConnectionTestResponseSchema, {
+						method: 'POST',
+						signal: active,
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify(input),
+					})
+				).result,
 			{ view, signal },
 		);
 	}

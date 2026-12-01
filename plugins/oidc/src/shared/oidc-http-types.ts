@@ -42,13 +42,9 @@ export const OidcConfigSchema = z.strictObject({
 
 export type OidcConfig = z.infer<typeof OidcConfigSchema>;
 
-export const OidcConfigInputSchema = OidcConfigSchema.extend({
+export const OidcBindingInputSchema = OidcConfigSchema.omit({ subject: true }).extend({
 	clientSecret: z.string().max(4096).optional(),
 });
-
-export type OidcConfigInput = z.infer<typeof OidcConfigInputSchema>;
-
-export const OidcBindingInputSchema = OidcConfigInputSchema.omit({ subject: true });
 
 export type OidcBindingInput = z.infer<typeof OidcBindingInputSchema>;
 

@@ -19,75 +19,78 @@ export function terminalTextWidth(text: string) {
  * Even `on` first observes a real echo after Enter/control input. Password prompt detection is
  * a conservative heuristic, not knowledge of the remote PTY's ECHO flag.
  */
-export function createTerminalLocalEcho(mode: () => LocalEchoMode, now = () => performance.now()) {
-	let pending: { text: string; sentAt: number; predicted: boolean }[] = [];
-	let observed = false,
-		slowSamples = 0,
-		secret = false,
-		tail = '';
+export class TerminalLocalEcho {
+	#pending: { text: string; sentAt: number; predicted: boolean }[] = [];
+	#observed = false;
+	#slowSamples = 0;
+	#secret = false;
+	#tail = '';
 
-	function clear() {
-		pending = [];
-		observed = false;
+	constructor(
+		private readonly mode: () => LocalEchoMode,
+		private readonly now = () => performance.now(),
+	) {}
+
+	#clear() {
+		this.#pending = [];
+		this.#observed = false;
 	}
 
-	function input(text: string, eligible = true) {
+	input(text: string, eligible = true) {
 		if (
 			!eligible ||
-			mode() === 'off' ||
-			secret ||
+			this.mode() === 'off' ||
+			this.#secret ||
 			!printable.test(text) ||
 			/[\p{M}\p{Cf}]/u.test(text) ||
 			text.length > 256 ||
-			pending.reduce((size, item) => size + item.text.length, 0) + text.length > 256
+			this.#pending.reduce((size, item) => size + item.text.length, 0) + text.length > 256
 		) {
-			clear();
+			this.#clear();
 			return;
 		}
-		const predicted = observed && (mode() === 'on' || slowSamples >= 2) && pending.every((item) => item.predicted);
-		pending.push({ text, sentAt: now(), predicted });
+		const predicted =
+			this.#observed &&
+			(this.mode() === 'on' || this.#slowSamples >= 2) &&
+			this.#pending.every((item) => item.predicted);
+		this.#pending.push({ text, sentAt: this.now(), predicted });
 	}
 
-	function output(text: string) {
+	output(text: string) {
 		// Keep enough context for prompts split across WS frames. Controls invalidate predictions.
-		tail = (tail + text)
+		this.#tail = (this.#tail + text)
 			.split(/[\r\n]/)
 			.at(-1)!
 			.slice(-256);
-		secret = secretPrompt.test(tail);
-		if (secret) {
-			clear();
+		this.#secret = secretPrompt.test(this.#tail);
+		if (this.#secret) {
+			this.#clear();
 			return;
 		}
 		for (const char of text) {
-			const first = pending[0];
+			const first = this.#pending[0];
 			if (!first || !first.text.startsWith(char)) {
-				clear();
+				this.#clear();
 				return;
 			}
 			first.text = first.text.slice(char.length);
 			if (!first.text) {
-				pending.shift();
-				observed = true;
-				slowSamples = now() - first.sentAt >= 120 ? Math.min(2, slowSamples + 1) : 0;
+				this.#pending.shift();
+				this.#observed = true;
+				this.#slowSamples = this.now() - first.sentAt >= 120 ? Math.min(2, this.#slowSamples + 1) : 0;
 			}
 		}
 	}
 
-	return {
-		input,
-		output,
+	text() {
+		if (this.#pending.some((item) => this.now() - item.sentAt > 2000)) this.#clear();
+		return this.#pending.every((item) => item.predicted) ? this.#pending.map((item) => item.text).join('') : '';
+	}
 
-		text() {
-			if (pending.some((item) => now() - item.sentAt > 2000)) clear();
-			return pending.every((item) => item.predicted) ? pending.map((item) => item.text).join('') : '';
-		},
-
-		reset() {
-			clear();
-			slowSamples = 0;
-			secret = false;
-			tail = '';
-		},
-	};
+	reset() {
+		this.#clear();
+		this.#slowSamples = 0;
+		this.#secret = false;
+		this.#tail = '';
+	}
 }

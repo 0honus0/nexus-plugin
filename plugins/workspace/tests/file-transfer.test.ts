@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, readlink, readdir, stat } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, writeFile, readFile, rm, symlink, readlink, readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { localSftp } from '../../remote-tools/tests/fixtures/local-sftp';
@@ -25,12 +25,34 @@ it('copies a tree, hidden files and links and retains the source', async () => {
 		target = join(root, 'target');
 	await writeFile(join(source, '.hidden'), 'hello');
 	await symlink('.hidden', join(source, 'link'));
+	await symlink('missing', join(source, 'dangling'));
 	await transferWorkspaceFiles(localSftp(), localSftp(), [source], target, options());
 	expect(await readFile(join(target, 'source/.hidden'), 'utf8')).toBe('hello');
 	expect(await readlink(join(target, 'source/link'))).toBe('.hidden');
+	expect(await readlink(join(target, 'source/dangling'))).toBe('missing');
 	expect(await readFile(join(source, '.hidden'), 'utf8')).toBe('hello');
 	expect(await readdir(target)).toEqual(['source']);
 });
+
+it('follows an individually copied link and fails if its target is missing', async () => {
+	const root = await fixture();
+	const source = join(root, 'source');
+	const target = join(root, 'target');
+	const link = join(source, 'link');
+	const missing = join(source, 'dangling');
+	await writeFile(join(source, 'original'), 'linked file');
+	await symlink('original', link);
+	await symlink('missing', missing);
+	await transferWorkspaceFiles(localSftp(), localSftp(), [link], target, options());
+	expect((await lstat(join(target, 'link'))).isFile()).toBe(true);
+	expect(await readFile(join(target, 'link'), 'utf8')).toBe('linked file');
+	expect(await readlink(link)).toBe('original');
+	await expect(transferWorkspaceFiles(localSftp(), localSftp(), [missing], target, options())).rejects.toMatchObject({
+		code: 2,
+	});
+	expect(await readdir(target)).toEqual(['link']);
+});
+
 it('requires overwrite and keeps existing directory permissions while merging', async () => {
 	const root = await fixture(),
 		source = join(root, 'source'),

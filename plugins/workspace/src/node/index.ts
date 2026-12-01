@@ -1,5 +1,4 @@
 import type { PluginModuleApi } from 'nexus-terminal/node';
-import type {} from '@nexus-terminal/ssh/ssh-api';
 import type {} from '@nexus-terminal/remote-tools/remote-tools-api';
 import type {} from '@nexus-terminal/connections/connections-api';
 import type {} from '@nexus-terminal/credentials/credentials-api';
@@ -24,12 +23,11 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 		{
 			connections: ['@nexus-terminal/connections', 'connections'],
 			credentials: ['@nexus-terminal/credentials', 'credentials'],
-			ssh: ['@nexus-terminal/ssh', 'ssh'],
 			tools: ['@nexus-terminal/remote-tools', 'remoteTools'],
 		},
 		(scope) => {
-			const { connections, credentials, ssh, tools } = scope.plugin;
-			const service = new WorkspaceService(database, connections, credentials, ssh, scope.signal, log, tools);
+			const { connections, credentials, tools } = scope.plugin;
+			const service = new WorkspaceService(database, connections, credentials, scope.signal, log, tools);
 			scope.onDispose(() => service.dispose());
 			registerWorkspaceAppearanceHttp(http, new WorkspaceBackgroundStorage(database), log, scope);
 			registerWorkspaceCatalogHttp(http, new WorkspaceCatalogStorage(database), log, scope);
@@ -59,7 +57,22 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 					const id = query.get('sessionId');
 					try {
 						if (!id) return socket.close(1008);
-						await service.attach(id, socket);
+						await service.attach(id, socket, query.get('resume') === '1');
+					} catch {
+						socket.close(1008);
+					}
+				},
+			});
+			ws.register({
+				path: '/file-session',
+				lifetime: scope,
+				maxPayload: 1024,
+
+				handler(socket, { query }) {
+					const id = query.get('sessionId');
+					try {
+						if (!id) return socket.close(1008);
+						service.attachFileSession(id, socket);
 					} catch {
 						socket.close(1008);
 					}

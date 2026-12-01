@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { devices, expect, type Locator, type Page } from '@playwright/test';
+import { devices, expect, type CDPSession, type Locator, type Page } from '@playwright/test';
 import { CredentialSchema } from '../../credentials/src/shared/credentials-types.js';
 import { ConnectionSchema } from '../../connections/src/shared/connection-types.js';
 import { startBrowser } from '../../test/tests/browser-session.js';
@@ -16,6 +18,7 @@ const target = 'desktop-target';
 const gateway = 'desktop-gateway';
 const password = 'nexus-local-fixture';
 const display = { width: 1280, height: 720, dpi: 96 };
+const screenshotDirectory = process.env.NEXUS_TEST_DESKTOP_SCREENSHOTS;
 
 const api = (name: string) => '/api/plugins/' + encodeURIComponent('@nexus-terminal/' + name);
 
@@ -40,18 +43,18 @@ async function startFixtures(resources: AsyncDisposableStack) {
 	}
 
 	const server = await container(target, process.env.NEXUS_TEST_DESKTOP_IMAGE ?? 'nexus-desktop-test:fixtures');
-	await container(gateway, process.env.NEXUS_TEST_GUACD_IMAGE ?? 'guacamole/guacd:1.6.0');
+	const gatewayServer = await container(gateway, process.env.NEXUS_TEST_GUACD_IMAGE ?? 'guacamole/guacd:1.6.0');
 	await expect
 		.poll(
 			() =>
 				docker('top', server, '-eo', 'pid,args').then(
-					(processes) => /^\s*\d+\s+xterm -title Nexus-VNC-fixture$/m.test(processes),
+					(processes) => /^\s*\d+\s+xterm -title Nexus-VNC-fixture\b/m.test(processes),
 					() => false,
 				),
 			{ timeout: 10000 },
 		)
 		.toBe(true);
-	return { network, server };
+	return { network, server, gatewayServer };
 }
 
 async function choose(page: Page, window: Locator, label: string, option: string, touchscreen = false): Promise<void> {
@@ -65,6 +68,13 @@ async function choose(page: Page, window: Locator, label: string, option: string
 		await control.click();
 		await select.click();
 	}
+}
+
+async function enterFullscreen(page: Page, button: Locator, touchscreen = false): Promise<void> {
+	// Headed Chromium requires the selected tab even when CDP delivers a trusted click.
+	await page.bringToFront();
+	if (touchscreen) await button.tap();
+	else await button.click();
 }
 
 async function waitForPixels(canvas: Locator): Promise<void> {
@@ -112,7 +122,7 @@ async function waitForMarker(server: string, marker: string): Promise<void> {
 		.toBe(true);
 }
 
-async function verifyInput(page: Page, canvas: Locator, server: string, nativeRdp: boolean): Promise<void> {
+async function verifyInput(page: Page, canvas: Locator, server: string, nativeRdp: boolean): Promise<string> {
 	const bounds = await canvas.boundingBox();
 	assert.ok(bounds);
 	if (nativeRdp) {
@@ -132,9 +142,285 @@ async function verifyInput(page: Page, canvas: Locator, server: string, nativeRd
 	assert.ok(desktop);
 	await page.mouse.click(desktop.x + 50, desktop.y + 14);
 	const marker = '/tmp/nexus-input-' + randomUUID();
-	await page.keyboard.type('touch ' + marker, { delay: 8 });
+	await page.keyboard.type(`printf '%s' "$DISPLAY" > ${marker}`, { delay: 4 });
 	await page.keyboard.press('Enter');
 	await waitForMarker(server, marker);
+	const display = await docker('exec', server, 'cat', marker);
+	assert.match(display, /^:\d+(?:\.\d+)?$/u);
+	return display;
+}
+
+async function verifyClipboard(
+	page: Page,
+	launcher: Locator,
+	server: string,
+	display: string,
+	protocol: 'RDP' | 'VNC',
+	mode: 'Native' | 'Guacamole gateway',
+): Promise<void> {
+	const token = randomUUID();
+	const sample = protocol === 'RDP' ? 'café 測試' : 'café ñ';
+	const local = `local ${sample} ${token}\nsecond line`;
+	const remote = `remote ${sample} ${token}\nsecond line`;
+	const xclip = [
+		'exec',
+		server,
+		'runuser',
+		'-u',
+		'desktop',
+		'--',
+		'env',
+		`DISPLAY=${display}`,
+		'XAUTHORITY=/home/desktop/.Xauthority',
+	];
+
+	const selection = (text: string) => Buffer.from(text, 'utf8').toString('base64');
+
+	const dialog = page.getByRole('dialog', { name: 'Text clipboard', exact: true });
+	await launcher.click();
+	await expect(dialog).toBeVisible();
+	const columns = await dialog
+		.locator('.remote-desktop-text-clipboard')
+		.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(' ').length);
+	assert.equal(columns, 2);
+	await page.evaluate((value) => navigator.clipboard.writeText(value), local);
+	const browserLineEnding = (await page.evaluate(() => navigator.clipboard.readText())).includes('\r\n')
+		? '\r\n'
+		: '\n';
+	const remoteInBrowser = selection(remote.replaceAll('\n', browserLineEnding));
+	await dialog.getByRole('button', { name: 'Read local clipboard' }).click();
+	await expect(dialog.getByRole('textbox', { name: 'Local text' })).toHaveValue(local);
+	await dialog.getByRole('button', { name: 'Send to remote clipboard' }).click();
+	await expect(dialog.getByRole('status')).toHaveText('Text sent. Paste it on the remote desktop.');
+	await expect
+		.poll(
+			() =>
+				docker(...xclip, 'sh', '-c', 'timeout 2 xclip -selection clipboard -out | base64 -w0').catch(() => ''),
+			{ message: `${protocol} clipboard from browser to X11, exact UTF-8 bytes` },
+		)
+		.toBe(selection(local));
+	await docker(
+		...xclip,
+		'sh',
+		'-c',
+		'printf %s "$1" | base64 -d | xclip -selection clipboard -in >/dev/null 2>&1',
+		'clipboard',
+		selection(remote),
+	);
+	await expect(dialog.getByRole('textbox', { name: 'Text from remote' })).toHaveValue(remote);
+	await expect
+		.poll(() => page.evaluate(() => navigator.clipboard.readText()).then(selection), {
+			message: `${protocol} clipboard from X11 to browser, exact UTF-8 bytes`,
+		})
+		.toBe(remoteInBrowser);
+	await page.evaluate(() => navigator.clipboard.writeText(''));
+	await dialog.getByRole('button', { name: 'Copy to local clipboard' }).click();
+	await expect(dialog.getByRole('status')).toHaveText('Copied to the local clipboard.');
+	assert.equal(selection(await page.evaluate(() => navigator.clipboard.readText())), remoteInBrowser);
+	if (protocol === 'VNC') {
+		const cjk = '中文 · 日本語 · 한국어';
+		await dialog.getByRole('textbox', { name: 'Local text' }).fill(cjk);
+		await dialog.getByRole('button', { name: 'Send to remote clipboard' }).click();
+		const outcome = dialog.getByRole('status');
+		await expect(outcome).toHaveText(/Latin-1 only|Text sent/u);
+		const extended = (await outcome.textContent())?.startsWith('Text sent');
+		if (mode === 'Guacamole gateway' || !extended) {
+			await expect(outcome).toContainText('Latin-1 only');
+		} else {
+			await expect
+				.poll(() => docker(...xclip, 'sh', '-c', 'timeout 2 xclip -selection clipboard -out | base64 -w0'))
+				.toBe(selection(cjk));
+			await docker(
+				...xclip,
+				'sh',
+				'-c',
+				'printf %s "$1" | base64 -d | xclip -selection clipboard -in >/dev/null 2>&1',
+				'clipboard',
+				selection(cjk + ' ✓'),
+			);
+			await expect(dialog.getByRole('textbox', { name: 'Text from remote' })).toHaveValue(cjk + ' ✓');
+			await expect
+				.poll(() => page.evaluate(() => navigator.clipboard.readText()).then(selection))
+				.toBe(selection(cjk + ' ✓'));
+		}
+		console.log(`${mode} VNC clipboard: ${extended ? 'extended UTF-8 CJK verified' : 'Latin-1 fallback verified'}`);
+	}
+	if (protocol === 'VNC' && mode === 'Native') {
+		await page.evaluate(() => {
+			for (const method of ['readText', 'writeText']) {
+				Object.defineProperty(navigator.clipboard, method, {
+					configurable: true,
+
+					value: Promise.reject.bind(Promise, new DOMException('Denied', 'NotAllowedError')),
+				});
+			}
+		});
+		try {
+			await dialog.getByRole('button', { name: 'Read local clipboard' }).click();
+			await expect(dialog.getByRole('status')).toContainText('Paste or type');
+			await dialog.getByRole('button', { name: 'Copy to local clipboard' }).click();
+			await expect(dialog.getByRole('status')).toContainText('copy it manually');
+			await expect(dialog.getByRole('textbox', { name: 'Text from remote' })).not.toBeEmpty();
+		} finally {
+			await page.evaluate(() => {
+				Reflect.deleteProperty(navigator.clipboard, 'readText');
+				Reflect.deleteProperty(navigator.clipboard, 'writeText');
+			});
+		}
+	}
+	await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+}
+
+async function verifyMobileKeys(
+	phone: Page,
+	touch: CDPSession,
+	window: Locator,
+	server: string,
+	composed: string,
+): Promise<void> {
+	const capture = '/tmp/nexus-mobile-keys-' + randomUUID();
+	const bytes = Buffer.from('\t\x1b[D\x01\x1b[Z\x01' + composed + 'qdone', 'utf8');
+	await phone.keyboard.insertText(
+		`stty raw -echo; touch ${capture}.ready; timeout 8 bash -c 'IFS= read -r -d "|" value; printf %s "$value" > "$1"' capture ${capture}; stty sane`,
+	);
+	await phone.keyboard.press('Enter');
+	await waitForMarker(server, capture + '.ready');
+	await phone.keyboard.press('Tab');
+	await phone.keyboard.press('ArrowLeft');
+	await phone.keyboard.press('Control+a');
+	const keys = window.getByRole('group', { name: 'Remote special keys' });
+	await keys.getByRole('button', { name: 'Shift', exact: true }).tap();
+	await keys.getByRole('button', { name: 'Tab', exact: true }).tap();
+	await keys.getByRole('button', { name: 'Shift', exact: true }).tap();
+	await keys.getByRole('button', { name: 'Ctrl', exact: true }).tap();
+	await phone.keyboard.insertText('a');
+	await keys.getByRole('button', { name: 'Ctrl', exact: true }).tap();
+	await touch.send('Input.imeSetComposition', { text: 'e', selectionStart: 1, selectionEnd: 1 });
+	await phone.keyboard.insertText(composed);
+	await window.getByRole('textbox', { name: 'Remote keyboard input' }).evaluate((field) => {
+		field.dispatchEvent(new CompositionEvent('compositionstart'));
+		field.dispatchEvent(new CompositionEvent('compositionend', { data: 'q' }));
+		field.dispatchEvent(new InputEvent('input', { data: 'q', inputType: 'insertFromComposition' }));
+	});
+	await phone.keyboard.insertText('done|');
+	await expect
+		.poll(() => docker('exec', server, 'base64', '-w0', capture).catch(() => ''), {
+			message: 'Hardware Tab/arrow/Ctrl, touch Shift+Tab and a single IME commit reach X11',
+		})
+		.toBe(bytes.toString('base64'));
+}
+
+async function verifyMobileChinesePaste(phone: Page, window: Locator, server: string): Promise<void> {
+	const result = '/tmp/nexus-mobile-paste-' + randomUUID();
+	const text = '手機輸入：漢字測試';
+	await phone.keyboard.insertText(`python3 /clipboard-target.py ${result} </dev/null >/dev/null 2>&1 &`);
+	await phone.keyboard.press('Enter');
+	await waitForMarker(server, result + '.ready');
+	const keyboard = window.getByRole('button', { name: 'Keyboard', exact: true });
+	await keyboard.tap();
+	await window.getByRole('button', { name: 'Text clipboard', exact: true }).tap();
+	const clipboard = phone.getByRole('dialog', { name: 'Text clipboard', exact: true });
+	await clipboard.getByRole('textbox', { name: 'Local text' }).fill(text);
+	await clipboard.getByRole('button', { name: 'Send to remote clipboard' }).tap();
+	await expect(clipboard.getByRole('status')).toHaveText('Text sent. Paste it on the remote desktop.');
+	await clipboard.getByRole('button', { name: 'Cancel', exact: true }).tap();
+	await expect(clipboard).toHaveCount(0);
+	await keyboard.tap();
+	const keys = window.getByRole('group', { name: 'Remote special keys' });
+	await keys.getByRole('button', { name: 'Paste on remote desktop (Ctrl+V)', exact: true }).tap();
+	await expect
+		.poll(() => docker('exec', server, 'base64', '-w0', result).catch(() => ''))
+		.toBe(Buffer.from(text).toString('base64'));
+	await waitForMarker(server, result + '.closed');
+}
+
+async function verifyTouchpad(page: Page, session: CDPSession, canvas: Locator, toggle: Locator): Promise<void> {
+	const bounds = (await canvas.boundingBox())!;
+	const x = Math.round(bounds.x + bounds.width * 0.2);
+	const y = Math.round(bounds.y + bounds.height * 0.5);
+	const pointer = { x: x + 48, y };
+	await page.touchscreen.tap(pointer.x, pointer.y);
+	await toggle.tap();
+	await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+	const capture = await page.evaluateHandle(() => {
+		const events: Array<{ type: string; x: number; buttons: number; button: number }> = [];
+		const stop = new AbortController();
+		for (const type of ['mousedown', 'mousemove', 'mouseup', 'wheel']) {
+			window.addEventListener(
+				type,
+				(event) => {
+					// noVNC forwards window-level releases back to its canvas.
+					if (event instanceof MouseEvent && !event.isTrusted && event.target !== window) {
+						events.push({ type, x: event.clientX, buttons: event.buttons, button: event.button });
+					}
+				},
+				{ capture: true, signal: stop.signal },
+			);
+		}
+		return { events, stop };
+	});
+
+	const send = (
+		type: 'touchStart' | 'touchMove' | 'touchEnd',
+		touchPoints: Array<{ x: number; y: number; id?: number }>,
+	) => session.send('Input.dispatchTouchEvent', { type, touchPoints });
+
+	const take = () => capture.evaluate(({ events }) => events.splice(0));
+
+	try {
+		await send('touchStart', [{ x, y }]);
+		await send('touchMove', [{ x: x + 20, y }]);
+		await send('touchEnd', []);
+		assert.deepEqual(
+			(await take()).map(({ type, x, buttons }) => [type, x, buttons]),
+			[
+				['mousemove', pointer.x, 0],
+				['mousemove', pointer.x + 20, 0],
+			],
+		);
+
+		await page.touchscreen.tap(x, y);
+		await send('touchStart', [{ x, y }]);
+		await send('touchMove', [{ x: x + 20, y }]);
+		await send('touchEnd', []);
+		const drag = await take();
+		assert.ok(drag.some(({ type, buttons, x }) => type === 'mousemove' && buttons === 1 && x === pointer.x + 40));
+		assert.deepEqual(
+			drag.filter(({ type }) => type === 'mouseup').map(({ buttons }) => buttons),
+			[0, 0],
+		);
+
+		const pair = [
+			{ x, y, id: 0 },
+			{ x: x + 24, y, id: 1 },
+		];
+		await send('touchStart', pair);
+		await send('touchEnd', []);
+		const right = await take();
+		assert.ok(right.some(({ type, button, buttons }) => type === 'mousedown' && button === 2 && buttons === 2));
+		assert.ok(right.some(({ type, button, buttons }) => type === 'mouseup' && button === 2 && buttons === 0));
+		await send('touchStart', pair);
+		await send(
+			'touchMove',
+			pair.map((point) => ({ ...point, y: point.y - 45 })),
+		);
+		await send('touchEnd', []);
+		assert.ok((await take()).some(({ type }) => type === 'wheel'));
+
+		await toggle.tap();
+		await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+		await page.touchscreen.tap(x, y);
+		assert.ok((await take()).some((event) => event.type === 'mousedown' && event.button === 0 && event.x === x));
+	} finally {
+		await capture.evaluate(({ stop }) => stop.abort());
+		await capture.dispose();
+	}
+}
+
+async function captureScreenshot(page: Page, name: string): Promise<void> {
+	if (!screenshotDirectory) return;
+	await mkdir(screenshotDirectory, { recursive: true });
+	await page.screenshot({ path: join(screenshotDirectory, name + '.png') });
 }
 
 const combinations = [
@@ -152,7 +438,7 @@ test(
 	},
 	async (t) => {
 		await using resources = new AsyncDisposableStack();
-		const { network, server } = await startFixtures(resources);
+		const { network, server, gatewayServer } = await startFixtures(resources);
 		const host = await startHost(
 			resources,
 			desktopId,
@@ -219,10 +505,11 @@ test(
 		assert.notEqual(checked.fingerprint, incorrect);
 
 		const browser = await startBrowser(resources, host.origin, {
-			viewport: { width: 1440, height: 900 },
+			viewport: { width: 1280, height: 900 },
 			locale: 'en-US',
 		});
 		const { page, origin } = browser;
+		await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
 		await page.goto(origin);
 		await page.getByRole('textbox', { name: 'Username' }).fill('owner');
 		await page.locator('input[type=password]').fill('sdk-fixture-password');
@@ -255,6 +542,10 @@ test(
 		for (const [protocol, mode] of combinations) {
 			await t.test(protocol + ' / ' + mode, async (scenario) => {
 				scenario.after(async () => {
+					const clipboard = page.getByRole('dialog', { name: 'Text clipboard', exact: true });
+					if (await clipboard.isVisible()) {
+						await clipboard.getByRole('button', { name: 'Cancel', exact: true }).click();
+					}
 					await page.evaluate(async () => {
 						if (document.fullscreenElement) await document.exitFullscreen();
 					});
@@ -271,12 +562,14 @@ test(
 					await certificate.getByRole('button', { name: 'Trust for this connection' }).click();
 				}
 				await expect(button('Fullscreen')).toBeVisible({ timeout: 15000 });
+				await expect(button('Touchpad mode')).toHaveCount(0);
 				await waitForPixels(canvas);
-				await verifyInput(page, canvas, server, protocol === 'RDP' && mode === 'Native');
+				const remoteDisplay = await verifyInput(page, canvas, server, protocol === 'RDP' && mode === 'Native');
+				await verifyClipboard(page, button('Text clipboard'), server, remoteDisplay, protocol, mode);
 				const width = (await desktop.boundingBox())!.width;
 				const handle = button('Show remote desktop controls');
 				const toolbar = desktop.locator('.remote-desktop-toolbar');
-				await button('Fullscreen').click();
+				await enterFullscreen(page, button('Fullscreen'));
 				await expect
 					.poll(() =>
 						page.evaluate(() => document.fullscreenElement?.classList.contains('remote-desktop-app')),
@@ -308,6 +601,7 @@ test(
 					)
 					.toBe(true);
 				if (protocol === 'VNC' && mode === 'Native') {
+					await captureScreenshot(page, 'desktop-1280-pointer');
 					await button('Pin toolbar').click();
 					await expect(toolbar).toBeHidden();
 					await handle.hover();
@@ -403,17 +697,49 @@ test(
 		const window = phone.getByRole('region', { name: 'Remote Desktop', exact: true });
 		const remoteCanvas = window.locator('.remote-desktop-viewport canvas').first();
 		const keyboard = window.getByRole('button', { name: 'Keyboard', exact: true });
+		const toggle = window.getByRole('button', { name: 'Touchpad mode', exact: true });
 		const field = window.getByRole('textbox', { name: 'Remote keyboard input', exact: true });
 		const mobileCertificate = phone.getByRole('dialog', { name: 'Verify the RDP certificate', exact: true });
 		const touch = await phone.context().newCDPSession(phone);
 		const gatewayFrames: string[] = [];
 		const portrait = phone.viewportSize()!;
 		const disconnect = window.getByRole('button', { name: 'Disconnect', exact: true });
+		let mobileOpened = 0;
 		phone.on('websocket', (socket) => {
 			if (!new URL(socket.url()).pathname.endsWith('/desktop')) return;
+			mobileOpened++;
 			socket.on('framesent', ({ payload }) => {
 				if (typeof payload === 'string' && payload.startsWith('5.mouse,')) gatewayFrames.push(payload);
 			});
+		});
+
+		await t.test('connection settings keep the full method visible at 320 and 390 pixels', async () => {
+			const profile = window.getByRole('combobox', { name: 'Saved desktop', exact: true });
+			const method = window.getByRole('combobox', { name: 'Connection method', exact: true });
+			const resolution = window.getByRole('combobox', { name: 'Resolution', exact: true });
+			await expect(method).toContainText('Guacamole gateway');
+			try {
+				await choose(phone, window, 'Saved desktop', 'RDP fixture · RDP', true);
+				await expect(profile).toHaveAccessibleDescription(target + ':3389');
+				await choose(phone, window, 'Saved desktop', 'VNC fixture · VNC', true);
+				await expect(profile).toHaveAccessibleDescription(target + ':5907');
+				for (const width of [320, 390]) {
+					await phone.setViewportSize({ ...portrait, width });
+					await expect(method).toBeInViewport();
+					await expect(resolution).toBeInViewport();
+					const methodBounds = (await method.boundingBox())!;
+					const resolutionBounds = (await resolution.boundingBox())!;
+					assert.ok(resolutionBounds.y >= methodBounds.y + methodBounds.height);
+					assert.equal(
+						await method
+							.locator('.ui-select__value')
+							.evaluate((value) => value.scrollWidth <= value.clientWidth),
+						true,
+					);
+				}
+			} finally {
+				await phone.setViewportSize(portrait);
+			}
 		});
 
 		for (const [protocol, mode] of combinations) {
@@ -423,6 +749,9 @@ test(
 						if (document.fullscreenElement) await document.exitFullscreen();
 					});
 					await phone.setViewportSize(portrait);
+					if ((await toggle.isVisible()) && (await toggle.getAttribute('aria-pressed')) === 'true') {
+						await toggle.tap();
+					}
 					if (await disconnect.isVisible()) await disconnect.tap();
 				});
 				await choose(phone, window, 'Saved desktop', protocol + ' fixture · ' + protocol, true);
@@ -433,6 +762,7 @@ test(
 					await mobileCertificate.getByRole('button', { name: 'Trust for this connection' }).tap();
 				}
 				await expect(keyboard).toBeVisible({ timeout: 15000 });
+				await expect(toggle).toHaveAttribute('aria-pressed', 'false');
 				await waitForPixels(remoteCanvas);
 				assert.equal(
 					await window.locator('.remote-desktop-toolbar').evaluate((toolbar) => {
@@ -474,6 +804,7 @@ test(
 				await expect(keyboard).toHaveAttribute('aria-pressed', 'true');
 
 				const marker = '/tmp/nexus-mobile-' + randomUUID();
+				await phone.keyboard.press('Control+u');
 				if (protocol === 'VNC' && mode === 'Guacamole gateway') {
 					await touch.send('Input.imeSetComposition', { text: 'test', selectionStart: 0, selectionEnd: 4 });
 				}
@@ -481,8 +812,14 @@ test(
 				await phone.keyboard.press('Backspace');
 				await phone.keyboard.press('Enter');
 				await waitForMarker(server, marker);
+				// The xrdp fixture does not inject every Unicode keysym into X11.
+				await verifyMobileKeys(phone, touch, window, server, protocol === 'RDP' ? 'Z' : 'é');
+				if (protocol === 'RDP') await verifyMobileChinesePaste(phone, window, server);
 				await keyboard.tap();
 				await expect(field).not.toBeFocused();
+				const beforeToggle = mobileOpened;
+				await verifyTouchpad(phone, touch, remoteCanvas, toggle);
+				assert.equal(mobileOpened, beforeToggle);
 
 				if (protocol === 'VNC' && mode === 'Guacamole gateway') {
 					const x = Math.round(bounds.x + bounds.width * 0.2);
@@ -517,8 +854,7 @@ test(
 					await phone.setViewportSize({ width: portrait.height, height: portrait.width });
 					await expect(keyboard).toBeInViewport();
 					const fullscreen = window.getByRole('button', { name: 'Fullscreen', exact: true });
-					await phone.bringToFront();
-					await fullscreen.tap();
+					await enterFullscreen(phone, fullscreen, true);
 					await expect
 						.poll(() => phone.evaluate(() => !!document.fullscreenElement), {
 							message: 'Enter fullscreen in landscape',
@@ -541,6 +877,124 @@ test(
 			});
 		}
 
+		await t.test('touchpad controls fit at 320 and 390 pixels when pinned, hidden or fullscreen', async () => {
+			const toolbar = window.locator('.remote-desktop-toolbar');
+
+			const button = (name: string) => window.getByRole('button', { name, exact: true });
+
+			const pin = button('Pin toolbar');
+			const handle = button('Show remote desktop controls');
+			await choose(phone, window, 'Saved desktop', 'RDP fixture · RDP', true);
+			await choose(phone, window, 'Connection method', 'Native', true);
+			await button('Connect').tap();
+			await mobileCertificate.getByRole('button', { name: 'Trust for this connection' }).tap();
+			await waitForPixels(remoteCanvas);
+			await toggle.tap();
+			await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+			await phone.bringToFront();
+			for (const width of [320, 390]) {
+				await phone.setViewportSize({ ...portrait, width });
+				await expect(toggle).toBeInViewport();
+				const layout = await toolbar.evaluate((element) => {
+					const bounds = element.getBoundingClientRect();
+					const controls = [...element.querySelectorAll('button')].map((node) =>
+						node.getBoundingClientRect(),
+					);
+					return {
+						rows: new Set(controls.map(({ top }) => Math.round(top))).size,
+						fits: controls.every(({ left, right }) => left >= bounds.left && right <= bounds.right),
+						height: Math.round(bounds.height),
+					};
+				});
+				assert.deepEqual(layout, { rows: 1, fits: true, height: width === 320 ? 87 : 49 });
+				await captureScreenshot(phone, 'touchpad-' + width + '-pinned');
+				await pin.tap();
+				await expect(toolbar).toBeHidden();
+				assert.equal(
+					await handle.evaluate((element) => {
+						const { left, bottom, width, height } = element.getBoundingClientRect();
+						return height >= 20 && document.elementFromPoint(left + width / 2, bottom + 5) === element;
+					}),
+					true,
+				);
+				await captureScreenshot(phone, 'touchpad-' + width + '-hidden');
+				await handle.tap();
+				await expect(toggle).toBeInViewport();
+				await toggle.tap();
+				await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+				await toggle.tap();
+				await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+				await captureScreenshot(phone, 'touchpad-' + width + '-revealed');
+				await pin.tap();
+				await enterFullscreen(phone, button('Fullscreen'), true);
+				await expect.poll(() => phone.evaluate(() => !!document.fullscreenElement)).toBe(true);
+				await expect(toolbar).toBeHidden();
+				await handle.tap();
+				await expect(toggle).toBeInViewport();
+				await toggle.tap();
+				await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+				await toggle.tap();
+				await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+				await captureScreenshot(phone, 'touchpad-' + width + '-fullscreen');
+				await button('Exit fullscreen').tap();
+				await expect.poll(() => phone.evaluate(() => !!document.fullscreenElement)).toBe(false);
+			}
+			await disconnect.tap();
+			await button('Close application').tap();
+			await expect(window).toHaveCount(0);
+			await phone.getByRole('button', { name: 'Remote Desktop', exact: true }).tap();
+			await choose(phone, window, 'Saved desktop', 'VNC fixture · VNC', true);
+			await choose(phone, window, 'Connection method', 'Native', true);
+			await button('Connect').tap();
+			await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+			await enterFullscreen(phone, button('Fullscreen'), true);
+			await expect.poll(() => phone.evaluate(() => !!document.fullscreenElement)).toBe(true);
+			const bounds = (await remoteCanvas.boundingBox())!;
+			await phone.touchscreen.tap(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+			await expect(window.locator('.remote-desktop-vnc-touch-pointer')).toBeVisible();
+			await captureScreenshot(phone, 'touchpad-390-vnc-fullscreen-pointer');
+			await handle.tap();
+			await button('Exit fullscreen').tap();
+			await expect.poll(() => phone.evaluate(() => !!document.fullscreenElement)).toBe(false);
+			await toggle.tap();
+			await disconnect.tap();
+			await phone.setViewportSize(portrait);
+		});
+
+		await t.test('text clipboard and special keys fit at 320 and 390 pixels', async () => {
+			await choose(phone, window, 'Saved desktop', 'VNC fixture · VNC', true);
+			await choose(phone, window, 'Connection method', 'Native', true);
+			await window.getByRole('button', { name: 'Connect', exact: true }).tap();
+			await waitForPixels(remoteCanvas);
+			const clipboard = phone.getByRole('dialog', { name: 'Text clipboard', exact: true });
+			try {
+				for (const width of [320, 390]) {
+					await phone.setViewportSize({ ...portrait, width });
+					await window.getByRole('button', { name: 'Text clipboard', exact: true }).tap();
+					await expect(clipboard).toBeVisible();
+					assert.equal(
+						await clipboard
+							.locator('.remote-desktop-text-clipboard')
+							.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(' ').length),
+						1,
+					);
+					await captureScreenshot(phone, 'text-clipboard-' + width);
+					await clipboard.getByRole('button', { name: 'Cancel', exact: true }).tap();
+					await expect(clipboard).toHaveCount(0);
+					await keyboard.tap();
+					await expect(phone.getByRole('group', { name: 'Remote special keys' })).toBeInViewport();
+					await captureScreenshot(phone, 'remote-keys-' + width);
+					await keyboard.tap();
+				}
+			} finally {
+				if (await clipboard.isVisible())
+					await clipboard.getByRole('button', { name: 'Cancel', exact: true }).tap();
+				await disconnect.tap();
+				await window.getByRole('button', { name: 'Close application', exact: true }).tap();
+				await phone.setViewportSize(portrait);
+			}
+		});
+
 		await t.test(
 			'permanently trusted RDP certificates survive plugin reload and prompt after rotation',
 			async () => {
@@ -558,6 +1012,7 @@ test(
 					await host.json(base + '/sessions', { connectionId: rdp.id, mode: 'native', display }),
 				).result;
 				assert.equal(result.kind, 'native');
+				assert.equal(result.username, 'desktop');
 
 				await docker(
 					'exec',
@@ -574,5 +1029,29 @@ test(
 				assert.equal(rotated.previousFingerprint, checked.fingerprint);
 			},
 		);
+
+		await t.test('gateway transport closure clears both an active display and a pending connection', async () => {
+			await page.bringToFront();
+			if (!(await desktop.isVisible())) await launcher.click();
+			await choose(page, desktop, 'Saved desktop', 'VNC fixture · VNC');
+			await choose(page, desktop, 'Connection method', 'Guacamole gateway');
+			await button('Connect').click();
+			await waitForPixels(canvas);
+			await button('Disconnect').click();
+			await expect(desktop.getByRole('status')).toHaveText('Disconnected');
+			await expect(desktop.getByRole('alert')).toHaveCount(0);
+			await expect.poll(() => closed).toBe(opened);
+
+			await button('Connect').click();
+			await waitForPixels(canvas);
+			await docker('kill', gatewayServer);
+			await expect.poll(() => closed).toBe(opened);
+			await expect(canvas).toHaveCount(0, { timeout: 6000 });
+			await expect(button('Connect')).toBeEnabled();
+
+			await button('Connect').click();
+			await expect(desktop.getByRole('alert')).toHaveText('The desktop connection failed.', { timeout: 12_000 });
+			await expect(button('Connect')).toBeEnabled();
+		});
 	},
 );

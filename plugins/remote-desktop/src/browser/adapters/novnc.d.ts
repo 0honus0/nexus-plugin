@@ -6,6 +6,8 @@ declare module '@novnc/novnc' {
 		resizeSession: boolean;
 		focusOnClick: boolean;
 		showDotCursor: boolean;
+		readonly _clipboardServerCapabilitiesFormats: Readonly<Record<number, boolean>>;
+		readonly _clipboardServerCapabilitiesActions: Readonly<Record<number, boolean>>;
 
 		disconnect(): void;
 

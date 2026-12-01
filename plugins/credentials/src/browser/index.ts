@@ -1,8 +1,10 @@
+import { attachPluginStylesheet } from '../../../../shared/browser/plugin-stylesheet.mjs';
 import { KeyRound } from '@lucide/vue';
 import { defineAsyncComponent, defineComponent, h } from 'vue';
 import type { PluginModuleApi, PluginWindowProps } from 'nexus-terminal/browser';
 import { CredentialsClient } from './credentials-client-api.js';
 import { messages } from './messages.js';
+import CredentialsTile from './CredentialsTile.vue';
 import './credentials.css';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
@@ -10,22 +12,24 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 	const client = new CredentialsClient(context);
 	const titles = new Map(Object.entries(messages).map(([language, { title }]) => [language, title]));
 
-	const style = document.createElement('link');
-	style.rel = 'stylesheet';
-	style.href = new URL(/* @vite-ignore */ 'index.css', import.meta.url).href;
-	document.head.append(style);
-	context.onDispose(() => style.remove());
+	attachPluginStylesheet(context, import.meta.url);
 
-	const component = defineAsyncComponent(async () => {
-		const { default: App } = await import('./CredentialsApp.vue');
+	function preload() {
+		return import('./CredentialsApp.vue');
+	}
+
+	const App = defineAsyncComponent(async () => {
+		const { default: App } = await preload();
 		context.signal.throwIfAborted();
-		return defineComponent({
-			props: ['context', 'view'],
+		return App;
+	});
 
-			setup(props: PluginWindowProps) {
-				return () => h(App, { ...props, runtime: client });
-			},
-		});
+	const component = defineComponent({
+		props: ['context', 'view'],
+
+		setup(props: PluginWindowProps) {
+			return () => h(App, { ...props, runtime: client });
+		},
 	});
 	context.provide('credentials', client);
 	context.contribute({
@@ -38,6 +42,8 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 					(locale === undefined ? undefined : titles.get(locale)) ?? messages.en.title,
 
 				component,
+				preload,
+				tile: { component: CredentialsTile, showAtIconSize: true },
 				scrollbarGutter: 'stable',
 			},
 		],

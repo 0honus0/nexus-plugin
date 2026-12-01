@@ -2,7 +2,7 @@
 import { RemoteToolsError } from './remote-tools-error.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import type { RemoteShellApi } from './remote-tools-api.js';
+import type { RemoteShellApi } from './remote-tools-contract.js';
 import type { RemoteShellOptions } from './remote-shell-types.js';
 type ShellKind = 'bash' | 'zsh' | 'other';
 interface Setup {
@@ -68,10 +68,9 @@ function parseAbsolute(value: string): string {
 }
 
 function partialSuffix(data: Buffer, token: Buffer): number {
-	for (let length = Math.min(data.length, token.length - 1); length > 0; length -= 1) {
-		if (data.subarray(-length).equals(token.subarray(0, length))) {
-			return length;
-		}
+	for (let start = Math.max(0, data.length - token.length + 1); start < data.length; start++) {
+		const length = data.length - start;
+		if (data[start] === token[0] && data.compare(token, 0, length, start) === 0) return length;
 	}
 	return 0;
 }
@@ -351,14 +350,16 @@ export class NativeShellIntegration implements RemoteShellApi {
 				}
 			}
 		}
-		const data = this.markerRemainder.length ? Buffer.concat([this.markerRemainder, value]) : value;
-		this.markerRemainder = Buffer.alloc(0);
+		let data = value;
+		if (this.markerRemainder.length) {
+			data = Buffer.concat([this.markerRemainder, value]);
+			this.markerRemainder = Buffer.alloc(0);
+		}
 		let begin = data.indexOf(this.promptMarker);
 		if (begin < 0) {
 			const partial = partialSuffix(data, this.promptMarker);
-			if (partial) {
-				this.markerRemainder = Buffer.from(data.subarray(-partial));
-			}
+			if (!partial) return data;
+			this.markerRemainder = Buffer.from(data.subarray(-partial));
 			return data.subarray(0, data.length - partial);
 		}
 		const visible: Buffer[] = [];

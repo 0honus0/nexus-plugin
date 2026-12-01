@@ -9,33 +9,88 @@
 	import 'monaco-editor/features/indentation/register';
 	import 'monaco-editor/features/stickyScroll/register';
 	import 'monaco-editor/features/tokenization/register';
+	import 'monaco-editor/languages/definitions/bat/register';
+	import 'monaco-editor/languages/definitions/cpp/register';
+	import 'monaco-editor/languages/definitions/csharp/register';
 	import 'monaco-editor/languages/definitions/css/register';
+	import 'monaco-editor/languages/definitions/dockerfile/register';
+	import 'monaco-editor/languages/definitions/go/register';
 	import 'monaco-editor/languages/definitions/html/register';
+	import 'monaco-editor/languages/definitions/ini/register';
+	import 'monaco-editor/languages/definitions/java/register';
 	import 'monaco-editor/languages/definitions/javascript/register';
+	import 'monaco-editor/languages/definitions/less/register';
 	import 'monaco-editor/languages/definitions/markdown/register';
+	import 'monaco-editor/languages/definitions/php/register';
 	import 'monaco-editor/languages/definitions/python/register';
+	import 'monaco-editor/languages/definitions/ruby/register';
+	import 'monaco-editor/languages/definitions/rust/register';
+	import 'monaco-editor/languages/definitions/scss/register';
+	import 'monaco-editor/languages/definitions/shell/register';
+	import 'monaco-editor/languages/definitions/sql/register';
 	import 'monaco-editor/languages/definitions/typescript/register';
+	import 'monaco-editor/languages/definitions/xml/register';
+	import 'monaco-editor/languages/definitions/yaml/register';
 	// The JSON worker factory loads editor contributions that must register before the first editor.
 	import 'monaco-editor/internal/common/workers';
 	import 'monaco-editor/language/json/monaco.contribution';
 	import { editor, type Environment } from 'monaco-editor/editor/editor.api';
 	import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 	import JsonWorker from 'monaco-editor/language/json/json.worker?worker';
-	import { onMounted, onScopeDispose, useTemplateRef, watch } from 'vue';
+	import { nextTick, onMounted, onScopeDispose, useTemplateRef, watch } from 'vue';
+	import { useMutationObserver, useResizeObserver } from '@vueuse/core';
+	import type { EditorSettings } from './editor-preferences.js';
 
 	const props = defineProps<{
 		modelValue: string;
 		language: string;
 		label: string;
-		fontSize: number;
+		settings: Readonly<EditorSettings>;
+		scale: number;
+		visible: boolean;
 		readOnly?: boolean;
 	}>();
 	const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
+	const viewState = defineModel<editor.ICodeEditorViewState>('viewState');
 	const host = useTemplateRef('host');
+	const root = document.documentElement;
+	const minimapMinimumWidth = 520;
 	let instance: editor.IStandaloneCodeEditor | undefined;
 	let model: editor.ITextModel | undefined;
+	let restore = true;
 
 	const environment = globalThis as typeof globalThis & { MonacoEnvironment?: Environment };
+
+	function editorTheme(): 'vs' | 'vs-dark' {
+		const { uiMode, uiThemeMode } = root.dataset;
+		return uiThemeMode === 'dark' || (uiThemeMode !== 'light' && uiMode === 'dark') ? 'vs-dark' : 'vs';
+	}
+
+	useMutationObserver(
+		root,
+		() => {
+			if (instance) editor.setTheme(editorTheme());
+		},
+		{ attributeFilter: ['data-ui-mode', 'data-ui-theme-mode'] },
+	);
+
+	function layout() {
+		const width = host.value?.clientWidth ?? 0;
+		const height = host.value?.clientHeight ?? 0;
+		if (!instance || !props.visible || !width || !height) return;
+		const wide = width >= minimapMinimumWidth;
+		instance.updateOptions({
+			fontSize: ((wide ? props.settings.wideFontSize : props.settings.narrowFontSize) * props.scale) / 100,
+			fontFamily: props.settings.fontFamily || editor.EditorOptions.fontFamily.defaultValue,
+			minimap: { enabled: wide },
+			wordWrap: wide ? 'off' : 'on',
+		});
+		instance.layout({ width, height });
+		if (restore && viewState.value) instance.restoreViewState(viewState.value);
+		restore = false;
+	}
+
+	useResizeObserver(host, layout);
 
 	onMounted(() => {
 		environment.MonacoEnvironment = {
@@ -47,11 +102,9 @@
 		instance = editor.create(host.value!, {
 			model,
 			ariaLabel: props.label,
-			automaticLayout: true,
-			theme: 'vs-dark',
-			fontSize: props.fontSize,
+			automaticLayout: false,
+			theme: editorTheme(),
 			readOnly: props.readOnly,
-			wordWrap: 'on',
 			wrappingIndent: 'same',
 			lineNumbersMinChars: 3,
 			showFoldingControls: 'always',
@@ -63,6 +116,7 @@
 			const value = model?.getValue();
 			if (value !== undefined && value !== props.modelValue) emit('update:modelValue', value);
 		});
+		layout();
 	});
 
 	watch(
@@ -72,8 +126,20 @@
 		},
 	);
 	watch(
-		() => [props.readOnly, props.label, props.fontSize] as const,
-		([readOnly, ariaLabel, fontSize]) => instance?.updateOptions({ readOnly, ariaLabel, fontSize }),
+		() => [props.readOnly, props.label] as const,
+		([readOnly, ariaLabel]) => instance?.updateOptions({ readOnly, ariaLabel }),
+	);
+	watch(() => [props.settings, props.scale], layout);
+	watch(
+		() => props.visible,
+		(visible) => {
+			if (visible) {
+				void nextTick(layout);
+			} else if (instance && !restore) {
+				viewState.value = instance.saveViewState() ?? undefined;
+				restore = true;
+			}
+		},
 	);
 
 	function openSearch(): void {
@@ -84,6 +150,7 @@
 	defineExpose({ openSearch });
 
 	onScopeDispose(() => {
+		if (instance && !restore) viewState.value = instance.saveViewState() ?? undefined;
 		instance?.dispose();
 		model?.dispose();
 	});

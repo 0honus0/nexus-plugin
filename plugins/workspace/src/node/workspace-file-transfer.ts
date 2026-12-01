@@ -19,6 +19,7 @@ export async function transferWorkspaceFiles(
 		signal: AbortSignal;
 		sameServer?: boolean;
 		progress?: TransferProgress;
+		requireNative?: boolean;
 		native?: (
 			stage: string,
 			paths: string[],
@@ -28,12 +29,19 @@ export async function transferWorkspaceFiles(
 	},
 ) {
 	const { signal, overwrite, move, progress } = options;
+	const sameServer = source === destination || options.sameServer;
 	// Keep staging paths below their private root; do not reinterpret symlink/.. traversal.
 	if (paths.some((path) => !posix.isAbsolute(path) || path.split('/').some((part) => part === '.' || part === '..')))
 		throw new WorkspaceError('WORKSPACE_INVALID_REQUEST');
 	paths = paths.map((path) => posix.normalize(path));
 	progress?.update({ state: 'preparing' });
-	const root = await promisify(destination.realpath.bind(destination))(directory);
+	let root: string;
+	try {
+		root = await promisify(destination.realpath.bind(destination))(directory);
+	} catch (cause) {
+		if ((cause as { code?: number }).code !== 2) throw cause;
+		throw new WorkspaceError('WORKSPACE_NOT_A_DIRECTORY', 404);
+	}
 	const rootAttributes = await promisify(destination.lstat.bind(destination))(root);
 	if (!rootAttributes.isDirectory()) throw new WorkspaceError('WORKSPACE_NOT_A_DIRECTORY');
 	if (paths.some((p) => posix.resolve(p) === '/')) throw new WorkspaceError('WORKSPACE_INVALID_REQUEST');
@@ -43,28 +51,40 @@ export async function transferWorkspaceFiles(
 	if (new Set(selected.map((p) => posix.basename(p))).size !== selected.length)
 		throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
 	if (
-		(source === destination || options.sameServer) &&
+		sameServer &&
 		selected.some((p) => root === p || root.startsWith(p + '/') || posix.join(root, posix.basename(p)) === p)
 	)
 		throw new WorkspaceError('WORKSPACE_TRANSFER_SAME_PATH', 409);
-	const plan: { from: string; relative: string; attrs: Awaited<ReturnType<typeof stat>> }[] = [];
+	const plan: { from: string; relative: string; attrs: Awaited<ReturnType<typeof stat>>; link?: string }[] = [];
 
 	const scanning = new PQueue({ concurrency: 8 });
 	let scanFailure: unknown;
 
-	const schedule = (from: string, relative: string) => {
+	const schedule = (from: string, relative: string, followLink = false) => {
 		void scanning
-			.add(() => scan(from, relative))
+			.add(() => scan(from, relative, followLink))
 			.catch((cause) => {
 				scanFailure ??= cause;
 			});
 	};
 
-	async function scan(from: string, relative: string) {
+	async function scan(from: string, relative: string, followLink: boolean) {
 		if (scanFailure) return;
 		signal.throwIfAborted();
 		if (plan.length >= 100000) throw new WorkspaceError('WORKSPACE_TRANSFER_LIMIT', 409);
-		const attrs = await stat(source, from);
+		let attrs = await stat(source, from);
+		let link: string | undefined;
+		if (followLink && attrs.isSymbolicLink()) {
+			link = from;
+			from = await promisify(source.realpath.bind(source))(link);
+			attrs = await stat(source, from);
+			if (
+				sameServer &&
+				(from === posix.join(root, relative) ||
+					(attrs.isDirectory() && (root === from || root.startsWith(from + '/'))))
+			)
+				throw new WorkspaceError('WORKSPACE_TRANSFER_SAME_PATH', 409);
+		}
 		if (!attrs.isDirectory() && !attrs.isFile() && !attrs.isSymbolicLink())
 			throw new WorkspaceError('WORKSPACE_FILE_KIND_UNSUPPORTED');
 		const previous = await optionalStat(destination, posix.join(root, relative));
@@ -74,16 +94,21 @@ export async function transferWorkspaceFiles(
 			(!overwrite || attrs.isDirectory() || previous.isDirectory())
 		)
 			throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
-		plan.push({ from, relative, attrs });
+		plan.push({ from, relative, attrs, link });
 		if (attrs.isDirectory())
 			for (const e of await promisify(source.readdir.bind(source))(from))
 				if (e.filename !== '.' && e.filename !== '..')
 					schedule(posix.join(from, e.filename), posix.join(relative, e.filename));
 	}
 
-	for (const path of selected) schedule(path, posix.basename(path));
+	// Copy follows a selected link as content. Recursive copies preserve their own link entries.
+	for (const path of selected) schedule(path, posix.basename(path), !move);
 	await scanning.onIdle();
 	if (scanFailure) throw scanFailure;
+	const followsLinks = plan.some((item) => item.link !== undefined);
+	const nativeTransfer = followsLinks ? undefined : options.native;
+	if (options.requireNative && !nativeTransfer)
+		throw new WorkspaceError('WORKSPACE_TRANSFER_METHOD_UNAVAILABLE', 409);
 	let preserveStage = false;
 	const createdDirectories: { path: string; mode: number }[] = [];
 	const stage = posix.join(root, '.nexus-copy-' + randomUUID());
@@ -93,10 +118,10 @@ export async function transferWorkspaceFiles(
 		progress?.update({
 			totalBytes,
 			totalItems: plan.length,
-			state: options.native ? 'connecting' : 'transferring',
-			method: options.native ? undefined : 'sftp',
+			state: nativeTransfer ? 'connecting' : 'transferring',
+			method: nativeTransfer ? undefined : 'sftp',
 		});
-		const native = await options.native?.(
+		const native = await nativeTransfer?.(
 			stage,
 			selected,
 			plan.every((item) => item.attrs.isFile()),
@@ -105,6 +130,7 @@ export async function transferWorkspaceFiles(
 		if (native?.state === 'copied')
 			progress?.update({ state: 'transferring', method: native.method, bytes: totalBytes });
 		else {
+			if (options.requireNative) throw new WorkspaceError('WORKSPACE_TRANSFER_METHOD_UNAVAILABLE', 409);
 			progress?.update({ state: 'transferring', method: 'sftp', fallback: !!native });
 			for (const item of plan)
 				if (item.attrs.isDirectory()) await mkdir(destination, posix.join(stage, item.relative));
@@ -156,6 +182,7 @@ export async function transferWorkspaceFiles(
 			const after = await stat(source, item.from),
 				copied = await stat(destination, target);
 			if (
+				(item.link && (await promisify(source.realpath.bind(source))(item.link)) !== item.from) ||
 				after.size !== item.attrs.size ||
 				after.mtime !== item.attrs.mtime ||
 				copied.isDirectory() !== item.attrs.isDirectory() ||

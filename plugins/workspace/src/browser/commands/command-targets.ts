@@ -6,31 +6,32 @@ interface Target {
 	input: TerminalInput;
 }
 
-export function createCommandTargets() {
-	const targets = shallowReactive(new Map<string, Target>());
-	return {
-		list: () =>
-			[...targets].filter(([, target]) => target.ready()).map(([id, target]) => ({ id, name: target.name })),
+export class CommandTargets {
+	readonly #targets = shallowReactive(new Map<string, Target>());
 
-		register(id: string, target: Target) {
-			targets.set(id, target);
-			return () => {
-				if (targets.get(id) === target) targets.delete(id);
-			};
-		},
+	list() {
+		return [...this.#targets]
+			.filter(([, target]) => target.ready())
+			.map(([id, target]) => ({ id, name: target.name }));
+	}
 
-		send(ids: string[], command: string) {
-			let count = 0;
-			for (const id of ids) {
-				const target = targets.get(id);
-				if (target?.ready() && target.input.command(command)) count++;
-			}
-			return count;
-		},
-	};
+	register(id: string, target: Target) {
+		this.#targets.set(id, target);
+		return () => {
+			if (this.#targets.get(id) === target) this.#targets.delete(id);
+		};
+	}
+
+	send(ids: string[], command: string) {
+		let count = 0;
+		for (const id of ids) {
+			const target = this.#targets.get(id);
+			if (target?.ready() && target.input.command(command)) count++;
+		}
+		return count;
+	}
 }
 
-export const commandTargetsKey: InjectionKey<ReturnType<typeof createCommandTargets>> =
-	Symbol('workspace-command-targets');
+export const commandTargetsKey: InjectionKey<CommandTargets> = Symbol('workspace-command-targets');
 
 export const useCommandTargets = () => inject(commandTargetsKey)!;

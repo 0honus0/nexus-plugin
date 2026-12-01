@@ -190,7 +190,7 @@ export class DesktopService {
 			throw new HttpFailure(422, 'DESKTOP_PASSWORD_REQUIRED');
 		});
 		if (saved.type !== 'password') throw new HttpFailure(422, 'DESKTOP_PASSWORD_REQUIRED');
-		const username = connection.type === 'rdp' ? saved.username || connection.username : '';
+		const username = connection.type === 'rdp' ? saved.username : '';
 		const slash = username.indexOf('\\');
 		return {
 			username: slash < 0 ? username : username.slice(slash + 1),

@@ -17,7 +17,7 @@ import {
 } from '../../shared/workspace-layout-types';
 import type { SessionInfo } from '../../shared/workspace-types';
 import type { WorkspaceI18n } from '../workspace-i18n';
-import { createWorkspaceClient } from '../workspace-client';
+import { WorkspaceClient } from '../workspace-client';
 import { workspaceLayoutStateKey } from './workspace-layout-state';
 import { dockSizes, dockStructure, sameDockSizes, withDockSizes } from './dock-layout';
 
@@ -79,7 +79,7 @@ export function useWorkspaceLayout(props: {
 	const panelVisibility = reactive<Partial<Record<WorkspacePane, boolean>>>({});
 	const locked = ref(true),
 		loaded = ref(false);
-	const { report } = createWorkspaceClient(props.ctx, props.ctx.signal);
+	const { report } = new WorkspaceClient(props.ctx, props.ctx.signal);
 	const shared = inject(workspaceLayoutStateKey)!;
 	const owner = Symbol('layout-surface');
 	let generation = 0,
@@ -404,11 +404,11 @@ export function useWorkspaceLayout(props: {
 
 	const off = props.view.onBeforeClose(() => {
 		if (props.active) capture();
-		props.ctx.app.tasks.background('save-workspace-layout', shared.flush);
+		shared.saveInBackground();
 	});
 	onScopeDispose(() => {
 		if (props.active) capture();
-		props.ctx.app.tasks.background('save-workspace-layout', shared.flush);
+		shared.saveInBackground();
 		disposed = true;
 		generation++;
 		off();

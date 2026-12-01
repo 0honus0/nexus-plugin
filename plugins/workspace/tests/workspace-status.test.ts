@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { WebSocket } from 'ws';
 import type { RemoteToolsSessionApi } from '@nexus-terminal/remote-tools/remote-tools-api';
-import { createWorkspaceStatus } from '../src/node/workspace-status';
+import { WorkspaceStatus } from '../src/node/workspace-status';
 afterEach(() => vi.useRealTimers());
 
 function socket() {
@@ -36,7 +36,7 @@ it('cancels the remote tools operation and stops scheduling when the panel disco
 			}),
 	);
 	const tools = { getStatus, resetStatus: vi.fn() } as unknown as RemoteToolsSessionApi;
-	const monitor = createWorkspaceStatus(tools, { report: vi.fn() });
+	const monitor = new WorkspaceStatus(tools, { report: vi.fn() });
 	const client = socket();
 	monitor.attach(client);
 	await vi.advanceTimersByTimeAsync(0);
@@ -55,7 +55,7 @@ it('pushes samples, rejects concurrent subscribers and reports repeated failures
 		.mockRejectedValue(Object.assign(new Error('safe code'), { code: 'REMOTE_TOOLS_EXEC_TIMEOUT' }));
 	const tools = { getStatus, resetStatus: vi.fn() } as unknown as RemoteToolsSessionApi;
 	const report = vi.fn();
-	const monitor = createWorkspaceStatus(tools, { report });
+	const monitor = new WorkspaceStatus(tools, { report });
 	const client = socket();
 	monitor.attach(client);
 	expect(() => monitor.attach(socket())).toThrow('WORKSPACE_ALREADY_ATTACHED');

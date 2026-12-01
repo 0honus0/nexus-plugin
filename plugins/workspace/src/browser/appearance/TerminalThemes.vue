@@ -2,7 +2,7 @@
 	import { WorkspaceModuleError } from '../workspace-error';
 
 	import { computed, ref, watch, useId } from 'vue';
-	import { Palette, Plus, Upload, Download, Pencil, Trash2, Check, Code } from '@lucide/vue';
+	import { Palette, Plus, Upload, Download, Pencil, Trash2, Check, Code, Search } from '@lucide/vue';
 	import { UiButton, UiInput, UiDialog, UiField, UiEmptyState, UiTabs } from 'nexus-terminal/browser/ui';
 	import {
 		terminalColorKeys,
@@ -134,18 +134,28 @@
 		<div class="workspace-library-toolbar">
 			<UiInput
 				v-model="search"
+				density="compact"
 				:placeholder="t('tools.searchThemes')"
 				:aria-label="t('tools.searchThemes')"
-			/><UiButton
-				appearance="ghost"
-				icon-only
-				:aria-label="t('tools.importTheme')"
-				:disabled="!catalog.loaded.value || catalog.busy.value"
-				@click="input?.click()"
-				><Upload :size="17" /></UiButton
-			><UiButton appearance="ghost" icon-only :aria-label="t('tools.newTheme')" @click="edit()"
-				><Plus :size="17" /></UiButton
-			><input
+			>
+				<template #leading><Search :size="15" /></template>
+			</UiInput>
+			<div class="workspace-library-actions">
+				<UiButton
+					appearance="soft"
+					density="compact"
+					:disabled="!catalog.loaded.value || catalog.busy.value"
+					@click="input?.click()"
+				>
+					<template #leading><Upload :size="15" /></template>
+					{{ t('tools.importTheme') }}
+				</UiButton>
+				<UiButton appearance="solid" tone="primary" density="compact" @click="edit()">
+					<template #leading><Plus :size="16" /></template>
+					{{ t('tools.newTheme') }}
+				</UiButton>
+			</div>
+			<input
 				ref="input"
 				:id="controlsId + '-file'"
 				:aria-label="t('tools.importTheme')"
@@ -193,27 +203,42 @@
 					/></span>
 				</button>
 				<div class="workspace-theme-caption">
-					<strong>{{ theme.name }}</strong><Check v-if="active === theme.id" :size="14" /><UiButton
-						appearance="ghost"
-						icon-only
-						:aria-label="t(theme.version ? 'tools.editNamed' : 'tools.copyNamed', { name: theme.name })"
-						@click="edit(theme)"
-						><Pencil :size="14" /></UiButton
-					><UiButton
-						appearance="ghost"
-						icon-only
-						:aria-label="t('tools.exportTheme')"
-						@click="exportTheme(theme)"
-						><Download :size="14" /></UiButton
-					><UiButton
-						v-if="theme.version"
-						appearance="ghost"
-						icon-only
-						:aria-label="t('tools.removeNamed', { name: theme.name })"
-						:disabled="catalog.busy.value"
-						@click="catalog.remove('themes', { id: theme.id, version: theme.version })"
-						><Trash2 :size="14"
-					/></UiButton>
+					<strong :title="theme.name">{{ theme.name }}</strong>
+					<Check
+						v-if="active === theme.id"
+						class="workspace-theme-caption-check"
+						:size="14"
+						aria-hidden="true"
+					/>
+					<div class="workspace-library-card-actions">
+						<UiButton
+							appearance="ghost"
+							icon-only
+							:title="t(theme.version ? 'tools.editNamed' : 'tools.copyNamed', { name: theme.name })"
+							:aria-label="t(theme.version ? 'tools.editNamed' : 'tools.copyNamed', { name: theme.name })"
+							@click="edit(theme)"
+							><Pencil :size="14"
+						/></UiButton>
+						<UiButton
+							appearance="ghost"
+							icon-only
+							:title="t('tools.exportTheme')"
+							:aria-label="t('tools.exportTheme')"
+							@click="exportTheme(theme)"
+							><Download :size="14"
+						/></UiButton>
+						<UiButton
+							v-if="theme.version"
+							appearance="ghost"
+							tone="danger"
+							icon-only
+							:title="t('tools.removeNamed', { name: theme.name })"
+							:aria-label="t('tools.removeNamed', { name: theme.name })"
+							:disabled="catalog.busy.value"
+							@click="catalog.remove('themes', { id: theme.id, version: theme.version })"
+							><Trash2 :size="14"
+						/></UiButton>
+					</div>
 				</div>
 			</article>
 		</div>

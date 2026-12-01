@@ -12,7 +12,7 @@ import type { PluginHttpApi, PluginLogApi, PluginScopeApi } from 'nexus-terminal
 
 const getCatalogInput = z.strictObject({});
 
-const postCatalogCommandsIdUseInput = z.object({ id: z.uuid() });
+const catalogItemInput = z.object({ id: z.uuid() });
 
 const postCatalogKindInput = CatalogWriteSchema.safeExtend({ kind: CatalogResourceSchema });
 
@@ -57,15 +57,26 @@ export function registerWorkspaceCatalogHttp(
 		{
 			method: 'post',
 			path: '/catalog/commands/:id/use',
-			input: postCatalogCommandsIdUseInput,
+			input: catalogItemInput,
 			output: WorkspaceCatalogSchema,
 			status: 200,
 			lifetime,
 
-			handler: (input: z.output<typeof postCatalogCommandsIdUseInput>, signal: AbortSignal) =>
+			handler: (input: z.output<typeof catalogItemInput>, signal: AbortSignal) =>
 				workspaceHttp(log, signal, async () => {
 					return catalog.used(input.id);
 				}),
+		},
+		{
+			method: 'post',
+			path: '/catalog/favorites/:id/use',
+			input: catalogItemInput,
+			output: WorkspaceCatalogSchema,
+			status: 200,
+			lifetime,
+
+			handler: ({ id }: z.output<typeof catalogItemInput>, signal: AbortSignal) =>
+				workspaceHttp(log, signal, () => catalog.useFavorite(id)),
 		},
 		{
 			method: 'post',

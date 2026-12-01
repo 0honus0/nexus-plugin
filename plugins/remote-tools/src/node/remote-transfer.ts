@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { quote } from 'shell-quote';
 import type { SshConnectionApi } from '@nexus-terminal/ssh/ssh-api';
 import type { RemoteCommandExecutor } from './remote-command.js';
-import type { RemoteToolsSessionApi } from './remote-tools-api.js';
+import type { RemoteToolsSessionApi } from './remote-tools-contract.js';
 import { RemoteTransferInputSchema } from '../shared/remote-transfer-types.js';
 import { RemoteToolsError, RemoteCommandError } from './remote-tools-error.js';
 import { openRemoteSftp } from './remote-sftp.js';
@@ -22,6 +22,7 @@ export class RemoteTransfer {
 		...[input, options]: Parameters<RemoteToolsSessionApi['copyFiles']>
 	): ReturnType<RemoteToolsSessionApi['copyFiles']> {
 		const value = RemoteTransferInputSchema.parse(input);
+		const preference = value.method ?? 'auto';
 		const signal = options?.signal ? AbortSignal.any([this.lifetime, options.signal]) : this.lifetime;
 		signal.throwIfAborted();
 
@@ -41,6 +42,7 @@ export class RemoteTransfer {
 		};
 
 		if (!value.target) {
+			if (preference !== 'auto') return { state: 'unavailable', reason: 'unsupported' };
 			if (!(await available('cp'))) return { state: 'unavailable', reason: 'tools' };
 			options?.onMethod?.('local');
 			await this.#executeCopy(
@@ -55,9 +57,11 @@ export class RemoteTransfer {
 		if (!(await available('ssh')) || (password && !(await available('sshpass'))))
 			return { state: 'unavailable', reason: 'tools' };
 		const method =
-			(await available('rsync')) && (await run('rsync --info=progress2 --outbuf=L --version >/dev/null 2>&1'))
+			preference !== 'scp' &&
+			(await available('rsync')) &&
+			(await run('rsync --info=progress2 --outbuf=L --version >/dev/null 2>&1'))
 				? 'rsync'
-				: value.filesOnly && (await available('scp'))
+				: preference !== 'rsync' && value.filesOnly && (await available('scp'))
 					? 'scp'
 					: undefined;
 		if (!method) return { state: 'unavailable', reason: 'tools' };
@@ -74,7 +78,7 @@ export class RemoteTransfer {
 		const directory = '/tmp/nexus-transfer-' + randomUUID();
 		const sftp = await openRemoteSftp(this.connection, signal);
 		let created = false;
-		let failure: unknown;
+		let failed = false;
 		try {
 			signal.throwIfAborted();
 			try {
@@ -199,25 +203,32 @@ export class RemoteTransfer {
 			await this.#executeCopy(command, signal, options?.onProgress);
 			return { state: 'copied', method };
 		} catch (cause) {
-			failure = cause;
+			failed = true;
 			throw cause;
 		} finally {
 			try {
 				if (created) {
 					// 等待已发出的 SFTP 写入，随后清理本次创建的认证临时文件。
+					const errors: unknown[] = [];
 					const unlink = promisify(sftp.unlink.bind(sftp));
 					for (const name of ['key', 'password', 'known_hosts', 'ssh-client']) {
 						try {
 							await unlink(directory + '/' + name);
 						} catch (cause) {
-							if ((cause as { code?: number }).code !== 2) throw cause;
+							if ((cause as { code?: number }).code !== 2) errors.push(cause);
 						}
 					}
-					await promisify(sftp.rmdir.bind(sftp))(directory);
+					try {
+						await promisify(sftp.rmdir.bind(sftp))(directory);
+					} catch (cause) {
+						errors.push(cause);
+					}
+					if (!failed && errors.length) {
+						throw new RemoteToolsError('REMOTE_TOOLS_TRANSFER_CLEANUP', {
+							cause: new AggregateError(errors),
+						});
+					}
 				}
-			} catch (cause) {
-				if (failure) throw failure;
-				throw new RemoteToolsError('REMOTE_TOOLS_TRANSFER_CLEANUP');
 			} finally {
 				sftp.end();
 			}

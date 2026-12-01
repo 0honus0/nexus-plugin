@@ -1,42 +1,43 @@
+import { attachPluginStylesheet } from '../../../../shared/browser/plugin-stylesheet.mjs';
 import type { FileManagerFile, FileManagerOpenFile } from '@nexus-terminal/workspace/file-manager-api';
 import { FolderOpen } from '@lucide/vue';
-import { defineComponent, h, onScopeDispose, shallowRef, type Component } from 'vue';
+import { defineComponent, h, onScopeDispose, reactive, shallowRef, type Component } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { PluginModuleApi, PluginWindowApi, PluginWindowProps } from 'nexus-terminal/browser';
 import FilePreviewWindow from './FilePreviewWindow.vue';
-import FileList from '#file-list';
+import FileManagerTile from './FileManagerTile.vue';
+import FileList from '../../../../shared/browser/FileList.vue';
 import { language, messages } from './messages.js';
 import { previewFormat } from './preview-formats.js';
-import { createDocument, type PreviewDocument } from './preview-document.js';
+import { PreviewDocument } from './preview-document.js';
+import { EditorPreferences } from './editor-preferences.js';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
-	const stylesheet = document.createElement('link');
-	stylesheet.rel = 'stylesheet';
-	stylesheet.href = new URL(/* @vite-ignore */ 'index.css', import.meta.url).href;
-	document.head.append(stylesheet);
-	context.onDispose(() => stylesheet.remove());
+	attachPluginStylesheet(context, import.meta.url);
 
-	const pending: PreviewDocument[][] = [];
-	const previews = new Map<PluginWindowApi, (document: PreviewDocument) => void>();
+	const editorPreferences = new EditorPreferences();
+	const pending: { group: string | undefined; documents: PreviewDocument[] }[] = [];
+	const previews = new Map<PluginWindowApi, { group: string | undefined; add(document: PreviewDocument): void }>();
 
 	const openFile: FileManagerOpenFile = (file) => {
-		const document = createDocument(file, previewFormat(file.name));
+		const document = reactive(new PreviewDocument(file, previewFormat(file.name)));
+		const group = editorPreferences.value.value.tabScope === 'session' ? file.sessionId : undefined;
 		if (file.mode === 'reuse') {
-			const targets = [...previews].filter(([view]) => !view.signal.aborted);
+			const targets = [...previews].filter(([view, preview]) => !view.signal.aborted && preview.group === group);
 			const target = targets.find(([view]) => view.state.value.focused) ?? targets.at(-1);
 			if (target) {
-				const [view, add] = target;
-				add(document);
+				const [view, preview] = target;
+				preview.add(document);
 				view.focus();
 				return true;
 			}
-			const opening = pending.at(-1);
+			const opening = pending.findLast((batch) => batch.group === group);
 			if (opening) {
-				if (!opening.some((tab) => tab.id === document.id)) opening.push(document);
+				if (!opening.documents.some((tab) => tab.id === document.id)) opening.documents.push(document);
 				return true;
 			}
 		}
-		const batch = [document];
+		const batch = { group, documents: [document] };
 		pending.push(batch);
 		try {
 			context.app.windows.open('main');
@@ -49,15 +50,21 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 	};
 
 	const fileManagerView = shallowRef<Component>();
-	context.use({ workspace: ['@nexus-terminal/workspace', 'fileManager'] }, ({ plugin, onDispose }) => {
+	context.use({ workspace: ['@nexus-terminal/workspace', 'fileManager'] }, ({ plugin, signal, onDispose }) => {
 		const presentation = { list: FileList, open: openFile };
-		const unregister = plugin.workspace.registerFilePresentation(presentation);
-		onDispose(unregister);
-		const component = plugin.workspace.createView(presentation);
-		fileManagerView.value = component;
-		onDispose(() => {
+		const { view: component, unregister } = plugin.workspace.registerFilePresentation(presentation);
+
+		function release() {
+			unregister();
 			if (fileManagerView.value === component) fileManagerView.value = undefined;
+		}
+
+		signal.addEventListener('abort', release, { once: true });
+		onDispose(() => {
+			signal.removeEventListener('abort', release);
+			release();
 		});
+		fileManagerView.value = component;
 	});
 
 	const component = defineComponent({
@@ -65,8 +72,8 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 
 		setup(props: PluginWindowProps) {
 			const { view } = props;
-			const documents = pending.shift();
-			if (!documents) {
+			const batch = pending.shift();
+			if (!batch) {
 				const { locale } = useI18n({ useScope: 'global' });
 				return () =>
 					fileManagerView.value
@@ -74,20 +81,28 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 						: h('p', { role: 'status' }, messages[language(locale.value)].loading);
 			}
 
-			const tabs = shallowRef(documents);
+			const tabs = shallowRef(batch.documents);
 			const active = shallowRef(tabs.value.at(-1)?.id);
-			previews.set(view, (document) => {
+
+			function add(document: PreviewDocument) {
 				if (!tabs.value.some((tab) => tab.id === document.id)) tabs.value = [...tabs.value, document];
 				active.value = document.id;
-			});
+			}
+
+			previews.set(view, { group: batch.group, add });
 			onScopeDispose(() => {
 				previews.delete(view);
 			});
 
-			function close(id: string) {
-				const index = tabs.value.findIndex((tab) => tab.id === id);
-				tabs.value = tabs.value.filter((tab) => tab.id !== id);
-				if (active.value === id) active.value = tabs.value[Math.min(index, tabs.value.length - 1)]?.id;
+			function close(ids: readonly string[]) {
+				const closed = new Set(ids);
+				const remaining = tabs.value.filter((tab) => !closed.has(tab.id));
+				if (active.value && closed.has(active.value)) {
+					const index = tabs.value.findIndex((tab) => tab.id === active.value);
+					active.value =
+						tabs.value.slice(index + 1).find((tab) => !closed.has(tab.id))?.id ?? remaining.at(-1)?.id;
+				}
+				tabs.value = remaining;
 			}
 
 			return () =>
@@ -95,12 +110,17 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 					tabs: tabs.value,
 					view,
 					active: active.value,
+					editorPreferences,
 
 					'onUpdate:active': (id) => {
 						active.value = id;
 					},
 
 					onClose: close,
+
+					onOpen: (file: FileManagerFile) => {
+						add(reactive(new PreviewDocument(file, previewFormat(file.name))));
+					},
 				});
 		},
 	});
@@ -114,6 +134,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 
 				icon: FolderOpen,
 				component,
+				tile: { component: FileManagerTile, showAtIconSize: true },
 				multipleWindows: true,
 				scrollMode: 'content',
 				defaultWindowSize: { width: 920, height: 600 },

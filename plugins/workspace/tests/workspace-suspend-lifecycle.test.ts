@@ -22,6 +22,7 @@ class Socket extends EventEmitter {
 	bufferedAmount = 0;
 	send = vi.fn();
 	ping = vi.fn();
+	resume = vi.fn();
 
 	close(code = 1000) {
 		if (this.readyState !== 1) return;
@@ -45,6 +46,8 @@ function fixture() {
 	});
 	const connection = {
 		shell: async () => channel,
+
+		getState: () => ({ state: 'connected' }),
 
 		close: vi.fn(),
 		onStateChange: vi.fn(),
@@ -72,23 +75,22 @@ function fixture() {
 				type: 'ssh',
 				credentialId: randomUUID(),
 			}),
-		},
-		{ resolve: async () => ({ type: 'password', username: 'fixture', password: 'fixture' }) },
-		{
-			connect: async (options: { hostVerifier: (key: Buffer) => boolean }) => {
+
+			dialSsh: async (_config: unknown, options: { hostVerifier: (key: Buffer) => boolean }) => {
 				expect(options.hostVerifier(Buffer.from('fixture-key'))).toBe(true);
-				return connection;
+				return { connection, username: 'fixture' };
 			},
 		},
+		{ get: async () => ({ updatedAt: 0 }) },
 		new AbortController().signal,
 		{ report: vi.fn() },
 		{ bind: () => remote },
 	] as unknown as ConstructorParameters<typeof WorkspaceService>;
 	const service = new WorkspaceService(...args);
 
-	async function attach(sessionId: string) {
+	async function attach(sessionId: string, resume = true) {
 		const socket = new Socket();
-		await service.attach(sessionId, socket as unknown as WebSocket);
+		await service.attach(sessionId, socket as unknown as WebSocket, resume);
 		return socket;
 	}
 
@@ -98,7 +100,7 @@ function fixture() {
 		channel,
 		attach,
 
-		create: () => service.create({ connectionId: id }),
+		create: () => service.create({ connectionId: id, mode: 'terminal' }),
 	};
 }
 
@@ -122,9 +124,61 @@ it('marks without closing, preserves SSH on release, resumes with mark, and unma
 		expect(resumed.send).toHaveBeenCalledWith(expect.stringContaining('"type":"snapshot"'));
 		expect(f.service.list()).toEqual([expect.objectContaining({ state: 'attached', markedForSuspend: true })]);
 		expect(f.service.markForSuspend(session.id, false)).toMatchObject({ markedForSuspend: false });
-		await f.service.release(session.id);
-		expect(f.service.list()).toEqual([]);
-		expect(f.connection.close).toHaveBeenCalledOnce();
+		const transportClosed = Promise.withResolvers<void>();
+		f.connection.close.mockReturnValue(transportClosed.promise);
+		try {
+			await f.service.release(session.id);
+			expect(f.service.list()).toEqual([]);
+			const drained = f.service.close(session.id);
+			let finished = false;
+			void drained.then(() => (finished = true));
+			await vi.waitFor(() => expect(f.connection.close).toHaveBeenCalledOnce());
+			expect(finished).toBe(false);
+			transportClosed.resolve();
+			await drained;
+		} finally {
+			transportClosed.resolve();
+		}
+	} finally {
+		await f.service.dispose();
+	}
+});
+
+it('fences stale mutations and retains disconnected logs for an explicit removal', async () => {
+	const f = fixture();
+	try {
+		const session = await f.create();
+		await f.attach(session.id);
+		const marked = f.service.markForSuspend(session.id, true);
+		const logId = marked.outputLogId!;
+		expect(logId).toBeDefined();
+		f.channel.emit('data', Buffer.from('retained-session-output\r\n'));
+		await vi.waitFor(() =>
+			expect(f.service.historyPage(session.id, logId).data).toContain('retained-session-output'),
+		);
+		await f.service.release(session.id, undefined, marked);
+		await expect(f.attach(session.id, false)).rejects.toMatchObject({ code: 'WORKSPACE_SESSION_DISCONNECTED' });
+		const abandoned = new Socket();
+		const pending = f.service.attach(session.id, abandoned as unknown as WebSocket);
+		abandoned.terminate();
+		await pending;
+		expect(f.service.list()[0]).toMatchObject({ state: 'suspended', outputLogId: logId });
+		const attaching = f.attach(session.id);
+		await expect(f.attach(session.id)).rejects.toMatchObject({ code: 'WORKSPACE_ALREADY_ATTACHED' });
+		await attaching;
+		await expect(f.service.release(session.id, undefined, marked)).rejects.toMatchObject({
+			code: 'WORKSPACE_SESSION_BUSY',
+		});
+		expect(f.service.list()[0]).toMatchObject({ state: 'attached', outputLogId: logId });
+		expect(f.service.renameSuspended(session.id, 'Renamed session', logId).name).toBe('Renamed session');
+		f.channel.emit('close');
+		expect(f.service.list()[0]).toMatchObject({ state: 'suspended', terminal: 'lost', outputLogId: logId });
+		await expect(f.attach(session.id)).rejects.toMatchObject({ code: 'WORKSPACE_SESSION_DISCONNECTED' });
+		const log = f.service.exportSessionLog(session.id, logId);
+		expect(log.name).toMatch(/^ssh-Renamed-session-/u);
+		expect(log.data.toString()).toContain('retained-session-output');
+		await f.service.closeSuspended(session.id, logId);
+		expect(() => f.service.historyPage(session.id, logId)).toThrow();
 	} finally {
 		await f.service.dispose();
 	}

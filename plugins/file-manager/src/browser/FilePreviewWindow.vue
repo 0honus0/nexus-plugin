@@ -1,18 +1,54 @@
 <script setup lang="ts">
-	import { computed, onScopeDispose, ref, watch } from 'vue';
+	import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
+	import { useEventListener } from '@vueuse/core';
 	import { useI18n } from 'vue-i18n';
-	import { UiButton, UiDialog } from 'nexus-terminal/browser/ui';
+	import { UiButton, UiDialog, UiEmptyState, UiField, UiInput, UiSelect } from 'nexus-terminal/browser/ui';
 	import type { PluginWindowApi } from 'nexus-terminal/browser';
-	import FilePreview from './FilePreview.vue';
+	import type { FileManagerFile } from '@nexus-terminal/workspace/file-manager-api';
+	import { File, Settings2 } from '@lucide/vue';
+	import type { EditorPreferences } from './editor-preferences.js';
 	import { isDirty, type PreviewDocument } from './preview-document.js';
 	import { language, messages } from './messages.js';
 
-	const props = defineProps<{ tabs: readonly PreviewDocument[]; view: PluginWindowApi }>();
+	const props = defineProps<{
+		tabs: readonly PreviewDocument[];
+		view: PluginWindowApi;
+		editorPreferences: EditorPreferences;
+	}>();
 	const active = defineModel<string | undefined>('active');
-	const emit = defineEmits<{ close: [id: string] }>();
+	const emit = defineEmits<{ close: [ids: readonly string[]]; open: [file: FileManagerFile] }>();
 	const { locale } = useI18n({ useScope: 'global' });
 	const copy = computed(() => messages[language(locale.value)]);
-	const discardTarget = ref<{ tabId: string } | { resolve: (discard: boolean) => void }>();
+	const preview = shallowRef<(typeof import('./FilePreview.vue'))['default']>();
+	const loadFailed = ref(false);
+	const visible = computed(() => props.view.state.value.mode !== 'minimized');
+	const focused = computed(() => visible.value && props.view.state.value.focused);
+	const editorSettingsOpen = ref(false);
+	const settings = props.editorPreferences.value;
+	const fontFamily = ref(settings.value.fontFamily);
+	const fontSizes = Array.from({ length: 33 }, (_, i) => ({ value: String(i + 8), label: i + 8 + ' px' }));
+	const scopes = computed(() => [
+		{ value: 'shared', label: copy.value.editor.shared },
+		{ value: 'session', label: copy.value.editor.perSession },
+	]);
+
+	function keepsViewport(tab: PreviewDocument) {
+		return tab.format.kind === 'docx' || tab.format.kind === 'pdf';
+	}
+
+	async function loadPreview() {
+		loadFailed.value = false;
+		try {
+			const module = await import('./FilePreview.vue');
+			if (!props.view.signal.aborted) preview.value = module.default;
+		} catch {
+			if (!props.view.signal.aborted) loadFailed.value = true;
+		}
+	}
+
+	void loadPreview();
+
+	const discardTarget = ref<{ tabIds: readonly string[] } | { resolve: (discard: boolean) => void }>();
 	const discardOpen = computed({
 		get: () => discardTarget.value !== undefined,
 
@@ -36,6 +72,32 @@
 	);
 	onScopeDispose(() => finishDiscard(false));
 
+	const closeActions = ['closeTab', 'closeOthers', 'closeLeft', 'closeRight'] as const;
+
+	function tabsForClose(id: string, action: string): readonly PreviewDocument[] {
+		const index = props.tabs.findIndex((tab) => tab.id === id);
+		if (index < 0) return [];
+		switch (action) {
+			case 'closeTab':
+				return [props.tabs[index]];
+			case 'closeOthers':
+				return props.tabs.filter((tab) => tab.id !== id);
+			case 'closeLeft':
+				return props.tabs.slice(0, index);
+			case 'closeRight':
+				return props.tabs.slice(index + 1);
+			default:
+				return [];
+		}
+	}
+
+	function requestClose(tabs: readonly PreviewDocument[]) {
+		if (!tabs.length || discardTarget.value || tabs.some((tab) => tab.saving)) return;
+		const ids = tabs.map((tab) => tab.id);
+		if (tabs.some(isDirty)) discardTarget.value = { tabIds: ids };
+		else emit('close', ids);
+	}
+
 	onScopeDispose(
 		props.view.registerTabs({
 			items: computed(() =>
@@ -43,6 +105,14 @@
 					id: tab.id,
 					label: tab.file.name,
 					closable: true,
+					menu: closeActions.map((id) => {
+						const targets = tabsForClose(tab.id, id);
+						return {
+							id,
+							label: copy.value.editor[id],
+							disabled: !targets.length || targets.some((item) => item.saving),
+						};
+					}),
 					status: tab.saving
 						? { tone: 'info' as const, busy: true, label: copy.value.saving }
 						: isDirty(tab)
@@ -57,13 +127,51 @@
 			},
 
 			onClose(id) {
-				const tab = props.tabs.find((item) => item.id === id);
-				if (!tab || tab.saving) return;
-				if (discardTarget.value) return;
-				if (isDirty(tab)) discardTarget.value = { tabId: id };
-				else emit('close', id);
+				requestClose(tabsForClose(id, 'closeTab'));
+			},
+
+			onMenuSelect(id, action) {
+				requestClose(tabsForClose(id, action));
 			},
 		}),
+	);
+
+	onScopeDispose(
+		props.view.registerActions({
+			items: computed(() => [{ id: 'editor-settings', label: copy.value.editor.settings, icon: Settings2 }]),
+
+			onSelect(id) {
+				if (id !== 'editor-settings') return;
+				fontFamily.value = settings.value.fontFamily;
+				editorSettingsOpen.value = true;
+			},
+		}),
+	);
+
+	useEventListener(
+		window,
+		'keydown',
+		(event) => {
+			if (
+				!focused.value ||
+				!event.altKey ||
+				event.ctrlKey ||
+				event.metaKey ||
+				event.shiftKey ||
+				(event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') ||
+				props.tabs.length < 2 ||
+				discardTarget.value ||
+				editorSettingsOpen.value
+			)
+				return;
+			const current = props.tabs.findIndex((tab) => tab.id === active.value);
+			if (current < 0) return;
+			event.preventDefault();
+			event.stopPropagation();
+			const direction = event.key === 'ArrowRight' ? 1 : -1;
+			active.value = props.tabs[(current + props.tabs.length + direction) % props.tabs.length].id;
+		},
+		{ capture: true },
 	);
 
 	watch(
@@ -87,19 +195,93 @@
 		discardTarget.value = undefined;
 		if (!target) return;
 		if ('resolve' in target) target.resolve(discard);
-		else if (discard) emit('close', target.tabId);
+		else if (discard && !props.tabs.some((tab) => target.tabIds.includes(tab.id) && tab.saving))
+			emit('close', target.tabIds);
 	}
 </script>
 
 <template>
 	<div class="file-preview-window">
-		<FilePreview v-for="tab in tabs" v-show="tab.id === active" :key="tab.id" :tab="tab" :signal="view.signal" />
+		<template v-if="preview">
+			<component
+				:is="preview"
+				v-for="tab in tabs"
+				v-show="tab.id === active || keepsViewport(tab)"
+				:key="tab.id"
+				:tab="tab"
+				:signal="view.signal"
+				:visible="tab.id === active && visible"
+				:focused="tab.id === active && focused"
+				:editor-settings="settings"
+				:class="{ 'file-preview-window__persistent': keepsViewport(tab) }"
+				:inert="keepsViewport(tab) && tab.id !== active ? true : undefined"
+				@open="emit('open', $event)"
+			/>
+		</template>
+		<UiEmptyState v-else-if="loadFailed" :icon="File" :title="copy.previewStatus.failed">
+			<UiButton @click="loadPreview">{{ copy.refresh }}</UiButton>
+		</UiEmptyState>
+		<p v-else-if="tabs.length" class="file-preview-window__empty" role="status">{{ copy.previewStatus.loading }}</p>
 		<p v-if="!tabs.length" class="file-preview-window__empty" role="status">{{ copy.empty }}</p>
 		<UiDialog v-model:open="discardOpen" :title="copy.unsaved" :close-label="copy.cancel">
-			<p>{{ discardTarget && 'resolve' in discardTarget ? copy.discardWindowQuestion : copy.discardQuestion }}</p>
+			<p>
+				{{
+					discardTarget && 'resolve' in discardTarget
+						? copy.discardWindowQuestion
+						: discardTarget?.tabIds.length === 1
+							? copy.discardQuestion
+							: copy.editor.discardTabs
+				}}
+			</p>
 			<template #footer>
 				<UiButton appearance="ghost" @click="discardOpen = false">{{ copy.cancel }}</UiButton>
 				<UiButton tone="danger" @click="finishDiscard(true)">{{ copy.discard }}</UiButton>
+			</template>
+		</UiDialog>
+		<UiDialog v-model:open="editorSettingsOpen" :title="copy.editor.settings" :close-label="copy.editor.close">
+			<div class="editor-settings">
+				<UiField :label="copy.editor.tabScope" v-slot="field">
+					<UiSelect
+						v-bind="field"
+						block
+						:options="scopes"
+						:model-value="settings.tabScope"
+						@update:model-value="
+							(value) =>
+								editorPreferences.update({ tabScope: value === 'session' ? 'session' : 'shared' })
+						"
+					/>
+				</UiField>
+				<UiField :label="copy.editor.wideFontSize" v-slot="field">
+					<UiSelect
+						v-bind="field"
+						block
+						:options="fontSizes"
+						:model-value="String(settings.wideFontSize)"
+						@update:model-value="(value) => editorPreferences.update({ wideFontSize: Number(value) })"
+					/>
+				</UiField>
+				<UiField :label="copy.editor.narrowFontSize" v-slot="field">
+					<UiSelect
+						v-bind="field"
+						block
+						:options="fontSizes"
+						:model-value="String(settings.narrowFontSize)"
+						@update:model-value="(value) => editorPreferences.update({ narrowFontSize: Number(value) })"
+					/>
+				</UiField>
+				<UiField :label="copy.editor.fontFamily" v-slot="field">
+					<UiInput
+						v-bind="field"
+						v-model="fontFamily"
+						:placeholder="copy.editor.defaultFont"
+						maxlength="240"
+						@change="editorPreferences.update({ fontFamily })"
+					/>
+				</UiField>
+			</div>
+			<template #footer>
+				<UiButton @click="editorSettingsOpen = false">{{ copy.editor.close }}</UiButton>
 			</template>
 		</UiDialog>
 	</div>
@@ -107,8 +289,17 @@
 
 <style scoped>
 	.file-preview-window {
+		position: relative;
 		height: 100%;
 		min-height: 0;
+	}
+	.file-preview-window__persistent {
+		position: absolute;
+		inset: 0;
+	}
+	/* Keep the viewport laid out so switching tabs preserves its scroll position. */
+	.file-preview-window__persistent[inert] {
+		visibility: hidden;
 	}
 	.file-preview-window__empty {
 		display: grid;
@@ -116,5 +307,9 @@
 		margin: 0;
 		place-items: center;
 		color: var(--ui-muted);
+	}
+	.editor-settings {
+		display: grid;
+		gap: 12px;
 	}
 </style>

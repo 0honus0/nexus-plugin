@@ -18,7 +18,14 @@
 	const { t } = useI18n({ useScope: 'local', messages });
 	const issuerId = useId();
 	const status = ref<Awaited<ReturnType<typeof loadStatus>>>();
-	const form = ref<OidcBindingInput>(blankForm());
+	const emptyForm = {
+		issuer: '',
+		origin: location.origin,
+		clientId: '',
+		authMethod: 'client_secret_basic',
+		clientSecret: '',
+	} as const satisfies OidcBindingInput;
+	const form = ref<OidcBindingInput>({ ...emptyForm });
 	const working = ref(false);
 	const binding = ref(false);
 	const reading = ref(false);
@@ -41,16 +48,15 @@
 		}));
 	});
 	const bindingInput = computed(() => OidcBindingInputSchema.safeParse(form.value));
-
-	function blankForm(): OidcBindingInput {
-		return {
-			issuer: '',
-			origin: location.origin,
-			clientId: '',
-			authMethod: 'client_secret_basic',
-			clientSecret: '',
-		};
-	}
+	const keepSecret = computed(() => {
+		const saved = status.value?.config;
+		return (
+			saved &&
+			saved.authMethod !== 'none' &&
+			saved.issuer === form.value.issuer &&
+			saved.clientId === form.value.clientId
+		);
+	});
 
 	function loadStatus(signal: AbortSignal) {
 		return withOidcDeadline(signal, (active) =>
@@ -61,7 +67,7 @@
 	function apply(value: Awaited<ReturnType<typeof loadStatus>>) {
 		status.value = value;
 		if (!value.config) {
-			form.value = blankForm();
+			form.value = { ...emptyForm };
 			return;
 		}
 		const { subject: _subject, ...provider } = value.config;
@@ -192,20 +198,19 @@
 							block
 						/>
 					</UiField>
-					<UiField v-if="form.authMethod !== 'none'" :label="t('clientSecret')" v-slot="{ id }">
+					<UiField
+						v-if="form.authMethod !== 'none'"
+						:label="t('clientSecret')"
+						:hint="keepSecret ? t('keepSecret') : undefined"
+						v-slot="{ id, describedby }"
+					>
 						<UiInput
 							:id="id"
 							v-model="form.clientSecret"
 							type="password"
 							autocomplete="new-password"
 							:disabled="formDisabled"
-							:placeholder="
-								status?.config?.authMethod !== 'none' &&
-								status?.config?.issuer === form.issuer &&
-								status?.config?.clientId === form.clientId
-									? t('keepSecret')
-									: undefined
-							"
+							:aria-describedby="describedby"
 						/>
 					</UiField>
 				</div>
@@ -250,13 +255,15 @@
 		</div>
 		<UiDialog
 			:open="confirming"
+			size="sm"
+			:close-disabled="working"
 			:title="t('removeTitle')"
 			:close-label="t('cancel')"
 			@update:open="confirming = $event"
 		>
 			<template #footer>
 				<UiButton :disabled="working" @click="confirming = false">{{ t('cancel') }}</UiButton>
-				<UiButton tone="danger" :loading="working" @click="remove">{{ t('remove') }}</UiButton>
+				<UiButton tone="danger" :loading="working" @click="remove">{{ t('clear') }}</UiButton>
 			</template>
 		</UiDialog>
 	</form>

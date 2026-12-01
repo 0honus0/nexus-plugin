@@ -1,5 +1,34 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 
+/** Add probes to an existing consumer while keeping its packaged activation and real dependency scopes. */
+export async function extendPluginActivation(page: Page, pluginId: string, setup: string): Promise<void> {
+	const frontend = '/frontends/' + encodeURIComponent(pluginId) + '/';
+	await page.route(
+		(url) => url.pathname.includes(frontend) && url.pathname.endsWith('/index.js'),
+		async (route) => {
+			const original = new URL(route.request().url());
+			if (original.searchParams.has('fixture-original')) {
+				original.searchParams.delete('fixture-original');
+				await route.fulfill({ response: await route.fetch({ url: original.href }) });
+				return;
+			}
+			original.searchParams.set('fixture-original', '');
+			const entry = JSON.stringify(original.href);
+			return route.fulfill({
+				contentType: 'text/javascript',
+				body: `
+					export * from ${entry};
+					import { activate as originalActivate } from ${entry};
+					export async function activate(context) {
+						await originalActivate(context);
+						${setup}
+					}
+				`,
+			});
+		},
+	);
+}
+
 export async function expectFormFields(scope: Locator): Promise<void> {
 	await expect(scope).toBeVisible();
 	const issues = await scope.evaluate((element) => {

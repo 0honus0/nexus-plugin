@@ -1,3 +1,4 @@
+import { attachPluginStylesheet } from '../../../../shared/browser/plugin-stylesheet.mjs';
 import { Server } from '@lucide/vue';
 import { defineAsyncComponent, defineComponent, h, provide, ref } from 'vue';
 import type { PluginApplicationTileProps, PluginModuleApi, PluginWindowProps } from 'nexus-terminal/browser';
@@ -12,11 +13,7 @@ export const activate: PluginModuleApi['activate'] = async (context) => {
 	const client = new ConnectionsClient(context);
 	const label = ref('Connections');
 
-	const stylesheet = document.createElement('link');
-	stylesheet.rel = 'stylesheet';
-	stylesheet.href = new URL(/* @vite-ignore */ 'index.css', import.meta.url).href;
-	document.head.append(stylesheet);
-	context.onDispose(() => stylesheet.remove());
+	attachPluginStylesheet(context, import.meta.url);
 
 	let appModule: Promise<typeof import('./ConnectionsApp.vue')> | undefined;
 
@@ -28,18 +25,19 @@ export const activate: PluginModuleApi['activate'] = async (context) => {
 		}));
 	}
 
-	const component = defineAsyncComponent(async () => {
+	const App = defineAsyncComponent(async () => {
 		const { default: App } = await preload();
 		context.signal.throwIfAborted();
+		return App;
+	});
 
-		return defineComponent({
-			props: ['context', 'view'],
+	const component = defineComponent({
+		props: ['context', 'view'],
 
-			setup(props: PluginWindowProps) {
-				provide(connectionsKey, client);
-				return () => h(App, { ...props, label });
-			},
-		});
+		setup(props: PluginWindowProps) {
+			provide(connectionsKey, client);
+			return () => h(App, { ...props, label });
+		},
 	});
 
 	// 首屏卡片随贡献一起就绪，窗口组件继续在打开时加载。

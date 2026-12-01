@@ -1,6 +1,5 @@
-import { computed, inject, onScopeDispose, ref, type InjectionKey } from 'vue';
-import type { PluginContextApi } from 'nexus-terminal/browser';
-import type { PluginWindowApi } from 'nexus-terminal/browser';
+import { computed, inject, onScopeDispose, provide, ref, type ComputedRef, type InjectionKey, type Ref } from 'vue';
+import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
 import {
 	BackgroundSnapshotSchema,
 	BackgroundSettingsSchema,
@@ -10,149 +9,130 @@ import {
 	type BackgroundSnapshot,
 } from '../../shared/workspace-background-types';
 import { terminalBackgroundPresets } from '../../shared/terminal-background-presets';
-import { createWorkspaceClient } from '../workspace-client';
-import { createOptimisticDocument } from '../optimistic-document';
+import { WorkspaceClient } from '../workspace-client';
+import { OptimisticDocument } from '../optimistic-document';
 
-function createBackgroundDocument(ctx: PluginContextApi) {
-	const signal = ctx.signal;
-	const client = createWorkspaceClient(ctx, signal);
-	const document = createOptimisticDocument(
-		BackgroundSnapshotSchema.parse({
-			settings: defaultBackgroundSettings,
-			version: 0,
-			image: null,
-			presets: [],
-		}),
-		{
-			read: () => client.request('appearance', undefined, undefined, BackgroundSnapshotSchema),
+export class WorkspaceBackground extends OptimisticDocument<BackgroundSnapshot> {
+	readonly #client: WorkspaceClient;
+	readonly report: WorkspaceClient['report'];
+	readonly html = computed(() => {
+		const {
+			settings: { preset },
+			presets,
+		} = this.state.value;
+		return (
+			terminalBackgroundPresets.find(({ id }) => id === preset)?.html ??
+			presets.find(({ id }) => id === preset)?.html ??
+			''
+		);
+	});
+	readonly imageUrl = computed(() => {
+		const image = this.state.value.image;
+		return image ? this.#client.url('appearance/image/' + image.id) : undefined;
+	});
+	readonly animated = computed(() => this.state.value.settings.animation);
 
-			write: (value) =>
-				client.request(
-					'appearance/settings',
-					'PATCH',
-					{
-						version: value.version,
-						value: value.settings,
-					},
-					BackgroundSnapshotSchema,
-				),
+	constructor(ctx: PluginContextApi) {
+		const client = new WorkspaceClient(ctx, ctx.signal);
+		super(
+			{ settings: defaultBackgroundSettings, version: 0, image: null, presets: [] },
+			{
+				read: () => client.request('appearance', undefined, undefined, BackgroundSnapshotSchema),
 
-			report: client.report,
-			signal,
-			tasks: ctx.app.tasks,
-		},
-	);
-	return { document, client, signal };
-}
+				write: (value) =>
+					client.request(
+						'appearance/settings',
+						'PATCH',
+						{ version: value.version, value: value.settings },
+						BackgroundSnapshotSchema,
+					),
 
-const documents = new WeakMap<PluginContextApi, ReturnType<typeof createBackgroundDocument>>();
+				isSame: (previous, next) => JSON.stringify(previous.settings) === JSON.stringify(next.settings),
 
-export function createWorkspaceBackground(ctx: PluginContextApi, view: PluginWindowApi) {
-	let shared = documents.get(ctx);
-	if (!shared) {
-		shared = createBackgroundDocument(ctx);
-		documents.set(ctx, shared);
-		ctx.onDispose(() => {
-			documents.delete(ctx);
-		});
+				report: client.report,
+				signal: ctx.signal,
+				tasks: ctx.app.tasks,
+			},
+		);
+		this.#client = client;
+		this.report = client.report;
 	}
-	const { document, client, signal } = shared;
-	const { state, loaded, busy, refresh } = document;
-	const overlayPreview = ref<number>();
-	const settings = computed(() => ({
-		...state.value.settings,
-		overlay: overlayPreview.value ?? state.value.settings.overlay,
-	}));
-	const html = computed(
-		() =>
-			terminalBackgroundPresets.find((item) => item.id === settings.value.preset)?.html ??
-			state.value.presets.find((item) => item.id === settings.value.preset)?.html ??
-			'',
-	);
-	const imageUrl = computed(() =>
-		state.value.image ? client.url('appearance/image/' + state.value.image.id) : undefined,
-	);
-	// 终端动态背景由自身开关控制，窗口隐藏或系统开启减少动态效果时仍会自动暂停。
-	const animated = computed(() => settings.value.animation);
-	const windowVisible = computed(() => view.state.value.mode !== 'minimized');
 
-	const mutate = (run: () => Promise<BackgroundSnapshot>) => document.mutate(run);
-
-	function patch(value: Partial<BackgroundSettings>) {
-		return document.change((snapshot) => ({
+	patch(value: Partial<BackgroundSettings>): Promise<boolean> {
+		return this.change((snapshot) => ({
 			...snapshot,
 			settings: BackgroundSettingsSchema.parse({ ...snapshot.settings, ...value }),
 		}));
 	}
 
-	const savePreset = (value: { name: string; html: string }, item?: BackgroundPreset) =>
-		mutate(() =>
-			client.request(
+	savePreset(value: { name: string; html: string }, item?: BackgroundPreset): Promise<boolean> {
+		return this.mutate(() =>
+			this.#client.request(
 				'appearance/presets' + (item ? '/' + item.id : ''),
 				item ? 'PUT' : 'POST',
-				{
-					version: item?.version ?? 0,
-					value,
-				},
+				{ version: item?.version ?? 0, value },
 				BackgroundSnapshotSchema,
 			),
 		);
+	}
 
-	const removePreset = (item: BackgroundPreset) =>
-		mutate(() =>
-			client.request(
+	removePreset(item: BackgroundPreset): Promise<boolean> {
+		return this.mutate(() =>
+			this.#client.request(
 				'appearance/presets/' + item.id + '?' + new URLSearchParams({ version: String(item.version) }),
 				'DELETE',
 				undefined,
 				BackgroundSnapshotSchema,
 			),
 		);
+	}
 
-	const removeImage = () =>
-		mutate(() =>
-			client.request(
-				'appearance/image?' + new URLSearchParams({ version: String(state.value.version) }),
+	readonly removeImage = () =>
+		this.mutate(({ version }) =>
+			this.#client.request(
+				'appearance/image?' + new URLSearchParams({ version: String(version) }),
 				'DELETE',
 				undefined,
 				BackgroundSnapshotSchema,
 			),
 		);
 
-	const upload = (file: File) =>
-		mutate(async () => {
-			const response = await client.binary('appearance/image', {
+	upload(file: File): Promise<boolean> {
+		return this.mutate(async ({ version }) => {
+			const response = await this.#client.binary('appearance/image', {
 				method: 'PUT',
 				body: file,
-				signal,
-				headers: { 'Content-Type': 'application/octet-stream', 'If-Match': String(state.value.version) },
+				headers: { 'Content-Type': 'application/octet-stream', 'If-Match': String(version) },
 			});
 			return BackgroundSnapshotSchema.parse(await response.json());
 		});
-
-	void refresh();
-	onScopeDispose(() => {
-		overlayPreview.value = undefined;
-	});
-	return {
-		state,
-		settings,
-		html,
-		imageUrl,
-		animated,
-		windowVisible,
-		loaded,
-		busy,
-		overlayPreview,
-		patch,
-		savePreset,
-		removePreset,
-		removeImage,
-		upload,
-		report: client.report,
-	};
+	}
 }
 
-export const workspaceBackgroundKey: InjectionKey<ReturnType<typeof createWorkspaceBackground>> =
-	Symbol('workspace-background');
+export const workspaceBackgroundKey: InjectionKey<WorkspaceBackground> = Symbol('workspace-background');
 
-export const useWorkspaceBackground = () => inject(workspaceBackgroundKey)!;
+export function useWorkspaceBackground() {
+	return inject(workspaceBackgroundKey)!;
+}
+
+const backgroundViewKey: InjectionKey<{
+	settings: ComputedRef<BackgroundSettings>;
+	overlayPreview: Ref<number | undefined>;
+	windowVisible: ComputedRef<boolean>;
+}> = Symbol('workspace-background-view');
+
+export function provideBackgroundView(view: PluginWindowApi, background: WorkspaceBackground): void {
+	const overlayPreview = ref<number>();
+	const settings = computed(() => ({
+		...background.state.value.settings,
+		overlay: overlayPreview.value ?? background.state.value.settings.overlay,
+	}));
+	const windowVisible = computed(() => view.state.value.mode !== 'minimized');
+	provide(backgroundViewKey, { settings, overlayPreview, windowVisible });
+	onScopeDispose(() => (overlayPreview.value = undefined));
+	void background.refresh();
+}
+
+export function useBackgroundView() {
+	return inject(backgroundViewKey)!;
+}

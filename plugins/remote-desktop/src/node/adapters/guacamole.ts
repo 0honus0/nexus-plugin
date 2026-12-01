@@ -63,6 +63,9 @@ export function bridgeGuacamole(
 	return new Promise<void>((resolve) => {
 		let closed = false;
 		let ready = false;
+		let paused = false;
+		const batch: string[] = [];
+		let batchBytes = 0;
 		const deadline = setTimeout(() => close(1011), 20_000);
 		deadline.unref();
 
@@ -79,6 +82,24 @@ export function bridgeGuacamole(
 
 		function abort(): void {
 			close(1000);
+		}
+
+		function flush(): void {
+			if (closed || !batch.length || browser.readyState !== browser.OPEN) return;
+			const message = batch.join('');
+			batch.length = 0;
+			batchBytes = 0;
+			browser.send(message, { binary: false }, (error) => {
+				if (error) close(1011);
+				else if (paused && !closed && browser.bufferedAmount < 128 * 1024) {
+					paused = false;
+					upstream.resume();
+				}
+			});
+			if (!paused && browser.bufferedAmount > 512 * 1024) {
+				paused = true;
+				upstream.pause();
+			}
 		}
 
 		function input(data: RawData, binary: boolean): void {
@@ -117,18 +138,23 @@ export function bridgeGuacamole(
 		client.processReceivedData = (data) => {
 			try {
 				receive(data);
+				// The browser parses an instruction stream. Send each TCP read without waiting for another.
+				flush();
 			} catch {
 				close(1011);
+			} finally {
+				batch.length = 0;
+				batchBytes = 0;
 			}
 		};
 		client.on('data', (message: string) => {
 			if (closed || browser.readyState !== browser.OPEN) return;
-			if (browser.bufferedAmount + Buffer.byteLength(message) > browserBufferLimit) return close(1013);
-			browser.send(message, { binary: false }, (error) => {
-				if (error) close(1011);
-				else if (!closed && browser.bufferedAmount < 128 * 1024) upstream.resume();
-			});
-			if (browser.bufferedAmount > 512 * 1024) upstream.pause();
+			const bytes = Buffer.byteLength(message);
+			if (browser.bufferedAmount + batchBytes + bytes > browserBufferLimit) flush();
+			if (closed) return;
+			if (browser.bufferedAmount + bytes > browserBufferLimit) return close(1013);
+			batch.push(message);
+			batchBytes += bytes;
 		});
 		if (signal.aborted || browser.readyState !== browser.OPEN) abort();
 	});

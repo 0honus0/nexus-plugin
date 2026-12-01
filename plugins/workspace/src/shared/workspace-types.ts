@@ -1,23 +1,41 @@
 import { z } from 'zod';
 import { WorkspaceSessionPresentationSchema } from './workspace-layout-types';
 
+const fingerprint = z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/);
+
+const hostTrust = {
+	hostKeyFingerprint: fingerprint.optional(),
+	jumpHostFingerprints: z.record(z.uuid(), fingerprint).optional(),
+};
+
+const sessionMode = z.enum(['terminal', 'files']);
+
 export const SessionCreateSchema = z.strictObject({
 	connectionId: z.uuid(),
-	hostKeyFingerprint: z
-		.string()
-		.regex(/^SHA256:[A-Za-z0-9+/]{43}$/)
-		.optional(),
+	mode: sessionMode.default('terminal'),
+	...hostTrust,
+});
+
+export const SessionReconnectSchema = z.strictObject({ manual: z.boolean(), ...hostTrust });
+
+export const HostConfirmationSchema = z.object({
+	fingerprint,
+	previousFingerprint: fingerprint.optional(),
+	jump: z.object({ connectionId: z.uuid(), host: z.string(), port: z.number().int() }).optional(),
 });
 
 export const SessionSchema = z.object({
 	id: z.uuid(),
 	connectionId: z.uuid(),
+	mode: sessionMode,
 	name: z.string(),
 	state: z.enum(['attached', 'suspended', 'disconnected']),
-	markedForSuspend: z.boolean().optional(),
+	markedForSuspend: z.boolean(),
 	createdAt: z.number(),
-	terminal: z.enum(['running', 'closed']),
+	terminal: z.enum(['running', 'closed', 'lost']),
 	transfers: z.number().int().nonnegative(),
+	attachmentId: z.uuid().optional(),
+	outputLogId: z.uuid().optional(),
 	presentation: WorkspaceSessionPresentationSchema.optional(),
 });
 
@@ -25,12 +43,21 @@ export const SessionListResponseSchema = z.object({ items: z.array(SessionSchema
 
 export type SessionInfo = z.infer<typeof SessionSchema>;
 
+export const SessionRenameSchema = z.object({ name: z.string().trim().min(1).max(160) });
+
+export const SessionHistoryPageSchema = z.strictObject({
+	data: z.string(),
+	before: z.number().int().nonnegative().nullable(),
+	truncated: z.boolean(),
+});
+
 export const TerminalInputSchema = z.discriminatedUnion('type', [
-	z.strictObject({ type: z.literal('input'), data: z.string().max(32768) }),
+	z.strictObject({ type: z.literal('input'), data: z.string().max(32768), generation: z.uint32() }),
 	z.strictObject({
 		type: z.literal('resize'),
 		cols: z.number().int().min(2).max(500),
 		rows: z.number().int().min(1).max(200),
+		generation: z.uint32(),
 	}),
 	z.strictObject({ type: z.literal('close') }),
 ]);
@@ -43,21 +70,30 @@ export const TerminalControlSchema = z.discriminatedUnion('type', [
 		cols: z.number(),
 		rows: z.number(),
 		closed: z.boolean(),
+		lost: z.boolean().optional(),
+		generation: z.uint32(),
 	}),
 	z.object({ type: z.literal('closed') }),
+	z.object({ type: z.literal('ssh-lost') }),
 ]);
+
+const confirmHost = HostConfirmationSchema.extend({ state: z.literal('confirm-host') });
 
 export const SessionCreateResultSchema = z.strictObject({
 	result: z.discriminatedUnion('state', [
 		z.strictObject({ state: z.literal('created'), session: SessionSchema }),
-		z.strictObject({
-			state: z.literal('confirm-host'),
-			fingerprint: z.string(),
-			previousFingerprint: z.string().optional(),
-		}),
+		confirmHost,
 	]),
 });
 
-export type SessionCreate = z.infer<typeof SessionCreateSchema>;
+export const SessionReconnectResultSchema = z.strictObject({
+	result: z.discriminatedUnion('state', [z.strictObject({ state: z.literal('reconnected') }), confirmHost]),
+});
+
+export type SessionCreate = z.output<typeof SessionCreateSchema>;
+
+export type SessionReconnect = z.infer<typeof SessionReconnectSchema>;
+
+export type HostConfirmation = z.infer<typeof HostConfirmationSchema>;
 
 export const WorkspaceSessionsTopic = 'sessions';

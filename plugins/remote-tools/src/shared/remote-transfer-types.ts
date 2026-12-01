@@ -39,6 +39,7 @@ export const RemoteTransferInputSchema = z.object({
 		.refine((value) => !value.includes('\0')),
 	target: RemoteTransferTargetSchema.optional(),
 	filesOnly: z.boolean().default(false),
+	method: z.enum(['auto', 'rsync', 'scp']).optional(),
 });
 
 export type RemoteTransferInput = z.infer<typeof RemoteTransferInputSchema>;

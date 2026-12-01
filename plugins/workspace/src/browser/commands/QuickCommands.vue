@@ -16,10 +16,19 @@
 		ArrowDownAZ,
 		ListOrdered,
 		Clock3,
+		Ellipsis,
 		Minimize2,
 		Maximize2,
 	} from '@lucide/vue';
-	import { UiButton, UiInput, UiDialog, UiField, UiEmptyState, UiContextMenu } from 'nexus-terminal/browser/ui';
+	import {
+		UiButton,
+		UiInput,
+		UiDialog,
+		UiField,
+		UiEmptyState,
+		UiContextMenu,
+		UiDropdownMenu,
+	} from 'nexus-terminal/browser/ui';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
 	import type { WorkspaceI18n } from '../workspace-i18n';
 	import { CommandInputSchema, type QuickCommand } from '../../shared/workspace-catalog-types';
@@ -27,7 +36,7 @@
 	import { useCommandTargets } from './command-targets';
 	import { useWorkspaceCatalog } from '../catalog/workspace-catalog';
 	const props = defineProps<{ sessionId: string; i18n: WorkspaceI18n; ctx: PluginContextApi }>();
-	const { t } = props.i18n;
+	const { t, n } = props.i18n;
 	const catalog = useWorkspaceCatalog(),
 		targets = useCommandTargets();
 	const root = ref<HTMLElement>();
@@ -147,6 +156,18 @@
 	const sortIcon = computed(() =>
 		sort.value === 'usage' ? ListOrdered : sort.value === 'recent' ? Clock3 : ArrowDownAZ,
 	);
+	const lastUsed = computed(() => {
+		const dates = new Map<string, { datetime: string; label: string }>();
+		if (sort.value !== 'recent') return dates;
+		const format = new Intl.DateTimeFormat(props.i18n.language.value, { dateStyle: 'medium', timeStyle: 'short' });
+		for (const { id, lastUsedAt } of catalog.state.value.commands) {
+			if (lastUsedAt === null) continue;
+			const date = new Date(lastUsedAt);
+			if (Number.isFinite(date.getTime()))
+				dates.set(id, { datetime: date.toISOString(), label: format.format(date) });
+		}
+		return dates;
+	});
 	watch([search, sort], () => {
 		focusedId.value = undefined;
 	});
@@ -308,8 +329,10 @@
 			</div>
 			<div class="workspace-tool-group">
 				<UiButton
+					class="workspace-quick-sort"
 					appearance="ghost"
 					icon-only
+					:data-active="sort !== 'name' || undefined"
 					:aria-label="t('tools.sort') + ' · ' + sortLabel"
 					:title="sortLabel"
 					@click="cycleSort"
@@ -346,6 +369,9 @@
 			/></UiButton>
 		</header>
 		<div class="workspace-quick-list">
+			<p v-if="sort !== 'name' && groups.length" class="workspace-quick-order">
+				<component :is="sortIcon" :size="13" aria-hidden="true" />{{ sortLabel }}
+			</p>
 			<section v-for="group in groups" :key="group.name" class="workspace-quick-group">
 				<button
 					class="workspace-quick-group-heading"
@@ -358,27 +384,52 @@
 					><small>{{ group.items.length }}</small>
 				</button>
 				<div v-show="search || !collapsed.has(group.name)" class="workspace-quick-group-list">
-					<UiContextMenu
-						v-for="item in group.items"
-						:key="item.id"
-						:items="contextItems"
-						:disabled="catalog.busy.value"
-						@select="action($event, item)"
-					>
-						<button
-							class="workspace-quick-row"
-							:class="{ 'is-selected': focusedId === item.id }"
-							:title="item.name + '\n' + item.command"
-							:aria-label="t('tools.runNamed', { name: item.name })"
+					<div v-for="item in group.items" :key="item.id" class="workspace-quick-item">
+						<UiContextMenu
+							:items="contextItems"
 							:disabled="catalog.busy.value"
-							@click="run(item)"
-							@contextmenu="focusedId = item.id"
+							@select="action($event, item)"
 						>
-							<span :class="{ 'is-code': displayMode !== 'name' }">{{
-								displayMode === 'name' ? item.name : item.command
-							}}</span><Play :size="12" />
-						</button>
-					</UiContextMenu>
+							<button
+								type="button"
+								class="workspace-quick-row"
+								:class="{ 'is-selected': focusedId === item.id }"
+								:title="item.name + '\n' + item.command"
+								:aria-label="t('tools.runNamed', { name: item.name })"
+								:disabled="catalog.busy.value"
+								@click="run(item)"
+								@contextmenu="focusedId = item.id"
+							>
+								<span class="workspace-quick-summary">
+									<strong>{{ item.name }}</strong>
+									<code v-if="displayMode !== 'name'">{{ item.command }}</code>
+									<span v-if="sort !== 'name' && item.usageCount" class="workspace-quick-usage">
+										<time
+											v-if="lastUsed.has(item.id)"
+											:datetime="lastUsed.get(item.id)?.datetime"
+											>{{ lastUsed.get(item.id)?.label }}</time
+										>
+										<span>{{ t('tools.commandRuns', { count: n(item.usageCount) }) }}</span>
+									</span>
+								</span>
+								<span class="workspace-quick-play"><Play :size="14" aria-hidden="true" /></span>
+							</button>
+						</UiContextMenu>
+						<UiDropdownMenu
+							:items="contextItems"
+							:disabled="catalog.busy.value"
+							@select="action($event, item)"
+						>
+							<UiButton
+								class="workspace-quick-more"
+								appearance="ghost"
+								icon-only
+								:aria-label="t('tools.commandActions', { name: item.name })"
+								:title="t('tools.commandActions', { name: item.name })"
+								><Ellipsis :size="16" />
+							</UiButton>
+						</UiDropdownMenu>
+					</div>
 				</div>
 			</section>
 			<UiEmptyState
@@ -527,6 +578,12 @@
 		--ui-button-border: var(--workspace-panel-edge);
 		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 25%, var(--ui-border));
 	}
+	.workspace-quick-controls .workspace-quick-sort[data-active],
+	.workspace-quick-controls :deep(.ui-button[aria-pressed='true']) {
+		--ui-button-border: color-mix(in srgb, var(--ui-primary) 24%, var(--ui-border));
+		background: color-mix(in srgb, var(--ui-primary) 12%, var(--ui-surface));
+		color: var(--ui-primary);
+	}
 	@container quick-commands (max-width: 440px) {
 		.workspace-quick-controls {
 			display: grid;
@@ -537,7 +594,7 @@
 			grid-template-columns: repeat(4, minmax(0, 1fr));
 		}
 		.workspace-quick-title {
-			display: none;
+			grid-column: 1 / -1;
 		}
 		.workspace-quick-search {
 			grid-column: 1 / -1;
@@ -564,11 +621,21 @@
 		overscroll-behavior: contain;
 		padding: 8px;
 	}
+	.workspace-quick-order {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin: 1px 0 8px;
+		padding-inline: 5px;
+		color: var(--ui-muted);
+		font-size: 12px;
+		font-weight: 600;
+	}
 	.workspace-quick-group {
-		border: 1px solid var(--ui-border);
-		border-radius: 9px;
+		border: 1px solid var(--ui-border-subtle, var(--ui-border));
+		border-radius: 10px;
 		overflow: hidden;
-		margin-bottom: 8px;
+		margin-bottom: 10px;
 	}
 	.workspace-quick-group-heading {
 		display: flex;
@@ -578,12 +645,16 @@
 		min-height: 34px;
 		padding: 5px 8px;
 		border: 0;
-		background: color-mix(in srgb, var(--ui-primary) 5%, var(--ui-surface));
+		background: color-mix(in srgb, var(--ui-text) 4%, var(--ui-surface));
 		color: var(--ui-text);
 		font: inherit;
 		font-size: 12px;
+		font-weight: 650;
 		text-align: left;
 		cursor: pointer;
+	}
+	.workspace-quick-group-heading:hover {
+		background: color-mix(in srgb, var(--ui-primary) 10%, var(--ui-surface));
 	}
 	.workspace-quick-group-heading > span {
 		flex: 1;
@@ -613,15 +684,26 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.workspace-quick-group-list {
-		padding: 3px;
+		padding: 2px 5px;
+	}
+	.workspace-quick-item {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 2px;
+		padding-block: 3px;
+	}
+	.workspace-quick-item + .workspace-quick-item {
+		border-block-start: 1px solid var(--ui-border-subtle, var(--ui-border));
 	}
 	.workspace-quick-row {
-		display: flex;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
 		align-items: center;
-		gap: 8px;
+		gap: 7px;
 		width: 100%;
-		min-height: 30px;
-		padding: 5px 8px;
+		min-height: 38px;
+		padding: 6px 8px;
 		border: 0;
 		border-radius: 6px;
 		background: transparent;
@@ -631,33 +713,72 @@
 		text-align: left;
 		cursor: pointer;
 	}
-	.workspace-quick-row > span {
-		flex: 1;
+	.workspace-quick-summary {
+		display: grid;
+		gap: 4px;
+		min-width: 0;
+	}
+	.workspace-quick-summary > strong {
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+		font-weight: 650;
 	}
-	.workspace-quick-row > .is-code {
-		font-family: ui-monospace, monospace;
+	.workspace-quick-summary > code {
+		display: -webkit-box;
+		overflow: hidden;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		font-family: var(--ui-font-mono, ui-monospace), monospace;
 		font-size: 11px;
+		line-height: 1.5;
+		color: var(--ui-muted);
 	}
-	.workspace-quick-row > svg {
-		flex: none;
+	.workspace-quick-usage {
+		display: flex;
+		align-items: baseline;
+		flex-wrap: wrap;
+		gap: 2px 7px;
+		color: var(--ui-muted);
+		font-size: 11px;
+		font-variant-numeric: tabular-nums;
+	}
+	.workspace-quick-usage > span {
+		padding: 1px 5px;
+		border-radius: 5px;
+		background: color-mix(in srgb, var(--ui-text) 6%, transparent);
+	}
+	.workspace-quick-play {
+		display: grid;
+		place-items: center;
+		width: 23px;
+		height: 23px;
+		border-radius: 6px;
 		color: var(--ui-primary);
-		opacity: 0;
+		background: color-mix(in srgb, var(--ui-primary) 9%, var(--ui-surface));
 	}
-	.workspace-quick-row:hover,
+	.workspace-quick-more {
+		--ui-button-height: 30px;
+		--ui-button-padding-inline: 0px;
+		width: 30px;
+		color: var(--ui-muted);
+	}
+	.workspace-quick-more[aria-expanded='true'],
+	.workspace-quick-row:not(:disabled):active .workspace-quick-play {
+		background: color-mix(in srgb, var(--ui-primary) 16%, var(--ui-surface));
+		color: var(--ui-primary);
+	}
+	.workspace-quick-row:not(:disabled):hover,
 	.workspace-quick-row.is-selected {
-		background: color-mix(in srgb, var(--ui-primary) 10%, transparent);
+		background: color-mix(in srgb, var(--ui-primary) 9%, var(--ui-surface));
 	}
-	.workspace-quick-row:focus-visible {
+	.workspace-quick-row:focus-visible,
+	.workspace-quick-group-heading:focus-visible {
 		outline: 2px solid var(--ui-primary);
 		outline-offset: -2px;
-	}
-	.workspace-quick-row:hover > svg,
-	.workspace-quick-row:focus-visible > svg {
-		opacity: 1;
 	}
 	.workspace-quick-row:disabled {
 		opacity: 0.5;
@@ -666,6 +787,9 @@
 	.is-compact .workspace-quick-row {
 		min-height: 24px;
 		padding-block: 3px;
+	}
+	.is-compact .workspace-quick-summary > code {
+		-webkit-line-clamp: 1;
 	}
 	.is-compact .workspace-quick-group-heading {
 		min-height: 28px;
@@ -677,9 +801,14 @@
 		}
 	}
 
-	@media (hover: none) {
-		.workspace-quick-row > svg {
-			opacity: 0.6;
+	@media (pointer: coarse) {
+		.workspace-quick-row,
+		.is-compact .workspace-quick-row {
+			min-height: 44px;
+		}
+		.workspace-quick-more {
+			--ui-button-height: 44px;
+			width: 44px;
 		}
 	}
 </style>

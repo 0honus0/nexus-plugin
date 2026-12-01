@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import { ConnectionsClient } from '../src/browser/connections-client-api.js';
-import { parseQuickAddress } from '../src/browser/connection-presentation.js';
+import { parseQuickAddress } from '../../../shared/browser/ssh-address.mjs';
 import type { ConnectionCatalog } from '../src/shared/connection-types.js';
 
 test('合并目录请求并丢弃读取期间被新修订替代的结果', async () => {
@@ -92,6 +92,40 @@ test('retrying an initial failed subscription restores live updates', async () =
 	assert.equal(reads, 2);
 });
 
+test('reads the new revision if its notice arrives as the previous catalog settles', async () => {
+	const started = Promise.withResolvers<void>();
+	const response = Promise.withResolvers<ConnectionCatalog & { revision: number }>();
+	let reads = 0;
+	let observer!: { updated(value: { revision: number }): void };
+	const client = new ConnectionsClient({
+		signal: new AbortController().signal,
+
+		use() {},
+
+		app: {
+			state: {
+				subscribe(_name: string, _schema: unknown, next: typeof observer) {
+					observer = next;
+				},
+			},
+			http: {
+				json() {
+					if (++reads !== 1) return { revision: 2, connections: [], tags: [] };
+					started.resolve();
+					return response.promise;
+				},
+			},
+			log: { report() {} },
+		},
+	} as unknown as PluginContextApi);
+	const reading = client.refresh();
+	await started.promise;
+	response.resolve({ revision: 1, connections: [], tags: [] });
+	queueMicrotask(() => observer.updated({ revision: 2 }));
+	await reading;
+	assert.equal(reads, 2);
+});
+
 test('parseQuickAddress splits ssh commands, user@host:port, and IPv6 endpoints safely', () => {
 	assert.deepEqual(parseQuickAddress('ssh -p 2222 root@192.168.1.10'), {
 		host: '192.168.1.10',
@@ -109,4 +143,6 @@ test('parseQuickAddress splits ssh commands, user@host:port, and IPv6 endpoints 
 	});
 	assert.equal(parseQuickAddress('2001:db8::1'), undefined);
 	assert.equal(parseQuickAddress('example.com'), undefined);
+	for (const value of ['ssh -p 0 example.com', 'ssh -pinvalid example.com', 'ssh://host:65536', 'user@[::1]:text'])
+		assert.equal(parseQuickAddress(value), undefined);
 });

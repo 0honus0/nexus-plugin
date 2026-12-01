@@ -116,6 +116,8 @@ test(
 test('Guacamole keeps passwords out of the browser grant and forwards through guacd', { timeout: 8000 }, async () => {
 	await using resources = new AsyncDisposableStack();
 	const handshake = Promise.withResolvers<string>();
+	const request = '4.sync,1.1;';
+	const instructions = '4.name,2.连接;4.sync,1.2;4.sync,1.3;';
 	const gatewayPort = await target(resources, (socket) => {
 		socket.setEncoding('utf8');
 		let data = '';
@@ -130,6 +132,7 @@ test('Guacamole keeps passwords out of the browser grant and forwards through gu
 				handshake.resolve(data);
 				socket.write('5.ready,7.fixture;');
 			}
+			if (data.endsWith(request)) socket.write(instructions);
 		});
 	});
 	const credentialId = randomUUID();
@@ -159,6 +162,15 @@ test('Guacamole keeps passwords out of the browser grant and forwards through gu
 		await handshake.promise,
 		/7\.connect,13\.VERSION_1_1_0,9\.127\.0\.0\.1,4\.5900,17\.vnc-test-password;/u,
 	);
+	const forwarded = Promise.withResolvers<string>();
+	let received = '';
+	socket.on('message', (chunk, binary) => {
+		if (binary) forwarded.reject(new Error('Expected a Guacamole text frame'));
+		received += String(chunk);
+		if (received.length >= instructions.length) forwarded.resolve(received);
+	});
+	socket.send(request);
+	assert.equal(await forwarded.promise, instructions);
 	socket.close();
 });
 

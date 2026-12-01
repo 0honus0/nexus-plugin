@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { createWorkspaceTransfers } from '../src/node/workspace-transfers';
+import { WorkspaceTransfers } from '../src/node/workspace-transfers';
 import { WorkspaceError } from '../src/node/workspace-error';
 import { TransferEventSchema } from '../src/shared/workspace-transfer-types';
 import { selectDownloadRange } from '../src/node/workspace-download-range';
@@ -16,7 +16,7 @@ const input = () => ({
 });
 
 it('publishes throttled validated deltas and snapshots; clearing history never removes active work', async () => {
-	const service = createWorkspaceTransfers(new AbortController().signal);
+	const service = new WorkspaceTransfers(new AbortController().signal);
 	const changes: unknown[] = [];
 	service.subscribe((event) => changes.push(event));
 	let finish!: () => void;
@@ -39,7 +39,7 @@ it('publishes throttled validated deltas and snapshots; clearing history never r
 });
 
 it('bounds execution, cancels queued jobs without running them, and waits for active cleanup', async () => {
-	const service = createWorkspaceTransfers(new AbortController().signal);
+	const service = new WorkspaceTransfers(new AbortController().signal);
 	const blockers: (() => void)[] = [];
 	const running = Array.from({ length: 4 }, () =>
 		service.start(input(), async (progress) => {
@@ -70,8 +70,34 @@ it('bounds execution, cancels queued jobs without running them, and waits for ac
 	await service.dispose();
 });
 
+it.each([
+	['extract', 'committed', 'completed'],
+	['extract', 'rolled back', 'canceled'],
+	['extract', 'restore failed', 'unknown'],
+	['extract', 'publication failed', 'failed'],
+	['copy', 'committed', 'canceled'],
+] as const)('classifies a %s task with a %s action as %s', async (kind, result, expected) => {
+	const service = new WorkspaceTransfers(new AbortController().signal);
+	const abort = new AbortController();
+	const transfer = service.start(
+		{ ...input(), kind },
+		async (progress) => {
+			if (result === 'publication failed') throw new Error('test publish failure');
+			abort.abort();
+			if (result === 'rolled back') progress.signal.throwIfAborted();
+			if (result === 'restore failed')
+				throw Object.assign(new Error(), { code: 'REMOTE_TOOLS_EXEC_OUTCOME_UNKNOWN' });
+		},
+		{ signal: abort.signal },
+	);
+	const [outcome] = await Promise.allSettled([transfer.done]);
+	expect(outcome.status).toBe(expected === 'completed' ? 'fulfilled' : 'rejected');
+	expect(service.list()[0]?.state).toBe(expected);
+	await service.dispose();
+});
+
 it('retries with a new identity and fresh progress, and forbids retry of unknown outcomes', async () => {
-	const service = createWorkspaceTransfers(new AbortController().signal);
+	const service = new WorkspaceTransfers(new AbortController().signal);
 	const work = vi.fn(async (_progress, overwrite) => {
 		if (!overwrite) throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
 	});
@@ -106,7 +132,7 @@ it('selects byte ranges including suffixes and rejects invalid/unsatisfiable sel
 
 it('keeps completed upload members in a batch denominator until the entire batch settles', async () => {
 	const { groupTransferTasks } = await import('../src/browser/transfers/transfer-presentation');
-	const service = createWorkspaceTransfers(new AbortController().signal);
+	const service = new WorkspaceTransfers(new AbortController().signal);
 	const batchId = randomUUID();
 	const first = service.start({ ...input(), kind: 'upload', batchId, totalBytes: 100 }, async (progress) => {
 		progress.update({ bytes: 100 });
@@ -121,11 +147,83 @@ it('keeps completed upload members in a batch denominator until the entire batch
 	});
 	service.clear();
 	expect(service.list()).toHaveLength(2);
-	expect(groupTransferTasks(service.list())[0]).toMatchObject({ state: 'transferring', bytes: 150, totalBytes: 200 });
+	expect(groupTransferTasks(service.list()).groups[0]).toMatchObject({
+		state: 'transferring',
+		bytes: 150,
+		totalBytes: 200,
+	});
 	finish();
 	await second.done;
-	expect(groupTransferTasks(service.list())[0].state).toBe('completed');
+	expect(groupTransferTasks(service.list()).groups[0].state).toBe('completed');
 	service.clear();
 	expect(service.list()).toEqual([]);
 	await service.dispose();
+});
+
+it('replays each accepted batch once, and cancels only requested members across groups', async () => {
+	const service = new WorkspaceTransfers(new AbortController().signal);
+	const finish = Promise.withResolvers<void>();
+	const action = vi.fn(async ({ signal }: { signal: AbortSignal }) => {
+		await Promise.race([
+			finish.promise,
+			new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true })),
+		]);
+		signal.throwIfAborted();
+	});
+	try {
+		const firstBatch = randomUUID();
+		const members = ['one', 'two'].map((destination) => ({ input: { ...input(), destination }, action }));
+		const group = service.startBatch(firstBatch, 'first', members);
+		expect(service.startBatch(firstBatch, 'first', members)).toEqual(group);
+		expect(() => service.startBatch(firstBatch, 'different', members)).toThrow('WORKSPACE_CONFLICT');
+		const other = service.startBatch(randomUUID(), 'other', [
+			{ input: { ...input(), destination: 'other' }, action },
+		]);
+		await vi.waitFor(() => expect(action).toHaveBeenCalledTimes(3));
+		service.cancelMany([group[0].id, other[0].id, other[0].id, randomUUID()]);
+		await vi.waitFor(() =>
+			expect(service.list().map(({ state }) => state)).toEqual(['canceled', 'preparing', 'canceled']),
+		);
+		finish.resolve();
+		await vi.waitFor(() => expect(service.list()[1].state).toBe('completed'));
+		expect(service.startBatch(firstBatch, 'first', members)).toEqual(group);
+		expect(action).toHaveBeenCalledTimes(3);
+	} finally {
+		finish.resolve();
+		await service.dispose();
+	}
+});
+
+it('keeps the upload identity across a conflict and records idempotent skip without another upload', async () => {
+	const service = new WorkspaceTransfers(new AbortController().signal);
+	const original = { ...input(), kind: 'upload' as const, batchId: randomUUID(), totalBytes: 7 };
+
+	const conflict = () =>
+		service.start(
+			original,
+			async () => {
+				throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
+			},
+			{ resumeUpload: true, awaitConflict: true },
+		);
+
+	try {
+		const skipped = conflict();
+		await expect(skipped.done).rejects.toThrow('WORKSPACE_FILE_EXISTS');
+		service.skipUpload(skipped.task.id);
+		service.skipUpload(skipped.task.id);
+		const resumed = conflict();
+		await expect(resumed.done).rejects.toThrow('WORKSPACE_FILE_EXISTS');
+		const overwrite = vi.fn(async () => {});
+		expect(() =>
+			service.start({ ...original, id: resumed.task.id, paths: ['/other'] }, overwrite, {
+				resumeUpload: true,
+			}),
+		).toThrow('WORKSPACE_CONFLICT');
+		await service.start({ ...original, id: resumed.task.id }, overwrite, { resumeUpload: true }).done;
+		expect(overwrite).toHaveBeenCalledOnce();
+		expect(service.list().map(({ state }) => state)).toEqual(['skipped', 'completed']);
+	} finally {
+		await service.dispose();
+	}
 });

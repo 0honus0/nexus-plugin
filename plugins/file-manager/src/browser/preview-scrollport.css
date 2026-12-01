@@ -1,0 +1,55 @@
+.preview-scrollport {
+	min-width: 0;
+	min-height: 0;
+	overflow: auto;
+	overscroll-behavior: contain;
+}
+
+@media (forced-colors: none) {
+	.preview-scrollport {
+		--preview-track: color-mix(in srgb, var(--ui-muted, #586174) 10%, transparent);
+		--preview-thumb: color-mix(in srgb, var(--ui-muted, #586174) 58%, transparent);
+	}
+	@supports selector(::-webkit-scrollbar) {
+		.preview-scrollport {
+			scrollbar-width: auto;
+			scrollbar-color: auto;
+		}
+		.preview-scrollport::-webkit-scrollbar {
+			width: 8px;
+			height: 12px;
+		}
+		.preview-scrollport::-webkit-scrollbar-track,
+		.preview-scrollport::-webkit-scrollbar-corner {
+			background: var(--preview-track);
+		}
+		.preview-scrollport::-webkit-scrollbar-thumb {
+			min-width: 28px;
+			min-height: 24px;
+			border: 2px solid transparent;
+			border-radius: 999px;
+			background: var(--preview-thumb) padding-box;
+		}
+		.preview-scrollport::-webkit-scrollbar-thumb:hover {
+			background-color: var(--ui-muted, #586174);
+		}
+		.preview-scrollport::-webkit-scrollbar-button {
+			display: none;
+		}
+	}
+	@supports not selector(::-webkit-scrollbar) {
+		.preview-scrollport {
+			scrollbar-width: auto;
+			scrollbar-color: var(--preview-thumb) var(--preview-track);
+		}
+	}
+}
+
+@media (hover: none) and (pointer: coarse) {
+	.preview-scrollport {
+		scrollbar-width: none;
+	}
+	.preview-scrollport::-webkit-scrollbar {
+		display: none;
+	}
+}

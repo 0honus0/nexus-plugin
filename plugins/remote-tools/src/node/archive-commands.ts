@@ -1,12 +1,10 @@
-import { RemoteCommandError } from './remote-tools-error.js';
+import { RemoteCommandError, RemoteToolsError } from './remote-tools-error.js';
 import type { InstallableTool } from './archive-command-types.js';
 import { NativeArchiveFailure } from './archive-command-error.js';
 import type { NativeArchiveMember } from './archive-command-types.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type {
-	ArchiveCommandRunner,
-	ArchiveCommands,
 	NativeArchiveFormat,
 	NativeArchiveCompression,
 	NativeArchiveExtraction,
@@ -15,6 +13,7 @@ import type {
 	NativeArchiveOperationOutcome,
 	NativeArchiveMembers,
 } from './archive-command-types.js';
+import type { RemoteCommandExecutor } from './remote-command.js';
 
 // GNU tar checkpoints count records before I/O. One record is the native default 20 × 512 bytes.
 const TAR_RECORD_BYTES = 20 * 512;
@@ -58,8 +57,23 @@ function listingCleanupFailure(result: ListingCleanupResult): NativeArchiveFailu
 	});
 }
 
-export class NativeArchiveCommands implements ArchiveCommands {
-	constructor(private readonly runner: ArchiveCommandRunner) {}
+export class NativeArchiveCommands {
+	constructor(private readonly commands: Pick<RemoteCommandExecutor, 'script'>) {}
+
+	private async executeLines(
+		command: string,
+		signal: AbortSignal,
+		timeoutMs: number,
+		onLine: (line: string) => void,
+		beforeWriteMarker?: string,
+	): Promise<NativeCommandOutcome> {
+		const result = await this.commands.script(command, signal, { timeoutMs, maxOutputBytes: 16 * 1024 * 1024 });
+		if (result.code === null) throw new RemoteToolsError('REMOTE_TOOLS_EXEC_OUTCOME_UNKNOWN');
+		for (const line of result.stdout.split(/\r?\n/u)) {
+			if (line && line !== beforeWriteMarker) onLine(line);
+		}
+		return result.code === 0 ? { status: 'completed' } : { status: 'nonzero', exitCode: result.code };
+	}
 
 	async requireTools(tools: readonly InstallableTool[], remaining: () => number, signal: AbortSignal): Promise<void> {
 		let missing: InstallableTool | undefined;
@@ -71,7 +85,7 @@ export class NativeArchiveCommands implements ArchiveCommands {
 			),
 			'printf "NEXUS_ARCHIVE_TOOLS_READY\\n"',
 		].join('\n');
-		const outcome = await this.runner.executeLines(script, signal, remaining(), (line) => {
+		const outcome = await this.executeLines(script, signal, remaining(), (line) => {
 			const tool = tools.find((item) => line === 'NEXUS_ARCHIVE_MISSING:' + item);
 			if (tool && !missing && !ready) {
 				missing = tool;
@@ -149,7 +163,7 @@ export class NativeArchiveCommands implements ArchiveCommands {
 		let missing: string | undefined;
 		let cleanupFailure: ListingCleanupResult | null = null;
 		try {
-			const outcome = await this.runner.executeLines(shell(script), signal, remaining(), (line) => {
+			const outcome = await this.executeLines(shell(script), signal, remaining(), (line) => {
 				const cleanup = /^NEXUS_ARCHIVE_CLEANUP:(\d{1,3}):(\d{1,3})$/u.exec(line);
 				if (
 					cleanup &&
@@ -329,7 +343,7 @@ export class NativeArchiveCommands implements ArchiveCommands {
 		let finished = false;
 		let writerExited = false;
 		let processedBytes = 0;
-		const outcome = await this.runner.executeLines(
+		const outcome = await this.executeLines(
 			shell(script),
 			signal,
 			remaining(),
@@ -464,7 +478,7 @@ export class NativeArchiveCommands implements ArchiveCommands {
 		let processedBytes = 0;
 		let passwordError: 'password_required' | 'invalid_password' | null = null;
 		let missingTool: string | null = null;
-		const outcome = await this.runner.executeLines(shell(script), signal, remaining(), (line) => {
+		const outcome = await this.executeLines(shell(script), signal, remaining(), (line) => {
 			const missing = /^NEXUS_ARCHIVE_MISSING:([a-z]+)$/u.exec(line);
 			const records = /^NEXUS_ARCHIVE_RECORDS:(\d+)$/u.exec(line);
 			if (records && format !== 'zip' && !done && !passwordError && !missingTool) {
@@ -512,7 +526,7 @@ export class NativeArchiveCommands implements ArchiveCommands {
 				' "$code") | od -An -v -tx1',
 		].join('\n');
 		const bytes: number[] = [];
-		const outcome = await this.runner.executeLines(shell(script), signal, remaining(), (line) => {
+		const outcome = await this.executeLines(shell(script), signal, remaining(), (line) => {
 			if (!/^\s+[0-9a-f]{2}(?:\s+[0-9a-f]{2}){0,15}\s*$/u.test(line)) {
 				throw new NativeArchiveFailure('invalid_output');
 			}
@@ -564,7 +578,7 @@ export class NativeArchiveCommands implements ArchiveCommands {
 		remaining: () => number,
 		signal: AbortSignal,
 	): Promise<NativeArchiveOperationOutcome> {
-		const outcome = await this.runner.executeLines(
+		const outcome = await this.executeLines(
 			shell(
 				'command -v ln >/dev/null 2>&1 || exit 127\nln -P -- ' +
 					quote(path.posix.join(stage, target)) +
@@ -581,7 +595,7 @@ export class NativeArchiveCommands implements ArchiveCommands {
 	}
 
 	async verifyZip(temporary: string, remaining: () => number, signal: AbortSignal): Promise<boolean> {
-		const outcome = await this.runner.executeLines(
+		const outcome = await this.executeLines(
 			shell('zip -T ' + quote(temporary) + ' >/dev/null 2>&1'),
 			signal,
 			remaining(),
@@ -598,7 +612,7 @@ export class NativeArchiveCommands implements ArchiveCommands {
 		remaining: () => number,
 		signal: AbortSignal,
 	): Promise<NativeArchiveOperationOutcome> {
-		const result = await this.runner.executeLines(
+		const result = await this.executeLines(
 			shell(
 				'umask 077\ncommand -v cp >/dev/null 2>&1 || exit 127\ncp --reflink=auto --no-dereference -- ' +
 					quote(source) +

@@ -9,6 +9,7 @@ export class WorkspaceError extends Error {
 		readonly status = 400,
 		readonly fingerprint?: string,
 		readonly previousFingerprint?: string,
+		readonly jump?: { connectionId: string; host: string; port: number },
 	) {
 		super(code);
 	}

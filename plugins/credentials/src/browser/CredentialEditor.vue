@@ -79,6 +79,7 @@
 <template>
 	<UiDialog
 		:open="true"
+		class="plugin-catalog-editor"
 		:title="t(credential ? 'edit' : 'add')"
 		:close-label="t('close')"
 		size="md"

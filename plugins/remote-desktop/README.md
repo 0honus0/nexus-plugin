@@ -1,3 +1,3 @@
 # Nexus Remote Desktop
 
-See the [Remote Desktop guide](../../docs/remote-desktop.md) for configuration, connection modes, and tests.
+Open saved RDP and VNC connections using the native browser client or a Guacamole gateway. [Remote Desktop guide](https://raw.githubusercontent.com/0honus0/nexus-plugin/main/docs/remote-desktop.md)

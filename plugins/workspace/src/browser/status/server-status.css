@@ -11,11 +11,10 @@
 	--status-muted: color-mix(in srgb, var(--ui-muted) 76%, var(--status-text));
 	--status-border: var(--ui-border);
 	--status-card: var(--ui-surface);
-	--status-fill-strength: 58%;
-	--status-fill-label: var(--status-text);
+	--status-track: color-mix(in srgb, var(--status-border) 48%, var(--status-card));
+	--status-fill-strength: 42%;
 	--status-download: var(--ui-success);
 	--status-upload: var(--ui-primary);
-	--status-danger: var(--ui-danger);
 	--status-online: var(--ui-success);
 	--status-font: clamp(10px, 7.6cqw, 12.8px);
 	box-sizing: border-box;
@@ -26,8 +25,7 @@
 }
 :global(html[data-ui-mode='dark']:not([data-ui-theme-mode='light']) .status-surface),
 :global(html[data-ui-theme-mode='dark'] .status-surface) {
-	--status-fill-strength: 72%;
-	--status-fill-label: color-mix(in srgb, var(--status-card) 65%, black);
+	--status-fill-strength: 30%;
 }
 .status-loading {
 	display: flex;
@@ -302,6 +300,7 @@ button.live-state:focus-visible {
 }
 .metric-row {
 	--metric-tone: var(--metric-accent);
+	--metric-reading: var(--status-text);
 	position: relative;
 	box-sizing: border-box;
 	display: grid;
@@ -313,9 +312,9 @@ button.live-state:focus-visible {
 	min-height: 0;
 	padding: min(0.38rem, 0.9cqh) min(0.55rem, 3.2cqw) min(0.4rem, 0.95cqh) min(0.6rem, 3.6cqw);
 	overflow: hidden;
-	border: calc(1px / var(--status-scale, 1)) solid color-mix(in srgb, var(--metric-tone) 29%, var(--status-border));
+	border: calc(1px / var(--status-scale, 1)) solid var(--status-border);
 	border-radius: calc(8px / var(--status-scale, 1));
-	background: color-mix(in srgb, var(--metric-tone) 9%, var(--status-card));
+	background: var(--status-card);
 	box-shadow: none;
 	color: inherit;
 	font: inherit;
@@ -326,20 +325,25 @@ button.live-state:focus-visible {
 		border-color 120ms ease;
 }
 .metric-row:hover {
-	border-color: color-mix(in srgb, var(--metric-tone) 45%, var(--status-border));
-	background: color-mix(in srgb, var(--metric-tone) 12%, var(--status-card));
+	border-color: color-mix(in srgb, var(--status-muted) 45%, var(--status-border));
+	background: color-mix(in srgb, var(--status-text) 4%, var(--status-card));
 }
 .metric-row.selected {
-	border-color: color-mix(in srgb, var(--metric-tone) 62%, var(--status-border));
-	background: color-mix(in srgb, var(--metric-tone) 17%, var(--status-card));
+	border-color: var(--ui-primary);
+	background: color-mix(in srgb, var(--ui-primary) 8%, var(--status-card));
+}
+.metric-row.warning {
+	--metric-tone: var(--ui-warning);
+	--metric-reading: var(--metric-tone);
 }
 .metric-row.critical {
-	--metric-tone: var(--status-danger);
+	--metric-tone: var(--ui-danger);
+	--metric-reading: var(--metric-tone);
 }
 .metric-row:focus-visible,
 .history-close:focus-visible,
 .range-tabs button:focus-visible {
-	outline: 2px solid var(--metric-accent, var(--ui-primary));
+	outline: 2px solid var(--ui-primary);
 	outline-offset: calc(-2px / var(--status-scale, 1));
 }
 .metric-icon {
@@ -350,7 +354,7 @@ button.live-state:focus-visible {
 	max-height: 100%;
 	min-height: 0;
 	border-radius: calc(6px / var(--status-scale, 1));
-	background: color-mix(in srgb, currentColor 22%, transparent);
+	background: color-mix(in srgb, currentColor 13%, transparent);
 	color: var(--metric-tone);
 }
 .metric-icon svg,
@@ -420,7 +424,7 @@ button.live-state:focus-visible {
 .metric-reading {
 	display: none;
 	flex: none;
-	color: var(--metric-tone);
+	color: var(--metric-reading);
 	font-variant-numeric: tabular-nums;
 	font-size: 0.82em;
 	font-weight: 680;
@@ -435,7 +439,7 @@ button.live-state:focus-visible {
 	min-height: calc(14px / var(--status-scale, 1));
 	overflow: hidden;
 	border-radius: 999px;
-	background: color-mix(in srgb, var(--metric-tone) 12%, var(--status-card));
+	background: var(--status-track);
 }
 .metric-track i {
 	position: absolute;
@@ -450,7 +454,7 @@ button.live-state:focus-visible {
 	top: 50%;
 	left: var(--metric-value, 0%);
 	padding-right: calc(7px / var(--status-scale, 1));
-	color: var(--status-fill-label);
+	color: var(--status-text);
 	font-size: 0.63em;
 	font-variant-numeric: tabular-nums;
 	font-weight: 700;
@@ -523,6 +527,7 @@ button.live-state:focus-visible {
 }
 .rate > b {
 	overflow: hidden;
+	color: var(--status-text);
 	font-size: inherit;
 	font-variant-numeric: tabular-nums;
 	font-weight: 700;
@@ -553,7 +558,6 @@ button.live-state:focus-visible {
 	padding: calc(3px / var(--status-scale, 1)) calc(6px / var(--status-scale, 1)) calc(3px / var(--status-scale, 1))
 		calc(8px / var(--status-scale, 1));
 	border-radius: calc(6px / var(--status-scale, 1));
-	background: var(--status-card);
 	box-shadow: none;
 }
 .has-history .metric-row::before {
@@ -563,7 +567,7 @@ button.live-state:focus-visible {
 	left: 0;
 	width: calc(2px / var(--status-scale, 1));
 	border-radius: 0;
-	background: var(--metric-accent);
+	background: var(--metric-tone);
 	content: '';
 	opacity: 0.9;
 }
@@ -713,6 +717,10 @@ button.live-state:focus-visible {
 .range-tabs button:hover {
 	background: color-mix(in srgb, var(--status-text) 7%, transparent);
 	color: var(--status-text);
+}
+.range-tabs button:active {
+	background: color-mix(in srgb, var(--history-accent) 20%, var(--status-card));
+	color: var(--history-accent);
 }
 .range-tabs button.active {
 	background: color-mix(in srgb, var(--history-accent) 15%, var(--status-card));
@@ -992,6 +1000,13 @@ button.live-state:focus-visible {
 }
 
 @media (pointer: coarse) {
+	.history-close {
+		width: calc(28px / var(--status-scale, 1));
+		height: calc(28px / var(--status-scale, 1));
+	}
+	.range-tabs button {
+		min-height: calc(30px / var(--status-scale, 1));
+	}
 	.status-touch-target {
 		min-height: 44px;
 		min-width: 44px;
@@ -1023,8 +1038,8 @@ button.live-state:focus-visible {
 .status-loading-spinner {
 	animation: status-spin 1s linear infinite;
 }
-:global(html[data-ui-motion='reduced']) .status-loading-spinner,
-:global(html[data-ui-motion='reduced']) .status-loading-card::after {
+html[data-ui-motion='reduced'] .status-loading-spinner,
+html[data-ui-motion='reduced'] .status-loading-card::after {
 	animation: none;
 }
 @keyframes status-spin {

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ClientChannel } from 'ssh2';
 import type { WebSocket } from 'ws';
-import { createTerminalBackpressure } from '../src/node/terminal-backpressure';
+import { TerminalBackpressure } from '../src/node/terminal-backpressure';
 
 afterEach(() => vi.useRealTimers());
 
@@ -9,7 +9,7 @@ it('uses high/low hysteresis and keeps parser pressure independent from network 
 	vi.useFakeTimers();
 	const channel = { pause: vi.fn(), resume: vi.fn() };
 	const socket = { readyState: 1, bufferedAmount: 0 };
-	const flow = createTerminalBackpressure(channel as unknown as ClientChannel, () => socket as WebSocket);
+	const flow = new TerminalBackpressure(channel as unknown as ClientChannel, () => socket as WebSocket);
 	flow.parsing(true);
 	expect(channel.pause).toHaveBeenCalledOnce();
 	socket.bufferedAmount = 8 * 1024 * 1024;
@@ -32,7 +32,7 @@ it('releases congestion on detach/suspend and clears timers on disposal', () => 
 	vi.useFakeTimers();
 	const channel = { pause: vi.fn(), resume: vi.fn() };
 	let socket = { readyState: 1, bufferedAmount: 9 * 1024 * 1024 } as WebSocket | undefined;
-	const flow = createTerminalBackpressure(channel as unknown as ClientChannel, () => socket);
+	const flow = new TerminalBackpressure(channel as unknown as ClientChannel, () => socket);
 	flow.check();
 	expect(vi.getTimerCount()).toBe(1);
 	socket = undefined;

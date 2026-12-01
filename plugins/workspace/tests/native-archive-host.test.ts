@@ -420,51 +420,53 @@ it.skipIf(!process.env.NEXUS_TEST_NATIVE_IMAGE)(
 		await file('source.txt').click({ button: 'right' });
 		await page.getByRole('menuitem', { name: 'Send to server', exact: true }).click();
 		const send = page.getByRole('dialog', { name: 'Send to server', exact: true });
-		await send.getByRole('combobox', { name: 'Destination server' }).click();
-		await page.getByRole('option', { name: 'Native transfer target', exact: true }).click();
-		await browserExpect(send.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
-		await send.getByRole('button', { name: 'Connect to server', exact: true }).click();
+		await browserExpect(send.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+		await send.getByRole('checkbox', { name: 'Native transfer target', exact: true }).check();
+		await browserExpect(send.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+		await send.getByRole('button', { name: 'Connect to browse directories', exact: true }).click();
 		const identity = page.getByRole('dialog', { name: 'Verify server identity' });
 		await browserExpect(identity).toBeVisible();
 		await browserExpect(send).toHaveCount(0);
 		await identity.getByRole('button', { name: 'Cancel', exact: true }).click();
 		await browserExpect(send).toBeVisible();
-		await browserExpect(send.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
-		await send.getByRole('button', { name: 'Connect to server', exact: true }).click();
+		await browserExpect(send.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+		await send.getByRole('button', { name: 'Connect to browse directories', exact: true }).click();
 		await identity.getByRole('button', { name: 'Trust and connect' }).click();
 		await browserExpect(send).toBeVisible();
-		await browserExpect(send.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+		await browserExpect(send.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
 		await send.getByRole('textbox', { name: 'Destination directory' }).fill(directory);
 		await send.getByRole('button', { name: 'Browse directories', exact: true }).click();
-		await send.getByRole('button', { name: 'target', exact: true }).click();
+		await send.getByRole('option', { name: 'target', exact: true }).click();
 		await browserExpect(send.getByRole('textbox', { name: 'Destination directory' })).toHaveValue(
 			directory + '/target',
 		);
+		await send.getByRole('combobox', { name: 'Transfer method' }).click();
+		await page.getByRole('option', { name: 'rsync', exact: true }).click();
 		const sent = page.waitForResponse(
-			(response) => response.url().endsWith('/files/transfer') && response.request().method() === 'POST',
+			(response) => response.url().endsWith('/files/send') && response.request().method() === 'POST',
 		);
-		await send.getByRole('button', { name: 'Save', exact: true }).click();
+		await send.getByRole('button', { name: 'Send', exact: true }).click();
 		const accepted = await sent;
 		expect(accepted.status(), await accepted.text()).toBe(202);
 		expect(accepted.request().postDataJSON()).toMatchObject({
 			paths: [directory + '/source.txt'],
 			destination: directory + '/target',
-			move: false,
-			overwrite: false,
+			method: 'rsync',
 		});
 		await browserExpect(send).toHaveCount(0);
 		await browserExpect(workspace.getByRole('tab', { name: 'Native archive SSH', exact: true })).toHaveAttribute(
 			'aria-selected',
 			'true',
 		);
-		await workspace.getByRole('button', { name: 'Transfers', exact: true }).click();
 		await center.getByRole('tab', { name: 'History', exact: true }).click();
 		const completedCopy = center
 			.locator('.workspace-transfer-task[data-state="completed"]')
 			.filter({ hasText: 'Native transfer target' })
 			.filter({ hasText: 'source.txt' });
 		await browserExpect(completedCopy).toBeVisible({ timeout: 15000 });
-		await browserExpect(completedCopy).toContainText('rsync');
+		const copyDetails = completedCopy.getByRole('button', { name: 'source.txt', exact: true });
+		await browserExpect(copyDetails).toHaveAttribute('aria-expanded', 'true');
+		await browserExpect(completedCopy.getByText('Direct · rsync', { exact: true })).toBeVisible();
 		expect((await docker('cat', directory + '/target/source.txt')).stdout).toBe('native archive bytes');
 		expect((await docker('cat', directory + '/source.txt')).stdout).toBe('native archive bytes');
 		expect(errors).toEqual([]);

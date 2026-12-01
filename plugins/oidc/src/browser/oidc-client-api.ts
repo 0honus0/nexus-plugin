@@ -1,5 +1,9 @@
-import { PluginHttpError, type AuthLoginActionApi, type PluginContextApi } from 'nexus-terminal/browser';
-import { z } from 'zod';
+import {
+	HttpProblemSchema,
+	PluginHttpError,
+	type AuthLoginActionApi,
+	type PluginContextApi,
+} from 'nexus-terminal/browser';
 import {
 	OidcAuthorizationSchema,
 	OidcBindingAuthorizationSchema,
@@ -10,7 +14,7 @@ import {
 	type OidcBindingInput,
 } from '../shared/oidc-http-types.js';
 
-const ErrorSchema = z.object({ code: z.string() });
+const ErrorSchema = HttpProblemSchema.pick({ code: true });
 
 const bindingTransaction = 'nexus.oidc.binding';
 

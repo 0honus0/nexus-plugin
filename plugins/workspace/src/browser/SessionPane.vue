@@ -7,10 +7,13 @@
 	import type { SessionInfo } from '../shared/workspace-types';
 	import type { WorkspaceI18n } from './workspace-i18n';
 	import type { FileManagerOpenFile } from './file-manager-api.js';
+	import { useSshRecovery } from './use-ssh-recovery';
+	import WorkspaceHostTrust from './WorkspaceHostTrust.vue';
 	import { useSessionTransport } from './use-session-transport';
-	import { createTerminalInput } from './terminal/terminal-input';
+	import { useWorkspaceTransfers } from './transfers/workspace-transfers';
+	import { useWorkspaceFilesState } from './files/workspace-files-state';
+	import { TerminalInput } from './terminal/terminal-input';
 	import WorkspaceSurface from './presentation/WorkspaceSurface.vue';
-	import FilePane from './FilePane.vue';
 	const props = defineProps<{
 		session: SessionInfo;
 		host?: string;
@@ -18,67 +21,93 @@
 		ctx: PluginContextApi;
 		view: PluginWindowApi;
 		i18n: WorkspaceI18n;
-		filesOnly?: boolean;
 		openFile?: FileManagerOpenFile;
 	}>();
 	const emit = defineEmits<{ busy: [value: boolean]; attachment: [value: AttachmentStatus] }>();
-	const transport = useSessionTransport(props.ctx, props.session.id, props.view.signal);
-	const input = props.filesOnly ? undefined : createTerminalInput(transport);
+	const transport = useSessionTransport(props.ctx, props.session.id, props.view.signal, {
+		suspended: () => props.session.state === 'suspended',
+
+		canReconnect: () => !props.session.markedForSuspend || !document.hidden,
+	});
+
+	const recoverAttachment = () => {
+		if (props.active && !document.hidden && props.view.state.value.mode !== 'minimized') transport.recover();
+	};
+
+	document.addEventListener('visibilitychange', recoverAttachment);
+	window.addEventListener('pageshow', recoverAttachment);
+	window.addEventListener('online', recoverAttachment);
+	onScopeDispose(() => {
+		document.removeEventListener('visibilitychange', recoverAttachment);
+		window.removeEventListener('pageshow', recoverAttachment);
+		window.removeEventListener('online', recoverAttachment);
+	});
+	watch(
+		[() => props.active, () => props.session.state, () => props.view.state.value.mode, transport.attached],
+		recoverAttachment,
+	);
+	const transfers = useWorkspaceTransfers();
+	const files = useWorkspaceFilesState();
+	watch(
+		transport.generation,
+		() => {
+			transfers?.abortUploads(props.session.id);
+			files.dropClipboard(props.session.id);
+		},
+		{ flush: 'sync' },
+	);
+	const recovery = useSshRecovery(
+		props.ctx,
+		props.session.id,
+		props.view.signal,
+		() => props.active && props.view.state.value.mode !== 'minimized',
+		transport,
+	);
+	const input = new TerminalInput(transport);
+	onScopeDispose(() => input.dispose());
 	let attached = false;
 	watch(
-		[transport.connected, transport.connecting, transport.terminalClosed],
-		([connected, connecting, closed]) => {
+		[transport.connected, transport.connecting, transport.terminalClosed, transport.sshLost, recovery.phase],
+		([connected, connecting, closed, lost, phase]) => {
 			if (connected) attached = true;
-			emit(
-				'attachment',
-				closed && !props.filesOnly
-					? 'disconnected'
-					: connected
-						? 'connected'
-						: connecting
-							? attached
-								? 'reconnecting'
-								: 'connecting'
-							: 'disconnected',
-			);
+			let state: AttachmentStatus = 'disconnected';
+			if (lost) {
+				if (phase === 'dialing' || phase === 'waiting') state = 'ssh-reconnecting';
+			} else if (!closed) {
+				if (connected) state = 'connected';
+				else if (connecting) state = attached ? 'reconnecting' : 'connecting';
+			}
+			emit('attachment', state);
 		},
 		{ immediate: true, flush: 'sync' },
 	);
 
-	if (input) {
-		onScopeDispose(
-			useCommandTargets().register(props.session.id, {
-				name: props.session.name,
-				input,
+	onScopeDispose(
+		useCommandTargets().register(props.session.id, {
+			get name() {
+				return props.session.name;
+			},
 
-				ready: () => transport.connected.value && !transport.terminalClosed.value,
-			}),
-		);
-	} else {
-		transport.connect();
-	}
+			input,
+
+			ready: () => transport.canInput.value,
+		}),
+	);
 </script>
 <template>
 	<WorkspaceSurface
-		v-if="input"
 		:context="{
 			...props,
 			transport,
+			recovery,
 			input,
 			busy: (value) => emit('busy', value),
 		}"
 	/>
-	<div v-else class="workspace-file-slot">
-		<FilePane
-			:session-id="session.id"
-			:enabled="active && transport.connected.value"
-			:connected="transport.connected.value"
-			:ctx="ctx"
-			:view="view"
-			:i18n="i18n"
-			:open-file="openFile"
-			files-only
-			@busy="emit('busy', $event)"
-		/>
-	</div>
+	<WorkspaceHostTrust
+		:host="active ? recovery.host.value : undefined"
+		:i18n="i18n"
+		@confirm="recovery.confirm"
+		@cancel="recovery.cancel"
+	/>
 </template>

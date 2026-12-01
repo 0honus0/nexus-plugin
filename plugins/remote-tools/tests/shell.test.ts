@@ -25,8 +25,10 @@ it('discovers a real interactive Bash PID, hides its setup and reads that shell 
 			prompts++;
 		},
 	});
-	child.stdout.on('data', (bytes) => {
-		output += Buffer.from(shell.filterOutput(bytes)).toString();
+	child.stdout.on('data', (bytes: Buffer) => {
+		for (let offset = 0; offset < bytes.length; offset += 7) {
+			output += Buffer.from(shell.filterOutput(bytes.subarray(offset, offset + 7))).toString();
+		}
 	});
 	child.stderr.resume();
 	try {

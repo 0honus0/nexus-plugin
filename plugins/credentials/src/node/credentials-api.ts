@@ -1,9 +1,13 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createPrivateKey } from 'node:crypto';
 import type { SshApi } from '@nexus-terminal/ssh/ssh-api';
 import type { PluginAppApi } from 'nexus-terminal/node';
+import { WriteQueue } from '../../../../shared/node/write-queue.mjs';
 import {
 	CredentialInputSchema,
 	CredentialPatchSchema,
+	PasswordSecretSchema,
+	PrivateKeySecretSchema,
 	type Credential,
 	type CredentialInput,
 	type CredentialMaterial,
@@ -12,14 +16,7 @@ import {
 } from '../shared/credentials-types.js';
 import { CredentialsStorage, materialContext, type StoredCredential } from './credentials-storage.js';
 
-export type CredentialErrorCode =
-	| 'CREDENTIALS_INVALID_REQUEST'
-	| 'CREDENTIALS_NOT_FOUND'
-	| 'CREDENTIALS_IN_USE'
-	| 'CREDENTIALS_KEY_INVALID'
-	| 'CREDENTIALS_PRIVATE_KEY_REQUIRED'
-	| 'CREDENTIALS_KEY_TYPE_UNSUPPORTED'
-	| 'CREDENTIALS_OPERATION_FAILED';
+import type { CredentialErrorCode, CredentialReference, CredentialsApi } from './credentials-contract.js';
 
 export class CredentialError extends Error {
 	override readonly name = 'CredentialError';
@@ -32,45 +29,12 @@ export class CredentialError extends Error {
 	}
 }
 
-export type {
-	Credential,
-	CredentialInput,
-	CredentialPatch,
-	CredentialMaterial,
-	CredentialsSnapshot,
-} from '../shared/credentials-types.js';
-
-export interface CredentialsApi {
-	list(): Promise<CredentialsSnapshot>;
-	get(id: string): Promise<Credential | undefined>;
-	create(input: CredentialInput, signal?: AbortSignal): Promise<Credential>;
-	update(id: string, patch: CredentialPatch, signal?: AbortSignal): Promise<Credential>;
-	remove(id: string, signal?: AbortSignal): Promise<void>;
-
-	/** 只供声明依赖的后端插件在使用时解密。 */
-	resolve(id: string): Promise<CredentialMaterial>;
-
-	/** 串行保护引用；回调在其所属插件中完成写入。 */
-	withReference<T>(
-		owner: string,
-		key: string,
-		credentialId: string | null,
-		save: () => Promise<T>,
-		signal?: AbortSignal,
-	): Promise<T>;
-}
-
-declare module 'nexus-terminal/node' {
-	interface PluginServicesApi {
-		readonly '@nexus-terminal/credentials': { readonly credentials: CredentialsApi };
-	}
-}
-
 const cryptoOptions = { mode: 'local', context: materialContext } as const;
 
 export class Credentials implements CredentialsApi {
 	#revision = 0;
-	#pending: Promise<unknown> = Promise.resolve();
+	readonly #writes = new WriteQueue();
+	readonly #referenceCallback = new AsyncLocalStorage<{ active: boolean }>();
 
 	readonly #storage: CredentialsStorage;
 	readonly #crypto: PluginAppApi['crypto'];
@@ -93,9 +57,10 @@ export class Credentials implements CredentialsApi {
 
 	async list(): Promise<CredentialsSnapshot> {
 		this.#signal.throwIfAborted();
+		const revision = this.#revision;
 		const items = await this.#storage.list();
 		this.#signal.throwIfAborted();
-		return { revision: this.#revision, items };
+		return { revision, items };
 	}
 
 	async get(id: string): Promise<Credential | undefined> {
@@ -109,6 +74,13 @@ export class Credentials implements CredentialsApi {
 		const input = await this.#material(id);
 		this.#signal.throwIfAborted();
 		return this.#keyMaterial(input);
+	}
+
+	prepareForUse(input: CredentialInput): CredentialMaterial {
+		this.#signal.throwIfAborted();
+		const parsed = CredentialInputSchema.safeParse(input);
+		if (!parsed.success) throw new CredentialError('CREDENTIALS_INVALID_REQUEST');
+		return this.#keyMaterial(parsed.data);
 	}
 
 	create(input: CredentialInput, signal?: AbortSignal): Promise<Credential> {
@@ -127,9 +99,20 @@ export class Credentials implements CredentialsApi {
 		return this.#write(signal, async () => {
 			const changes = CredentialPatchSchema.safeParse(patch);
 			if (!changes.success) throw new CredentialError('CREDENTIALS_INVALID_REQUEST');
+			const { name, username, type, password, privateKey, passphrase } = changes.data;
+			if (password === undefined && privateKey === undefined && passphrase === undefined) {
+				const current = await this.get(id);
+				if (!current) throw new CredentialError('CREDENTIALS_NOT_FOUND');
+				if (type && type !== current.type) throw new CredentialError('CREDENTIALS_INVALID_REQUEST');
+				this.#assertActive(signal);
+				const metadata = { name: name ?? current.name, username: username ?? current.username };
+				if (metadata.name === current.name && metadata.username === current.username) return current;
+				const updated = await this.#storage.update(id, metadata);
+				this.#changed();
+				return updated;
+			}
 			const old = await this.#material(id);
-			const previous =
-				changes.data.type && changes.data.type !== old.type ? { name: old.name, username: old.username } : old;
+			const previous = type && type !== old.type ? { name: old.name, username: old.username } : old;
 			const parsed = CredentialInputSchema.safeParse({ ...previous, ...changes.data });
 			if (!parsed.success) throw new CredentialError('CREDENTIALS_INVALID_REQUEST');
 			const value = await this.#encode(parsed.data);
@@ -150,34 +133,40 @@ export class Credentials implements CredentialsApi {
 		});
 	}
 
-	withReference<T>(
+	withReferences<T>(
 		owner: string,
-		key: string,
-		id: string | null,
+		references: readonly CredentialReference[],
 		save: () => Promise<T>,
 		signal?: AbortSignal,
 	): Promise<T> {
 		return this.#write(signal, async () => {
-			let inserted = false;
-			if (id) {
-				if (!(await this.get(id))) throw new CredentialError('CREDENTIALS_NOT_FOUND');
-				inserted = await this.#storage.addReference(owner, key, id);
-			}
+			if (new Set(references.map(({ key }) => key)).size !== references.length)
+				throw new CredentialError('CREDENTIALS_INVALID_REQUEST');
+			const lifetime = signal ? AbortSignal.any([this.#signal, signal]) : this.#signal;
+			const inserted = await this.#storage.addReferences(owner, references, lifetime);
+			if (!inserted) throw new CredentialError('CREDENTIALS_NOT_FOUND');
 
 			// 提交前保留旧和新引用。跨插件写入中断时，缓存的引用最多过于保守。
 			let result: T;
+			const callback = { active: true };
 			try {
-				this.#signal.throwIfAborted();
-				result = await save();
+				lifetime.throwIfAborted();
+				result = await this.#referenceCallback.run(callback, save);
 			} catch (cause) {
-				if (id && inserted && !this.#signal.aborted && !signal?.aborted)
-					await this.#storage.removeReference(owner, key, id);
+				await this.#storage.reconcileReferences(owner, inserted, false);
 				throw cause;
+			} finally {
+				callback.active = false;
 			}
 
-			await this.#storage.pruneReferences(owner, key, id);
+			await this.#storage.reconcileReferences(owner, references, true);
 			return result;
 		});
+	}
+
+	assertWriteAllowed(): void {
+		this.#signal.throwIfAborted();
+		if (this.#referenceCallback.getStore()?.active) throw new CredentialError('CREDENTIALS_REENTRANT_WRITE');
 	}
 
 	#assertActive(signal?: AbortSignal): void {
@@ -186,12 +175,14 @@ export class Credentials implements CredentialsApi {
 	}
 
 	#write<T>(signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
-		const result = this.#pending.then(() => {
+		try {
 			this.#assertActive(signal);
-			return operation();
-		});
-		this.#pending = result.catch(() => undefined);
-		return result;
+			this.assertWriteAllowed();
+		} catch (cause) {
+			return Promise.reject(cause);
+		}
+		const lifetime = signal ? AbortSignal.any([this.#signal, signal]) : this.#signal;
+		return this.#writes.run(lifetime, operation);
 	}
 
 	#changed(): void {
@@ -208,11 +199,16 @@ export class Credentials implements CredentialsApi {
 		if (clear.isErr()) throw new CredentialError('CREDENTIALS_OPERATION_FAILED', { cause: clear.error });
 		try {
 			this.#signal.throwIfAborted();
-			return CredentialInputSchema.parse({
-				...JSON.parse(new TextDecoder().decode(clear.value)),
-				name: row.name,
-				username: row.username,
-			});
+			const { name, username, type } = row;
+			const metadata = { name, username };
+			try {
+				const secret: unknown = JSON.parse(new TextDecoder().decode(clear.value));
+				if (type === 'password') return { ...metadata, type, ...PasswordSecretSchema.parse(secret) };
+				if (type === 'privateKey') return { ...metadata, type, ...PrivateKeySecretSchema.parse(secret) };
+				throw new CredentialError('CREDENTIALS_OPERATION_FAILED');
+			} catch {
+				throw new CredentialError('CREDENTIALS_OPERATION_FAILED');
+			}
 		} finally {
 			clear.value.fill(0);
 		}
@@ -245,7 +241,11 @@ export class Credentials implements CredentialsApi {
 
 	async #encode(input: CredentialInput): Promise<StoredCredential> {
 		this.#keyMaterial(input);
-		const clear = new TextEncoder().encode(JSON.stringify(input));
+		const secret =
+			input.type === 'password'
+				? { password: input.password }
+				: { privateKey: input.privateKey, passphrase: input.passphrase ?? undefined };
+		const clear = new TextEncoder().encode(JSON.stringify(secret));
 		try {
 			const result = await this.#crypto.encrypt(clear, cryptoOptions);
 			if (result.isErr()) throw new CredentialError('CREDENTIALS_OPERATION_FAILED', { cause: result.error });

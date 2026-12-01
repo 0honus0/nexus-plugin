@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { PluginDatabaseApi } from 'nexus-terminal/node';
 import {
 	FavoriteInputSchema,
+	FavoriteSchema,
 	CommandInputSchema,
+	CommandSchema,
 	ThemeInputSchema,
 	WorkspacePreferencesSchema,
 	WorkspaceCatalogSchema,
@@ -15,6 +17,10 @@ const schemas = {
 	commands: CommandInputSchema,
 	themes: ThemeInputSchema,
 };
+
+const commandDocument = CommandSchema.omit({ id: true, version: true });
+
+const favoriteDocument = FavoriteSchema.omit({ id: true, version: true });
 
 type Row = { id: string; version: number; document: string };
 
@@ -60,7 +66,8 @@ export class WorkspaceCatalogStorage {
 				if (version !== 0) throw new WorkspaceError('WORKSPACE_CONFLICT', 409);
 				const document = {
 					...value,
-					...(kind === 'commands' ? { usageCount: 0, lastUsedAt: null } : {}),
+					...(kind === 'commands' ? { usageCount: 0 } : {}),
+					...(kind === 'commands' || kind === 'favorites' ? { lastUsedAt: null } : {}),
 				};
 				await db
 					.insertInto(kind)
@@ -137,16 +144,33 @@ export class WorkspaceCatalogStorage {
 			await db.transaction().execute(async (trx) => {
 				const row = await trx.selectFrom('commands').selectAll().where('id', '=', id).executeTakeFirst();
 				if (!row) return;
-				const data = JSON.parse(row.document);
+				const data = commandDocument.parse(JSON.parse(row.document));
 				await trx
 					.updateTable('commands')
 					.set({
 						document: JSON.stringify({
 							...data,
-							usageCount: (data.usageCount ?? 0) + 1,
+							usageCount: data.usageCount + 1,
 							lastUsedAt: Date.now(),
 						}),
 					})
+					.where('id', '=', id)
+					.execute();
+			});
+			return this.snapshot();
+		});
+	}
+
+	useFavorite(id: string) {
+		return this.database.withClient(async (client) => {
+			const db = client.$extendTables<{ favorites: Row }>();
+			await db.transaction().execute(async (trx) => {
+				const row = await trx.selectFrom('favorites').selectAll().where('id', '=', id).executeTakeFirst();
+				if (!row) return;
+				const data = favoriteDocument.parse(JSON.parse(row.document));
+				await trx
+					.updateTable('favorites')
+					.set({ document: JSON.stringify({ ...data, lastUsedAt: Date.now() }) })
 					.where('id', '=', id)
 					.execute();
 			});

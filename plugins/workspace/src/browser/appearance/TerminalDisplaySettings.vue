@@ -4,13 +4,14 @@
 	import { LayoutProfileSchema, type LayoutProfile } from '../../shared/layout-types.js';
 	import { UiField, UiInput, UiSlider, UiSwitch } from 'nexus-terminal/browser/ui';
 	import { TerminalDisplaySchema } from '../../shared/workspace-terminal-types';
-	import { useWorkspaceCatalog } from '../catalog/workspace-catalog';
+	import { useWorkspaceCatalog, useWorkspaceDisplay } from '../catalog/workspace-catalog';
 	import type { WorkspaceI18n } from '../workspace-i18n';
 	import { terminalDisplayStyle, mergeTerminalDisplay, type TerminalDisplayPatch } from './terminal-display';
 
 	const props = defineProps<{ i18n: WorkspaceI18n; profile: LayoutProfile }>();
 	const catalog = useWorkspaceCatalog();
-	const { display, colors, loaded } = catalog;
+	const { colors, loaded } = catalog;
+	const { display, displayPreview } = useWorkspaceDisplay();
 	const font = ref(display.value.fontFamily);
 	const controlsId = useId();
 	const shadowFields = [
@@ -27,7 +28,7 @@
 	);
 
 	function preview(patch: TerminalDisplayPatch) {
-		catalog.displayPreview.value = TerminalDisplaySchema.parse(mergeTerminalDisplay(display.value, patch));
+		displayPreview.value = TerminalDisplaySchema.parse(mergeTerminalDisplay(display.value, patch));
 	}
 
 	function update(patch: TerminalDisplayPatch) {
@@ -38,12 +39,12 @@
 			catalog.report({ code: 'WORKSPACE_DISPLAY_INVALID' });
 			return;
 		}
-		catalog.displayPreview.value = undefined;
+		displayPreview.value = undefined;
 		void catalog.preferences({ display: patch });
 	}
 
 	onScopeDispose(() => {
-		catalog.displayPreview.value = undefined;
+		displayPreview.value = undefined;
 	});
 </script>
 <template>
@@ -90,7 +91,7 @@
 					:aria-labelledby="controlsId + '-' + profile"
 					@update:model-value="preview({ fontSizes: { [profile]: $event } })"
 					@commit="update({ fontSizes: { [profile]: $event } })"
-					@cancel="catalog.displayPreview.value = undefined"
+					@cancel="displayPreview = undefined"
 				/>
 				<output>{{ i18n.n(display.fontSizes[profile]) }} px</output>
 			</div>
@@ -116,7 +117,7 @@
 					:aria-labelledby="controlsId + '-stroke-width'"
 					@update:model-value="preview({ stroke: { width: $event } })"
 					@commit="update({ stroke: { width: $event } })"
-					@cancel="catalog.displayPreview.value = undefined"
+					@cancel="displayPreview = undefined"
 				/>
 				<output>{{ i18n.n(display.stroke.width) }} px</output>
 			</div>
@@ -151,7 +152,7 @@
 					:aria-labelledby="controlsId + '-' + field.key"
 					@update:model-value="preview({ shadow: { [field.key]: $event } })"
 					@commit="update({ shadow: { [field.key]: $event } })"
-					@cancel="catalog.displayPreview.value = undefined"
+					@cancel="displayPreview = undefined"
 				/>
 				<output>{{ i18n.n(display.shadow[field.key]) }} px</output>
 			</div>

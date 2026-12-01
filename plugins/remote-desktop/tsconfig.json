@@ -10,11 +10,15 @@
     "skipLibCheck": true,
     "noEmit": true,
     "paths": {
-      "@nexus-terminal/connections/connections-api": ["../connections/src/node/connections-api.ts"],
-      "@nexus-terminal/connections/connections-client-api": ["../connections/src/browser/connections-client-api.ts"],
-      "@nexus-terminal/credentials/credentials-api": ["../credentials/src/node/credentials-api.ts"],
-      "@nexus-terminal/credentials/credentials-client-api": ["../credentials/src/browser/credentials-client-api.ts"],
-      "@nexus-terminal/ssh/ssh-api": ["../ssh/src/node/ssh-api.ts"]
+      "@nexus-terminal/connections/connections-api": ["../connections/src/node/connections-contract.ts"],
+      "@nexus-terminal/connections/connections-client-api": [
+        "../connections/src/browser/connections-client-contract.ts"
+      ],
+      "@nexus-terminal/credentials/credentials-api": ["../credentials/src/node/credentials-contract.ts"],
+      "@nexus-terminal/credentials/credentials-client-api": [
+        "../credentials/src/browser/credentials-client-contract.ts"
+      ],
+      "@nexus-terminal/ssh/ssh-api": ["../ssh/src/node/ssh-contract.ts"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.vue", "tests/**/*.ts"]

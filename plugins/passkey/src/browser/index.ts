@@ -1,15 +1,16 @@
+import { attachPluginStylesheet } from '../../../../shared/browser/plugin-stylesheet.mjs';
 import { Fingerprint } from '@lucide/vue';
 import type { PluginModuleApi } from 'nexus-terminal/browser';
 import { defineAsyncComponent } from 'vue';
 import { messages, notices } from './messages.js';
+import PasskeyTile from './PasskeyTile.vue';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
-	context.onDispose(context.app.log.registerMessages(notices));
-	const stylesheet = document.createElement('link');
-	stylesheet.rel = 'stylesheet';
-	stylesheet.href = new URL(/* @vite-ignore */ 'index.css', import.meta.url).href;
-	document.head.append(stylesheet);
-	context.onDispose(() => stylesheet.remove());
+	context.app.log.registerMessages(notices);
+	attachPluginStylesheet(context, import.meta.url);
+
+	const preload = () => import('./PasskeyApp.vue');
+
 	context.contribute({
 		applications: [
 			{
@@ -18,7 +19,9 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 
 				label: (locale) => (locale?.startsWith('zh') ? messages.zh.title : messages.en.title),
 
-				component: defineAsyncComponent(() => import('./PasskeyApp.vue')),
+				component: defineAsyncComponent(preload),
+				preload,
+				tile: { component: PasskeyTile, showAtIconSize: true },
 				scrollMode: 'window',
 			},
 		],

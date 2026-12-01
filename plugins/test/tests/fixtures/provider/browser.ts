@@ -1,4 +1,4 @@
-import type { AuthLoginContribution, PluginModuleApi } from 'nexus-terminal/browser';
+import type { AuthLoginContribution, PluginModuleApi, PluginServicesApi } from 'nexus-terminal/browser';
 import type {} from '../../../src/sdk-fixture-types.js';
 
 const login = {
@@ -21,7 +21,7 @@ const login = {
 export const activate: PluginModuleApi['activate'] = (context) => {
 	context.provide('fixture', {
 		read: () => 'browser-provider',
-	});
+	} satisfies PluginServicesApi['@nexus-terminal/test-provider']['fixture']);
 	context.contribute({ login: [login] });
 	context.self.readiness.set({ state: 'ready' });
 };

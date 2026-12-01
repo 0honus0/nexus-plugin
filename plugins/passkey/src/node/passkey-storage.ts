@@ -67,7 +67,7 @@ export class PasskeyStorage {
 	async has(origin?: string): Promise<boolean> {
 		return this.database.withClient(async (db) => {
 			const query = db.$extendTables<PasskeyTables>().selectFrom(table).select('id');
-			return Boolean(await (origin ? query.where('origin', '=', origin) : query).executeTakeFirst());
+			return Boolean(await (origin ? query.where('origin', '=', origin) : query).limit(1).executeTakeFirst());
 		});
 	}
 
@@ -88,7 +88,7 @@ export class PasskeyStorage {
 			db
 				.$extendTables<PasskeyTables>()
 				.selectFrom(table)
-				.selectAll()
+				.select(['id', 'public_key', 'user_handle', 'counter'])
 				.where('id', '=', id)
 				.where('origin', '=', origin)
 				.executeTakeFirst(),
@@ -111,6 +111,18 @@ export class PasskeyStorage {
 	async advanceCounter(id: string, previous: number, counter: number, signal: AbortSignal): Promise<boolean> {
 		return this.database.withClient(async (db) => {
 			signal.throwIfAborted();
+			if (counter === previous) {
+				// Some synchronized passkeys always report zero. Verify the credential is still current without rewriting it.
+				const credential = await db
+					.$extendTables<PasskeyTables>()
+					.selectFrom(table)
+					.select('id')
+					.where('id', '=', id)
+					.where('counter', '=', previous)
+					.executeTakeFirst();
+				signal.throwIfAborted();
+				return credential !== undefined;
+			}
 			const { numUpdatedRows } = await db
 				.$extendTables<PasskeyTables>()
 				.updateTable(table)

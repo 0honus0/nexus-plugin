@@ -1,107 +1,326 @@
-<script
-	setup
-	lang="ts"
-	generic="Entry extends { path: string; name: string; kind: string; size: number; modifiedAt: number }"
->
-	import { Folder } from '@lucide/vue';
-	import { UiContextMenu, UiEmptyState, type UiMenuItem } from 'nexus-terminal/browser/ui';
-	import type { StyleValue } from 'vue';
+<script setup lang="ts">
+	import { defaultRangeExtractor, useVirtualizer } from '@tanstack/vue-virtual';
+	import { ArrowDown, ArrowUp, Folder, LoaderCircle } from '@lucide/vue';
+	import { useElementSize, useStorage } from '@vueuse/core';
+	import { UiContextMenu, UiEmptyState } from 'nexus-terminal/browser/ui';
+	import { computed, nextTick, ref, useTemplateRef } from 'vue';
+	import type {
+		FileManagerListEntry,
+		FileManagerListEmits,
+		FileManagerListNavigation,
+		FileManagerListProps,
+		FileManagerListSlots,
+	} from '../../plugins/workspace/src/browser/file-manager-api';
 
-	defineProps<{
-		entries: readonly Entry[];
-		selectedPaths: ReadonlySet<string>;
-		cutPaths: ReadonlySet<string>;
-		filesOnly?: boolean;
-		enabled: boolean;
-		busy: boolean;
-		menuDisabled: boolean;
-		menuItems: UiMenuItem[];
-		emptyTitle?: string;
-		fileScaleStyle: StyleValue;
-		locale: string;
-		t(key: string): string;
-		isParent(entry: Entry): boolean;
-		displayName(entry: Entry): string;
-		size(bytes: number): string;
-		modifiedDate(time: number): string;
-	}>();
+	const props = defineProps<FileManagerListProps>();
+	const emit = defineEmits<FileManagerListEmits>();
+	defineSlots<FileManagerListSlots>();
 
-	const emit = defineEmits<{
-		menu: [id: string];
-		select: [entry: Entry, event: MouseEvent];
-		open: [entry: Entry, event: MouseEvent];
-		enter: [entry: Entry, event: KeyboardEvent];
-		context: [entry: Entry | undefined];
-		prepare: [entry: Entry];
-		prefetch: [entry: Entry, event: PointerEvent];
-		cancelPrefetch: [];
-	}>();
+	const columns = [
+		{ key: 'type', label: 'fileType', minimum: 36, initial: 48 },
+		{ key: 'name', label: 'sortName', minimum: 100, sort: 'name', initial: 240 },
+		{ key: 'size', label: 'fileSize', minimum: 54, sort: 'size', initial: 76 },
+		{ key: 'permissions', label: 'filePermissions', minimum: 70, initial: 86 },
+		{ key: 'modified', label: 'fileModified', minimum: 86, sort: 'modified', initial: 144 },
+	] as const;
+	type Column = (typeof columns)[number];
+	const widths = useStorage<Partial<Record<Column['key'], number>>>('nexus.workspace.files.columns', {});
+	const columnStyles = computed(() =>
+		Object.fromEntries(
+			columns.flatMap((column) => {
+				const width = widths.value[column.key];
+				if (typeof width !== 'number' || !Number.isFinite(width)) return [];
+				const pixels = Math.max(column.minimum, Math.min(900, width)) + 'px';
+				return [['--file-' + column.key + '-width', pixels]];
+			}),
+		),
+	);
+	const table = useTemplateRef<HTMLElement>('table');
+	const { width: tableWidth } = useElementSize(table);
+	const wideTable = computed(() => tableWidth.value >= 500 && tableWidth.value / (props.scale ?? 1) >= 560);
+	let resizing: { column: Column; pointer: number; x: number; width: number; zoom: number } | undefined;
+
+	function setColumnWidth(column: Column, width: number) {
+		widths.value = { ...widths.value, [column.key]: Math.round(Math.max(column.minimum, Math.min(900, width))) };
+	}
+
+	function beginColumnResize(event: PointerEvent, column: Column) {
+		const handle = event.currentTarget as HTMLElement;
+		const cell = handle.parentElement!;
+		const width = cell.offsetWidth;
+		if (event.button !== 0 || !width) return;
+		resizing = {
+			column,
+			width,
+			x: event.clientX,
+			pointer: event.pointerId,
+			zoom: cell.getBoundingClientRect().width / width,
+		};
+		handle.setPointerCapture(event.pointerId);
+	}
+
+	function resizeColumn(event: PointerEvent) {
+		if (resizing?.pointer !== event.pointerId) return;
+		const { column, width, zoom, x } = resizing;
+		setColumnWidth(column, width + (event.clientX - x) / zoom);
+	}
+
+	function resizeColumnWithKeyboard(event: KeyboardEvent, column: Column) {
+		const cell = (event.currentTarget as HTMLElement).parentElement!;
+		setColumnWidth(column, cell.offsetWidth + (event.key === 'ArrowLeft' ? -12 : 12));
+	}
+
+	const list = useTemplateRef<HTMLDivElement>('list');
+	const focused = ref<{ path: string; index: number }>();
+	const pendingFocus = ref<number>();
+	const focusedIndex = computed(() => {
+		const row = focused.value;
+		if (!row) return -1;
+		return props.entries[row.index]?.path === row.path
+			? row.index
+			: props.entries.findIndex((entry) => entry.path === row.path);
+	});
+	const geometry = computed(() => {
+		const entries = props.entries;
+		const filesOnly = props.filesOnly;
+		return {
+			count: entries.length,
+
+			getItemKey: (index: number) => entries[index].path,
+
+			estimateSize: (index: number) => (location(entries[index]) ? (filesOnly ? 45 : 44) : filesOnly ? 37 : 30),
+
+			gap: filesOnly ? 0 : 1,
+			paddingStart: filesOnly ? 0 : 4,
+			paddingEnd: filesOnly ? 0 : 8,
+		};
+	});
+	const virtualizer = useVirtualizer<HTMLDivElement, HTMLButtonElement>(
+		computed(() => {
+			const pinned = [focusedIndex.value, pendingFocus.value ?? -1];
+			return {
+				...geometry.value,
+
+				getScrollElement: () => list.value,
+
+				overscan: 8,
+
+				rangeExtractor: (range) =>
+					[
+						...new Set([
+							...defaultRangeExtractor(range),
+							...pinned.filter((index) => index >= 0 && index < range.count),
+						]),
+					].sort((a, b) => a - b),
+			};
+		}),
+	);
+	const renderedRows = computed(() =>
+		virtualizer.value.getVirtualItems().map((item) => ({
+			item,
+			entry: props.entries[item.index],
+		})),
+	);
+
+	async function focusEntry(index: number) {
+		pendingFocus.value = index;
+		virtualizer.value.scrollToIndex(index);
+		await nextTick();
+		if (pendingFocus.value !== index) return;
+		list.value?.querySelector<HTMLButtonElement>(`[data-file-index="${index}"]`)?.focus({ preventScroll: true });
+		pendingFocus.value = undefined;
+	}
+
+	function scrollToOffset(offset: number) {
+		virtualizer.value.scrollToOffset(offset);
+	}
+
+	function onFocusOut(event: FocusEvent) {
+		const target = event.relatedTarget;
+		if (!(target instanceof Element) || !target.closest('.workspace-file-row') || !list.value?.contains(target))
+			focused.value = undefined;
+	}
+
+	defineExpose({
+		get viewport() {
+			return list.value;
+		},
+
+		focusEntry,
+		scrollToOffset,
+	} satisfies FileManagerListNavigation);
+
+	function suffix(entry: FileManagerListEntry): string {
+		if (entry.kind === 'directory') return '';
+		const end = /(?:\.tar\.(?:gz|bz2)|\.[a-z0-9+_-]{1,10})$/iu.exec(entry.name);
+		return end && end.index > 0 ? end[0] : '';
+	}
+
+	function stem(entry: FileManagerListEntry): string {
+		return entry.name.slice(0, entry.name.length - suffix(entry).length);
+	}
+
+	function location(entry: FileManagerListEntry): string | undefined {
+		const path = entry.relativePath;
+		const slash = path?.lastIndexOf('/') ?? -1;
+		return slash > 0 ? path?.slice(0, slash) : undefined;
+	}
 </script>
 
 <template>
-	<div class="workspace-file-viewport" :data-files-only="filesOnly || undefined">
-		<div v-if="filesOnly" class="workspace-file-columns">
-			<span>{{ t('sortName') }}</span>
-			<span class="workspace-file-size">{{ t('fileSize') }}</span>
-			<span class="workspace-file-modified">{{ t('fileModified') }}</span>
+	<div
+		ref="table"
+		class="workspace-file-viewport"
+		:data-files-only="filesOnly || undefined"
+		:data-wide-table="wideTable || undefined"
+		:style="columnStyles"
+	>
+		<div class="workspace-file-columns">
+			<div v-for="column in columns" :key="column.key" class="workspace-file-column" :data-column="column.key">
+				<button
+					v-if="'sort' in column && sort"
+					type="button"
+					:aria-pressed="sort.field === column.sort"
+					@click="emit('sort', column.sort)"
+				>
+					{{ t(column.label) }}
+					<component
+						v-if="sort.field === column.sort"
+						:is="sort.direction === 'asc' ? ArrowUp : ArrowDown"
+						:size="12"
+						aria-hidden="true"
+					/>
+				</button>
+				<span v-else>{{ t(column.label) }}</span>
+				<span
+					class="workspace-file-column-resizer"
+					role="separator"
+					aria-orientation="vertical"
+					:aria-label="t('resizeFileColumn', { name: t(column.label) })"
+					:aria-valuemin="column.minimum"
+					:aria-valuemax="900"
+					:aria-valuenow="widths[column.key] ?? column.initial"
+					tabindex="0"
+					@pointerdown.prevent="beginColumnResize($event, column)"
+					@pointermove="resizeColumn"
+					@lostpointercapture="resizing = undefined"
+					@keydown.left.prevent="resizeColumnWithKeyboard($event, column)"
+					@keydown.right.prevent="resizeColumnWithKeyboard($event, column)"
+				/>
+			</div>
 		</div>
 		<UiContextMenu :items="menuItems" :disabled="menuDisabled" @select="emit('menu', $event)">
 			<div
+				ref="list"
 				class="workspace-file-list"
 				:style="fileScaleStyle"
 				:aria-busy="busy"
+				:aria-label="t('files')"
+				role="group"
 				tabindex="0"
+				@focusout="onFocusOut"
 				@pointerdown.capture="emit('context', undefined)"
 				@contextmenu.capture="emit('context', undefined)"
 			>
-				<button
-					v-for="entry in entries"
-					:key="entry.path"
-					v-memo="[entry, selectedPaths.has(entry.path), cutPaths.has(entry.path), enabled, locale]"
-					class="workspace-file-row"
-					:class="{
-						'is-parent': isParent(entry),
-						'is-directory': entry.kind === 'directory' && !isParent(entry),
-						'is-selected': selectedPaths.has(entry.path),
-						'is-cut': cutPaths.has(entry.path),
-					}"
-					:aria-label="isParent(entry) ? t('parentDirectory') : displayName(entry)"
-					:aria-pressed="selectedPaths.has(entry.path)"
-					:disabled="!enabled"
-					@click="emit('select', entry, $event)"
-					@dblclick="emit('open', entry, $event)"
-					@keydown.enter="emit('enter', entry, $event)"
-					@contextmenu="emit('prepare', entry)"
-					@pointerdown="emit('context', entry)"
-					@pointerenter="emit('prefetch', entry, $event)"
-					@pointerleave="emit('cancelPrefetch')"
+				<div
+					v-if="entries.length"
+					class="workspace-file-rows"
+					:style="{ height: virtualizer.getTotalSize() + 'px' }"
 				>
-					<slot name="icon" :entry="entry" /><span class="workspace-file-name" :title="displayName(entry)">{{
-						displayName(entry)
-					}}</span
-					><span class="workspace-file-size">{{
-						isParent(entry)
-							? ''
-							: entry.kind === 'directory'
-								? filesOnly
-									? '—'
-									: t('directory')
-								: size(entry.size)
-					}}</span>
-					<span v-if="filesOnly && !isParent(entry)" class="workspace-file-modified">{{
-						entry.modifiedAt ? modifiedDate(entry.modifiedAt) : '—'
-					}}</span>
-				</button>
-				<UiEmptyState class="workspace-panel-empty" v-if="emptyTitle" :title="emptyTitle" :icon="Folder" />
+					<button
+						v-for="{ item, entry } in renderedRows"
+						:key="entry.path"
+						v-memo="[
+							entry,
+							item.index,
+							item.start,
+							item.size,
+							selectedPaths.has(entry.path),
+							cutPaths.has(entry.path),
+							enabled,
+							locale,
+							filesOnly,
+							draggable,
+							dropPath === entry.path,
+						]"
+						class="workspace-file-row"
+						type="button"
+						tabindex="-1"
+						:data-file-index="item.index"
+						:data-file-path="entry.path"
+						:style="{ height: item.size + 'px', transform: `translateY(${item.start}px)` }"
+						:class="{
+							'is-parent': isParent(entry),
+							'is-directory': entry.kind === 'directory' && !isParent(entry),
+							'is-selected': selectedPaths.has(entry.path),
+							'is-cut': cutPaths.has(entry.path),
+						}"
+						:aria-label="isParent(entry) ? t('parentDirectory') : displayName(entry)"
+						:aria-pressed="selectedPaths.has(entry.path)"
+						:disabled="!enabled"
+						:draggable="draggable && !isParent(entry)"
+						:data-drop-target="dropPath === entry.path || undefined"
+						@focus="focused = { path: entry.path, index: item.index }"
+						@click="emit('select', entry, $event)"
+						@dblclick="emit('open', entry, $event)"
+						@keydown.enter="emit('enter', entry, $event)"
+						@contextmenu="emit('prepare', entry)"
+						@pointerdown="emit('context', entry)"
+						@pointerenter="emit('prefetch', entry, $event)"
+						@pointerleave="emit('cancelPrefetch')"
+					>
+						<slot name="icon" :entry="entry" /><span
+							class="workspace-file-name"
+							:title="displayName(entry)"
+						>
+							<span class="workspace-file-name-line">
+								<span class="workspace-file-stem">{{ stem(entry) }}</span>
+								<span v-if="suffix(entry)" class="workspace-file-extension">{{ suffix(entry) }}</span>
+							</span>
+							<span v-if="location(entry)" class="workspace-file-location">{{ location(entry) }}</span>
+						</span>
+						<span class="workspace-file-size">{{
+							isParent(entry)
+								? ''
+								: entry.kind === 'directory'
+									? filesOnly
+										? '—'
+										: t('directory')
+									: size(entry.size)
+						}}</span>
+						<span class="workspace-file-permissions">{{
+							isParent(entry) ? '' : (entry.mode & 0o7777).toString(8).padStart(4, '0')
+						}}</span>
+						<span
+							v-if="!isParent(entry)"
+							class="workspace-file-modified"
+							:title="entry.modifiedAt ? modifiedDate(entry.modifiedAt) : undefined"
+							>{{ entry.modifiedAt ? modifiedDate(entry.modifiedAt) : '—' }}</span
+						>
+					</button>
+				</div>
+				<UiEmptyState
+					class="workspace-panel-empty"
+					v-if="emptyTitle && !busy"
+					:title="emptyTitle"
+					:icon="Folder"
+				/>
 			</div>
 		</UiContextMenu>
+		<div v-if="busy" class="workspace-file-loading" role="status" :aria-label="t('loadingFiles')">
+			<LoaderCircle :size="20" aria-hidden="true" />
+		</div>
 	</div>
 </template>
 
 <style scoped>
 	.workspace-file-viewport {
+		--file-icon-width: 18px;
+		--file-column-gap: 6px;
+		--file-columns: var(--file-icon-width) minmax(0, 1fr) min(39%, 118px);
+		position: relative;
 		display: grid;
-		grid-template-rows: minmax(0, 1fr);
+		grid-template-rows: auto minmax(0, 1fr);
 		grid-template-columns: minmax(0, 1fr);
 		flex: 1 1 0;
 		min-height: 0;
@@ -109,21 +328,26 @@
 	}
 	.workspace-file-list {
 		box-sizing: border-box;
+		grid-row: 2;
 		touch-action: pan-x pan-y;
 		container: workspace-files / inline-size;
 		min-height: 0;
-		padding: 4px 6px 8px;
-		display: flex;
-		flex-direction: column;
-		gap: 1px;
+		overflow: hidden auto;
+		overflow-anchor: none;
+		padding: 0 calc(4px / var(--workspace-file-scale, 1));
+	}
+	.workspace-file-rows {
+		position: relative;
 	}
 	.workspace-file-row {
+		position: absolute;
+		inset: 0 0 auto;
+		box-sizing: border-box;
 		display: grid;
-		grid-template-columns: 18px minmax(0, 1fr) auto;
+		grid-template-columns: var(--file-columns);
 		align-items: center;
-		gap: 8px;
+		column-gap: var(--file-column-gap);
 		width: 100%;
-		min-height: 30px;
 		border: 0;
 		background: transparent;
 		color: var(--ui-text);
@@ -132,7 +356,7 @@
 		line-height: 18px;
 		text-align: start;
 		border-radius: 7px;
-		padding: 5px 8px;
+		padding: 5px calc(4px / var(--workspace-file-scale, 1));
 		cursor: pointer;
 		transition: background-color 120ms ease;
 	}
@@ -155,43 +379,73 @@
 	.workspace-file-row.is-cut {
 		opacity: 0.45;
 	}
+	.workspace-file-row[data-drop-target] {
+		outline: 2px dashed var(--ui-primary);
+		outline-offset: -2px;
+	}
 	.workspace-file-row:focus-visible {
 		outline: 2px solid var(--ui-primary);
 		outline-offset: -2px;
 	}
 	.workspace-file-name {
-		display: block;
+		display: grid;
 		min-width: 0;
 		line-height: 18px;
+	}
+	.workspace-file-name-line {
+		display: flex;
+		min-width: 0;
+	}
+	.workspace-file-stem,
+	.workspace-file-location {
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.workspace-file-size {
+	.workspace-file-extension {
+		flex: none;
+	}
+	.workspace-file-location {
+		font-size: 11px;
+		font-weight: 400;
+		line-height: 16px;
+		color: var(--ui-muted);
+	}
+	.workspace-file-size,
+	.workspace-file-permissions,
+	.workspace-file-modified {
 		color: var(--ui-muted);
 		font-size: 11px;
 		line-height: 18px;
 		font-variant-numeric: tabular-nums;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		white-space: nowrap;
 		opacity: 0.85;
 	}
+	.workspace-file-size,
+	.workspace-file-permissions,
+	.workspace-file-column[data-column='type'],
+	.workspace-file-column[data-column='size'],
+	.workspace-file-column[data-column='permissions'],
+	.workspace-file-column-resizer {
+		display: none;
+	}
+	.workspace-file-modified {
+		text-align: end;
+	}
 	.workspace-file-viewport[data-files-only] {
-		--file-columns: 22px minmax(0, 1fr) 76px 144px;
-		grid-template-rows: auto minmax(0, 1fr);
 		margin: 0 14px;
 		border: 1px solid var(--ui-border);
 		border-radius: 10px;
 	}
-	[data-files-only] .workspace-file-columns,
-	[data-files-only] .workspace-file-row {
-		display: grid;
-		grid-template-columns: var(--file-columns);
-		align-items: center;
-		gap: 8px;
-		padding-inline: 12px;
-	}
 	.workspace-file-columns {
+		display: none;
+		grid-template-columns: var(--file-columns);
+		column-gap: var(--file-column-gap);
 		zoom: var(--workspace-file-scale, 1);
+		padding-inline: calc(6px / var(--workspace-file-scale, 1));
 		min-block-size: 32px;
 		border-bottom: 1px solid var(--ui-border);
 		background: color-mix(in srgb, var(--ui-text) 4%, var(--ui-surface));
@@ -201,52 +455,114 @@
 		overflow: hidden;
 		scrollbar-gutter: stable;
 	}
-	.workspace-file-columns > :first-child {
+	[data-files-only] .workspace-file-columns,
+	[data-wide-table] .workspace-file-columns {
+		display: grid;
+	}
+	.workspace-file-column[data-column='name'] {
 		grid-column: 2;
 	}
-	[data-files-only] .workspace-file-list {
+	.workspace-file-column {
+		display: flex;
+		position: relative;
+		min-width: 0;
+		align-items: center;
+	}
+	.workspace-file-column[data-column='modified'] {
+		justify-content: end;
+	}
+	.workspace-file-column button {
+		display: flex;
+		align-items: center;
+		gap: 3px;
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		cursor: pointer;
+		padding-inline: 0;
+		white-space: nowrap;
+	}
+	.workspace-file-column-resizer {
+		position: absolute;
+		inset: 0 -5px 0 auto;
+		inline-size: 10px;
+		cursor: col-resize;
+		touch-action: none;
+	}
+	.workspace-file-column-resizer:is(:hover, :focus-visible) {
+		background: color-mix(in srgb, var(--ui-primary) 18%, transparent);
+	}
+	.workspace-file-column:last-child .workspace-file-column-resizer {
+		inset-inline-end: 0;
+	}
+	[data-files-only] .workspace-file-list,
+	[data-wide-table] .workspace-file-list {
 		min-height: 0;
-		gap: 0;
 		padding: 0;
 		scrollbar-gutter: stable;
 	}
-	[data-files-only] .workspace-file-row {
-		flex: none;
-		min-block-size: 37px;
+	[data-files-only] .workspace-file-row,
+	[data-wide-table] .workspace-file-row {
+		padding-inline: calc(6px / var(--workspace-file-scale, 1));
 		border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 70%, transparent);
 		border-radius: 0;
 	}
-	[data-files-only] .workspace-file-size {
-		display: block;
-		text-align: end;
+	[data-wide-table] .workspace-file-columns,
+	[data-wide-table] .workspace-file-row {
+		--type-track: clamp(36px, var(--file-type-width, 48px), 14%);
+		--size-track: clamp(54px, var(--file-size-width, 76px), 15%);
+		--permissions-track: clamp(70px, var(--file-permissions-width, 86px), 17%);
+		--modified-track: clamp(86px, var(--file-modified-width, 144px), 23%);
+		--name-space: calc(
+			100% - var(--type-track) - var(--size-track) - var(--permissions-track) - var(--modified-track) - 4 *
+				var(--file-column-gap)
+		);
+		grid-template-columns:
+			var(--type-track) min(var(--file-name-width, 100%), var(--name-space)) var(--size-track)
+			var(--permissions-track) var(--modified-track);
 	}
-	.workspace-file-row .workspace-file-modified {
-		color: var(--ui-muted);
-		font-size: 11px;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
+	[data-wide-table] .workspace-file-column {
+		display: flex;
+	}
+	[data-wide-table] .workspace-file-column-resizer,
+	[data-wide-table] .workspace-file-size,
+	[data-wide-table] .workspace-file-permissions {
+		display: block;
+	}
+	[data-wide-table] .workspace-file-modified,
+	[data-wide-table] .workspace-file-size,
+	[data-wide-table] .workspace-file-permissions {
+		text-align: start;
+	}
+	[data-wide-table] .workspace-file-column[data-column='modified'] {
+		justify-content: start;
+	}
+	.workspace-file-loading {
+		position: absolute;
+		grid-row: 2;
+		inset: 0;
+		display: grid;
+		place-items: center;
+		pointer-events: none;
+		color: var(--ui-primary);
+	}
+	.workspace-file-loading svg {
+		animation: workspace-file-spin 0.8s linear infinite;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.workspace-file-loading svg {
+			animation: none;
+		}
+	}
+	@keyframes workspace-file-spin {
+		to {
+			transform: rotate(360deg);
+		}
 	}
 	@container file-pane (max-width: 610px) {
 		.workspace-file-viewport[data-files-only] {
 			margin-inline: 10px;
-		}
-	}
-	@container file-pane (max-width: 500px) {
-		[data-files-only] .workspace-file-columns,
-		[data-files-only] .workspace-file-row {
-			grid-template-columns: 22px minmax(0, 1fr) 60px;
-		}
-		.workspace-file-modified {
-			display: none;
-		}
-	}
-	@container workspace-files (max-width: 300px) {
-		.workspace-file-row {
-			grid-template-columns: 18px minmax(0, 1fr);
-		}
-		.workspace-file-size {
-			display: none;
 		}
 	}
 </style>

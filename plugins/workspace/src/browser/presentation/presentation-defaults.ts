@@ -31,7 +31,10 @@ export const presentationProfiles = {
 			commands: { reference: 'status', direction: 'below', height: 0.5 },
 			files: { reference: 'terminal', direction: 'below', height: 0.4 },
 		},
-		tools: { themes: { presentation: 'sheet', defaultOpen: false } },
+		tools: {
+			themes: { presentation: 'sheet', defaultOpen: false },
+			keyboard: { presentation: 'bottom', defaultOpen: false },
+		},
 		navigation: {
 			placement: 'side',
 			items: [],

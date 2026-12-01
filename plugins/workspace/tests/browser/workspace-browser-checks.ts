@@ -65,7 +65,8 @@ async function exported(page: Page, trigger: Locator, filename: string) {
 }
 
 export async function verifyWorkspaceAppearance(page: Page, workspace: Locator, host: Host): Promise<void> {
-	await workspace.getByRole('button', { name: 'Terminal settings', exact: true }).click();
+	await workspace.getByRole('button', { name: 'Session options', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Terminal settings', exact: true }).click();
 	const settings = page.getByRole('dialog', { name: 'Terminal settings', exact: true });
 	const terminal = workspace.locator('.workspace-terminal-frame');
 	const colorsTab = settings.getByRole('tab', { name: 'Colors', exact: true });
@@ -212,6 +213,14 @@ export async function verifyQuickCommands(page: Page, workspace: Locator, host: 
 				((await host.json(base + '/catalog')) as { commands: { name: string; usageCount: number }[] }).commands,
 		)
 		.toEqual([expect.objectContaining({ name: 'QA greeting', usageCount: 1 })]);
+	await panel.getByRole('button', { name: 'Sort · Name', exact: true }).click();
+	await expect(row).toContainText('Runs 1');
+	await panel.getByRole('button', { name: 'Sort · Most used', exact: true }).click();
+	await expect(row.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T/u);
+	await panel.getByRole('button', { name: 'Sort · Recently used', exact: true }).click();
+	await panel.getByRole('button', { name: 'Command actions · QA greeting', exact: true }).click();
+	await expect(page.getByRole('menuitem', { name: 'Copy command', exact: true })).toBeVisible();
+	await page.keyboard.press('Escape');
 	await row.click({ button: 'right' });
 	await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
 	await editor.getByRole('textbox', { name: 'Name', exact: true }).fill('QA edited greeting');
@@ -288,13 +297,15 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 	await status.locator('.metric-row').first().click();
 	await expect(status.locator('canvas')).toBeVisible();
 
-	const layout = workspace.getByRole('button', { name: 'Layout', exact: true });
+	const layout = workspace.getByRole('button', { name: 'Session options', exact: true });
 	await layout.click();
 	await page.getByRole('menuitem', { name: 'Edit layout', exact: true }).click();
 	await expect(workspace.locator('.dv-full-width-single-tab .workspace-pane-grip').first()).toBeVisible();
 	await expect(workspace.locator('.workspace-pane-grip').filter({ hasText: 'Terminal' })).toBeVisible();
 	await expect(workspace.locator('.workspace-layout-edit-bar')).toContainText('Drag handles to rearrange');
+	await expect(page.locator('html[data-ui-motion="reduced"]')).toHaveCSS('transform', 'none');
 	const terminalGrip = workspace.locator('.workspace-pane-grip').filter({ hasText: 'Terminal' });
+	await expect(terminalGrip).toBeInViewport();
 	const preview = workspace.locator('.dv-drop-target-selection:visible');
 	const panes = workspace.locator('.workspace-dock-anchor');
 
@@ -382,7 +393,7 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 		await page.mouse.move(targetFiles.x + targetFiles.width * 0.1, targetFiles.y + targetFiles.height / 2, {
 			steps: 25,
 		});
-		await expect(preview).toHaveCount(1);
+		await expect(workspace.locator('.dv-drop-target-selection.dv-drop-target-left:visible')).toHaveCount(1);
 	} finally {
 		await page.mouse.up();
 	}
@@ -553,9 +564,10 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 	await historyButton.click();
 	await expect(folder).toBeVisible();
 	const toolbar = files.locator('.workspace-file-tools');
-	await expect(toolbar.getByRole('button')).toHaveCount(8);
+	await expect(toolbar.getByRole('button', { name: 'Upload folder', exact: true })).toHaveCount(1);
 	for (const name of [
 		'Upload files',
+		'Upload folder',
 		'Refresh directory',
 		'Search this folder and subfolders',
 		'Sort files',
@@ -600,12 +612,13 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 	await manageFavorites.getByRole('button', { name: 'Close', exact: true }).click();
 	await files.getByRole('button', { name: 'Parent directory', exact: true }).click();
 	await expect(entry).toBeVisible();
-	const fileSize = entry.locator('.workspace-file-size');
-	await expect(fileSize).toBeVisible();
+	const modified = entry.locator('.workspace-file-modified');
+	await expect(modified).toBeVisible();
 	await files.evaluate((element) => {
 		element.style.maxWidth = '250px';
 	});
-	await expect(fileSize).toBeHidden();
+	await expect(entry.locator('.workspace-file-size')).toBeHidden();
+	await expect(modified).toBeVisible();
 	await expect(entry).toBeVisible();
 	await files.evaluate((element) => element.style.removeProperty('max-width'));
 	await entry.click();
@@ -664,6 +677,7 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 			await sheet.getByRole('button', { name: 'Path history', exact: true }).click();
 			await sheet.getByRole('option', { name: '/', exact: true }).click();
 			await expect(sheet.getByRole('combobox', { name: 'Remote path' })).toHaveValue('/');
+			await verifyFolderPicker(page, sheet);
 			await sheet.getByRole('button', { name: 'Close', exact: true }).click();
 			await workspace.getByRole('button', { name: 'Server status', exact: true }).click();
 			const status = page.getByRole('dialog', { name: 'Server status', exact: true });
@@ -735,7 +749,7 @@ export async function verifyWorkspaceSessionPresentation(
 	await first.click();
 	await expect.poll(width).toBeCloseTo(firstWidth, 0);
 	await expect(commands).toBeVisible();
-	await workspace.getByRole('button', { name: 'Layout', exact: true }).click();
+	await workspace.getByRole('button', { name: 'Session options', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Quick commands', exact: true }).click();
 	await expect(commands).toHaveCount(0);
 	await second.click();
@@ -770,9 +784,12 @@ export async function verifyWorkspaceSessionPresentation(
 
 	// Mutations made outside the window must still arrive via the shared topic
 	// after the desktop tile has been remounted by the viewport changes above.
-	await host.json(markPath, { marked: true }, 'PATCH');
+	const attachmentId = SessionListResponseSchema.parse(await host.json(base + '/sessions')).items.find(
+		(item) => item.id === session.id,
+	)?.attachmentId;
+	await host.json(markPath, { marked: true, attachmentId }, 'PATCH');
 	await expect(first).toHaveAttribute('aria-description', 'Marked for suspend');
-	await host.json(markPath, { marked: false }, 'PATCH');
+	await host.json(markPath, { marked: false, attachmentId }, 'PATCH');
 	await expect(first).toHaveAttribute('aria-description', 'Connected');
 
 	async function setMark(marked: boolean, tab: Locator) {
@@ -814,7 +831,8 @@ export async function verifyWorkspaceSessionPresentation(
 		presentation: { [profile!]: { scales: { files: 1.1, terminal: fontSize + 1 } } },
 	});
 	await expect(resume).toBeVisible();
-	await expect(resume).toHaveText('Workspace test SSHSuspended SSH session');
+	await expect(resume).toContainText('Suspended SSH session');
+	await expect(resume).toContainText('sdk-repository.test:');
 	await resume.click();
 	await expect.poll(width, { message: JSON.stringify(suspended?.presentation) }).toBeCloseTo(suspendedWidth, 0);
 	await expect(files).toHaveCSS('transform', 'matrix(1.1, 0, 0, 1.1, 0, 0)');
@@ -1025,7 +1043,10 @@ export async function verifyFileMutations(page: Page, workspace: Locator, direct
 	await expect(overwrite).toBeVisible();
 	await overwrite.getByRole('button', { name: 'Continue', exact: true }).click();
 	await expect(overwrite).toHaveCount(0);
-	await expect.poll(() => readFile(existing, 'utf8')).toBe('example file');
+	// The dialog closes when the transfer is accepted. The SFTP commit then renames the staged file into place.
+	await expect(async () => {
+		expect(await readFile(existing, 'utf8')).toBe('example file');
+	}).toPass({ timeout: 5000 });
 
 	await entry('Parent directory').click();
 	await expect(entry('qa-folder')).toBeVisible();
@@ -1062,6 +1083,98 @@ export async function verifyFileMutations(page: Page, workspace: Locator, direct
 	expect(await readFile(join(directory, 'qa-upload.txt'), 'utf8')).toBe('picker upload');
 	expect(await readFile(join(directory, 'qa-second.txt'), 'utf8')).toBe('second upload');
 
+	const dropTree = (replacement: string) =>
+		files.evaluate((element, replacement) => {
+			const ordinary = new File([replacement || 'plain drop'], 'qa-dropped-file.txt');
+			const inside = new File([replacement || 'nested drop'], '内文.txt');
+
+			const tree = (name: string, children: object[]) => ({
+				name,
+				isDirectory: true,
+
+				createReader() {
+					let unread = true;
+					return {
+						readEntries(accept: (entries: object[]) => void) {
+							accept(unread ? children : []);
+							unread = false;
+						},
+					};
+				},
+			});
+
+			const transfer = new DataTransfer();
+			transfer.items.add(new File([], 'qa-dropped-tree'));
+			transfer.items.add(ordinary);
+			const prototype = DataTransferItem.prototype;
+			const original = Object.getOwnPropertyDescriptor(prototype, 'webkitGetAsEntry')!;
+			Object.defineProperty(prototype, 'webkitGetAsEntry', {
+				...original,
+
+				value(this: DataTransferItem) {
+					const local = this.getAsFile();
+					if (!local) return null;
+					if (local.name === ordinary.name)
+						return {
+							name: ordinary.name,
+							isFile: true,
+
+							file: (accept: (file: File) => void) => accept(ordinary),
+						};
+					return tree('qa-dropped-tree', [
+						tree('empty', []),
+						tree('nested', [
+							{
+								name: inside.name,
+								isFile: true,
+
+								file: (accept: (file: File) => void) => accept(inside),
+							},
+						]),
+					]);
+				},
+			});
+			try {
+				element.dispatchEvent(
+					new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }),
+				);
+			} finally {
+				Object.defineProperty(prototype, 'webkitGetAsEntry', original);
+			}
+		}, replacement);
+
+	await dropTree('');
+	await expect(entry('qa-dropped-tree')).toBeVisible();
+	await expect(entry('qa-dropped-file.txt')).toBeVisible();
+	expect((await stat(join(directory, 'qa-dropped-tree/empty'))).isDirectory()).toBe(true);
+	expect(await readFile(join(directory, 'qa-dropped-tree/nested/内文.txt'), 'utf8')).toBe('nested drop');
+	expect(await readFile(join(directory, 'qa-dropped-file.txt'), 'utf8')).toBe('plain drop');
+	await entry('qa-dropped-file.txt').click();
+	await entry('qa-dropped-tree').click({ modifiers: ['Control'] });
+	await entry('qa-dropped-tree').click({ button: 'right' });
+	const archive = page.waitForEvent('download');
+	await page.getByRole('menuitem', { name: 'Download ZIP', exact: true }).click();
+	const download = await archive;
+	expect(download.suggestedFilename()).toBe('files.zip');
+	expect(await download.failure()).toBeNull();
+
+	await writeFile(join(directory, 'qa-dropped-tree/only-remote.txt'), 'untouched');
+	await dropTree('replacement');
+	const conflict = page.getByRole('dialog', { name: 'File already exists', exact: true });
+	await expect(conflict.getByText('/qa-dropped-tree/nested/内文.txt')).toBeVisible();
+	await conflict.getByRole('button', { name: 'Skip', exact: true }).click();
+	await expect(conflict.getByText('/qa-dropped-file.txt')).toBeVisible();
+	const merge = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/files/upload-tree'),
+	);
+	await conflict.getByRole('button', { name: 'Overwrite', exact: true }).click();
+	const merged = await merge;
+	expect(merged.status(), await merged.text()).toBe(204);
+	expect(await readFile(join(directory, 'qa-dropped-tree/nested/内文.txt'), 'utf8')).toBe('nested drop');
+	expect(await readFile(join(directory, 'qa-dropped-tree/only-remote.txt'), 'utf8')).toBe('untouched');
+	expect(await readFile(join(directory, 'qa-dropped-file.txt'), 'utf8')).toBe('replacement');
+
 	// Search, hidden-file toggle and return to the normal listing.
 	await writeFile(join(directory, '.qa-hidden'), 'hidden');
 	await files.getByRole('button', { name: 'Refresh directory', exact: true }).click();
@@ -1086,6 +1199,46 @@ export async function verifyFileMutations(page: Page, workspace: Locator, direct
 	await search.press('Escape');
 	await expect(files.getByRole('button', { name: 'Search this folder and subfolders', exact: true })).toBeFocused();
 	await expect(entry('qa-second.txt')).toBeVisible();
+}
+
+async function verifyFolderPicker(page: Page, files: Locator) {
+	await page.evaluate(() => {
+		const key = 'showDirectoryPicker';
+		const original = Object.getOwnPropertyDescriptor(window, key);
+		Object.defineProperty(window, key, {
+			configurable: true,
+
+			async value() {
+				if (original) Object.defineProperty(window, key, original);
+				else Reflect.deleteProperty(window, key);
+				return {
+					kind: 'directory',
+					name: 'qa-picked-folder',
+
+					async *values() {
+						yield {
+							kind: 'directory',
+							name: 'empty',
+
+							async *values() {},
+						};
+						yield {
+							kind: 'file',
+							name: 'picked.txt',
+
+							getFile: async () => new File(['picked directory'], 'picked.txt'),
+						};
+					},
+				};
+			},
+		});
+	});
+	await files.getByRole('button', { name: 'Upload folder', exact: true }).press('Enter');
+	await expect(files.getByRole('button', { name: 'qa-picked-folder', exact: true })).toBeVisible();
+	await files.getByRole('button', { name: 'qa-picked-folder', exact: true }).click();
+	await expect(files.getByRole('button', { name: 'empty', exact: true })).toBeVisible();
+	await expect(files.getByRole('button', { name: 'picked.txt', exact: true })).toBeVisible();
+	await files.getByRole('button', { name: 'Parent directory', exact: true }).click();
 }
 
 export async function verifyWorkspaceTransfers(
@@ -1120,15 +1273,21 @@ export async function verifyWorkspaceTransfers(
 	const center = page.getByRole('dialog', { name: /^Transfers(?:\s*\d+)?$/u });
 	await start('file.txt');
 	await center.getByRole('tab', { name: 'History', exact: true }).click();
-	await expect(
-		center
-			.locator('.workspace-transfer-task[data-state="completed"]')
-			.filter({ hasText: 'file.txt' })
-			.filter({ hasText: 'Workspace transfer destination' }),
-	).toBeVisible();
+	const completed = center
+		.locator('.workspace-transfer-task[data-state="completed"]')
+		.filter({ hasText: 'file.txt' })
+		.filter({ hasText: 'Workspace transfer destination' });
+	await expect(completed).toBeVisible();
+	await expect(completed.locator('time[datetime]')).toBeVisible();
+	await expect(completed.getByRole('progressbar')).toHaveCount(0);
+	const details = completed.getByRole('button', { name: 'file.txt', exact: true });
+	await details.press('Enter');
+	await expect(details).toHaveAttribute('aria-expanded', 'true');
+	await expect(completed.getByText('/file.txt', { exact: true })).toBeVisible();
 	expect(await readFile(join(fixture.directory, 'file.txt'), 'utf8')).toBe('example file');
 
 	await center.getByRole('tab', { name: 'Active', exact: true }).click();
+	await expect(center.getByRole('button', { name: 'Clear history', exact: true })).toHaveCount(0);
 	try {
 		const task = await start('blocked.txt');
 		const pending = center.locator('.workspace-transfer-task').filter({ hasText: 'blocked.txt' });
@@ -1140,11 +1299,11 @@ export async function verifyWorkspaceTransfers(
 		await pending.getByRole('button', { name: 'Task actions', exact: true }).click();
 		await page.getByRole('menuitem', { name: 'Cancel transfer', exact: true }).click();
 		const confirmation = page.getByRole('dialog', { name: 'Cancel transfer?', exact: true });
-		const canceled = page.waitForResponse((response) =>
-			response.url().endsWith('/transfers/' + task.id + '/cancel'),
-		);
+		const canceled = page.waitForResponse((response) => response.url().endsWith('/transfers/cancel'));
 		await confirmation.getByRole('button', { name: 'Cancel transfer', exact: true }).click();
-		expect((await canceled).status()).toBe(204);
+		const cancellation = await canceled;
+		expect(cancellation.status()).toBe(204);
+		expect(cancellation.request().postDataJSON()).toEqual({ ids: [task.id] });
 	} finally {
 		fixture.releaseRead();
 	}
@@ -1168,7 +1327,9 @@ export async function verifyWorkspaceTransfers(
 	});
 	try {
 		await workspace
-			.locator('.workspace-tab-panel[data-state="active"] .workspace-files input[type=file]')
+			.locator(
+				'.workspace-tab-panel[data-state="active"] .workspace-files input[type=file]:not([webkitdirectory])',
+			)
 			.setInputFiles({
 				name: 'qa-local-failure.txt',
 				mimeType: 'text/plain',
@@ -1185,6 +1346,6 @@ export async function verifyWorkspaceTransfers(
 	await center.getByRole('button', { name: 'Clear history', exact: true }).click();
 	await expect(center.getByText('No transfer history', { exact: true })).toBeVisible();
 	await expect(center.locator('.workspace-transfer-task')).toHaveCount(0);
-	await expect(center.getByRole('button', { name: 'Clear history', exact: true })).toBeDisabled();
+	await expect(center.getByRole('button', { name: 'Clear history', exact: true })).toHaveCount(0);
 	await center.getByRole('button', { name: 'Collapse', exact: true }).click();
 }

@@ -1,16 +1,16 @@
 <script setup lang="ts">
 	import { computed, onScopeDispose, shallowRef, watch } from 'vue';
-	import { SquareTerminal, Terminal } from '@lucide/vue';
+	import { ArrowLeftRight, Pause, Terminal, Unplug } from '@lucide/vue';
 	import { UiActionCard } from 'nexus-terminal/browser/ui';
 	import type { PluginApplicationTileProps } from 'nexus-terminal/browser';
 	import { useI18n } from 'vue-i18n';
 	import { SessionListResponseSchema, WorkspaceSessionsTopic } from '../shared/workspace-types';
-	import { createWorkspaceI18n } from './workspace-i18n';
+	import { WorkspaceI18n } from './workspace-i18n';
 	import { summarizeWorkspaceSessions } from './workspace-tile-state';
 
 	const props = defineProps<PluginApplicationTileProps>();
 	const { locale } = useI18n({ useScope: 'global' });
-	const i18n = createWorkspaceI18n(locale);
+	const i18n = new WorkspaceI18n(locale);
 	onScopeDispose(i18n.dispose);
 
 	const shape = computed(() =>
@@ -23,12 +23,19 @@
 					: 'large',
 	);
 	const counts = shallowRef<ReturnType<typeof summarizeWorkspaceSessions>>();
-	const metrics = computed(() =>
-		shape.value === 'large' || shape.value === 'tall'
-			? (['suspended', 'transfers'] as const)
-			: (['suspended'] as const),
-	);
-	const wideExtraMetrics = ['suspended', 'transfers'] as const;
+	const metrics = [
+		{ id: 'suspended', icon: Pause },
+		{ id: 'disconnected', icon: Unplug },
+		{ id: 'transfers', icon: ArrowLeftRight },
+	] as const;
+	const connected = computed(() => (counts.value ? i18n.n(counts.value.attached) : '—'));
+	const summary = computed(() => {
+		const value = counts.value;
+		if (!value) return i18n.t('tile.unconfirmed');
+		const total = value.attached + value.suspended + value.disconnected;
+		if (total === 0) return i18n.t('tile.empty');
+		return i18n.t(total === 1 ? 'tile.session' : 'tile.sessions', { count: i18n.n(total) });
+	});
 
 	watch(
 		() => shape.value !== 'compact',
@@ -56,50 +63,43 @@
 </script>
 
 <template>
-	<UiActionCard class="workspace-desktop-tile" :data-shape="shape" :label="i18n.title.value" @click="open">
-		<Terminal v-if="shape !== 'compact'" class="workspace-tile__art" :stroke-width="1.1" aria-hidden="true" />
-
-		<span class="workspace-tile__heading">
-			<span v-if="shape === 'compact'" class="workspace-tile__icon">
-				<SquareTerminal :size="20" aria-hidden="true" />
-			</span>
-			<strong>{{ i18n.title.value }}</strong>
-		</span>
-
-		<span v-if="shape !== 'compact'" class="workspace-tile__body">
-			<span class="workspace-tile__hero">
-				<strong>{{ counts ? i18n.n(counts.attached) : '—' }}</strong>
-				<span class="workspace-tile__hero-label">
-					<span
-						class="workspace-tile__dot"
-						:data-live="(counts?.attached ?? 0) > 0 || undefined"
-						data-metric="attached"
-						aria-hidden="true"
-					/>
-					<span>{{ i18n.t('tile.attached') }}</span>
-				</span>
+	<UiActionCard class="workspace-desktop-tile" :label="i18n.title.value" :title="i18n.title.value" @click="open">
+		<span class="workspace-tile" :data-shape="shape">
+			<span class="workspace-tile__heading">
+				<strong aria-hidden="true">{{ i18n.title.value }}</strong>
+				<span v-if="shape !== 'compact'" class="workspace-tile__summary">{{ summary }}</span>
 			</span>
 
-			<span v-if="shape === 'wide'" class="workspace-tile__pills">
-				<span
-					v-for="metric in wideExtraMetrics"
-					:key="metric"
-					class="workspace-tile__pill"
-					:data-metric="metric"
-				>
-					<span class="workspace-tile__dot" aria-hidden="true" />
-					<span class="workspace-tile__pill-name">{{ i18n.t('tile.' + metric) }}</span>
-					<strong>{{ counts ? i18n.n(counts[metric]) : '—' }}</strong>
-				</span>
-			</span>
-
-			<span v-else class="workspace-tile__metrics">
-				<span v-for="metric in metrics" :key="metric" class="workspace-tile__metric" :data-metric="metric">
-					<span class="workspace-tile__metric-label">
-						<span class="workspace-tile__dot" aria-hidden="true" />
-						<span>{{ i18n.t('tile.' + metric) }}</span>
+			<span class="workspace-tile__screen">
+				<Terminal class="workspace-tile__glyph" :stroke-width="1.55" aria-hidden="true" />
+				<span v-if="shape !== 'compact'" class="workspace-tile__connected">
+					<span class="workspace-tile__connected-label">
+						<span
+							class="workspace-tile__dot"
+							:data-live="!!counts?.attached || undefined"
+							aria-hidden="true"
+						/>
+						<span>{{ i18n.t('tile.attached') }}</span>
 					</span>
-					<strong>{{ counts ? i18n.n(counts[metric]) : '—' }}</strong>
+					<strong>{{ connected }}</strong>
+				</span>
+				<span v-if="shape === 'large' && counts?.latestConnectedName" class="workspace-tile__recent">
+					<span>{{ i18n.t('tile.recent') }}</span>
+					<strong :title="counts.latestConnectedName">{{ counts.latestConnectedName }}</strong>
+				</span>
+			</span>
+
+			<span v-if="shape !== 'compact'" class="workspace-tile__metrics">
+				<span
+					v-for="metric in metrics"
+					:key="metric.id"
+					class="workspace-tile__metric"
+					:data-metric="metric.id"
+					:title="i18n.t('tile.' + metric.id)"
+				>
+					<component :is="metric.icon" class="workspace-tile__metric-icon" aria-hidden="true" />
+					<span class="workspace-tile__metric-label">{{ i18n.t('tile.' + metric.id) }}</span>
+					<strong>{{ counts ? i18n.n(counts[metric.id]) : '—' }}</strong>
 				</span>
 			</span>
 		</span>
@@ -108,299 +108,449 @@
 
 <style scoped>
 	.workspace-desktop-tile {
-		--_accent: var(--ui-app-cyan, #167b92);
-		--_ink: var(--ui-text);
-		--_muted: var(--ui-muted);
-		--ui-action-card-padding: 0;
-		--ui-action-card-background: color-mix(in srgb, var(--_accent) 13%, var(--ui-surface));
+		--_ink: color-mix(in srgb, var(--ui-text, #153039) 90%, #237e70);
+		--_muted: color-mix(in srgb, var(--ui-muted, #466268) 88%, #347970);
+		--_edge: color-mix(in srgb, var(--_ink) 19%, var(--ui-surface, #f7fbfa));
+		--_screen-text: #e0fff5;
+		--_screen-muted: #a7cfc8;
 		--ui-action-card-text: var(--_ink);
+		--ui-action-card-background: linear-gradient(
+			146deg,
+			color-mix(in srgb, #50a289 5%, var(--ui-surface, #f7fbfa)),
+			color-mix(in srgb, #50a289 19%, var(--ui-surface, #f7fbfa))
+		);
+		container-type: size;
+		box-shadow: inset 0 0 0 1px var(--_edge);
 	}
-	.workspace-desktop-tile :deep(.ui-action-card__content) {
-		position: relative;
-		display: flex;
-		flex-direction: column;
-		justify-content: space-between;
-		width: 100%;
-		height: 100%;
-		padding: clamp(11px, 7cqmin, 16px) clamp(12px, 8cqmin, 18px);
-		gap: 8px;
-		overflow: hidden;
-	}
-	.workspace-tile__art {
+	.workspace-desktop-tile:focus-visible::after {
+		content: '';
 		position: absolute;
-		top: -6%;
-		right: -6%;
-		width: 48%;
-		height: 76%;
-		color: color-mix(in srgb, var(--_accent) 26%, transparent);
+		z-index: 1;
+		inset: 3px;
+		border: 2px solid var(--ui-success, #08705f);
+		border-radius: inherit;
 		pointer-events: none;
 	}
+	.workspace-tile {
+		--_space: clamp(8px, 5.8cqmin, 20px);
+		display: grid;
+		grid-template: 'heading' auto 'screen' minmax(0, 1fr) 'metrics' auto / minmax(0, 1fr);
+		gap: clamp(6px, 3.7cqmin, 14px);
+		inline-size: 100%;
+		block-size: 100%;
+		padding: var(--_space);
+	}
 	.workspace-tile__heading {
-		position: relative;
-		z-index: 1;
-		display: flex;
-		align-items: center;
-		flex: none;
-		min-width: 0;
-		gap: 6px;
-		font-size: clamp(12px, 7cqi, 14px);
-		line-height: 1.25;
-		color: color-mix(in srgb, var(--_accent) 72%, var(--_ink));
-	}
-	.workspace-tile__heading strong {
-		font-weight: 600;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.workspace-tile__body {
-		position: relative;
-		z-index: 1;
-		display: flex;
-		flex-direction: column;
-		justify-content: flex-end;
-		gap: 8px;
-		flex: 1;
-		min-height: 0;
-		min-width: 0;
-	}
-	.workspace-tile__hero {
+		grid-area: heading;
 		display: flex;
 		align-items: baseline;
-		gap: 7px;
-		min-width: 0;
-		white-space: nowrap;
-	}
-	.workspace-tile__hero > strong {
-		color: var(--_ink);
-		font-size: clamp(24px, 28cqmin, 36px);
-		font-weight: 600;
-		letter-spacing: -0.04em;
-		line-height: 1;
-		font-variant-numeric: tabular-nums;
-	}
-	.workspace-tile__hero-label {
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		font-size: 11.5px;
-		color: var(--_muted);
-	}
-	.workspace-tile__pills {
-		display: flex;
-		align-items: center;
-		flex-wrap: nowrap;
+		justify-content: space-between;
 		gap: 6px;
-		min-width: 0;
-		overflow: hidden;
-	}
-	.workspace-tile__pill {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		padding: 3px 8px;
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--ui-surface) 68%, transparent);
-		font-size: 10.5px;
-		color: var(--_muted);
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-		flex-shrink: 0;
-	}
-	.workspace-tile__pill > strong {
-		color: var(--_ink);
-		font-size: 11px;
-		font-weight: 600;
-	}
-	.workspace-tile__pill[data-metric='transfers'] {
-		display: none;
-	}
-
-	/* 2×2+ Large */
-	.workspace-tile__metrics {
-		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 7px;
-		min-width: 0;
-	}
-	.workspace-tile__metric {
-		display: flex;
-		flex-direction: column;
-		justify-content: center;
-		gap: 5px;
-		min-width: 0;
-		padding: 9px 10px;
-		border-radius: 12px;
-		background: color-mix(in srgb, var(--ui-surface) 64%, transparent);
-	}
-	.workspace-tile__metric > strong {
-		color: var(--_ink);
-		font-size: clamp(18px, 14cqmin, 24px);
-		line-height: 1;
-		font-weight: 600;
-		font-variant-numeric: tabular-nums;
-	}
-	.workspace-tile__metric-label {
-		display: flex;
-		align-items: center;
-		gap: 5px;
-		max-width: 100%;
-		font-size: 11px;
+		min-inline-size: 0;
 		line-height: 1.2;
-		color: var(--_muted);
 	}
-	.workspace-tile__metric-label > span:last-child {
+	.workspace-tile__heading strong {
+		min-inline-size: 0;
 		overflow: hidden;
-		white-space: nowrap;
+		font-size: clamp(13px, 7cqmin, 22px);
+		letter-spacing: -0.025em;
 		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
-
-	.workspace-tile__dot {
-		width: 6px;
-		height: 6px;
-		border-radius: 50%;
+	.workspace-tile__summary {
 		flex: none;
-		background: var(--_muted);
-		opacity: 0.7;
+		color: var(--_muted);
+		font-size: clamp(10px, 4cqmin, 13px);
 	}
-	.workspace-tile__dot[data-metric='attached'],
-	[data-metric='attached'] .workspace-tile__dot {
-		background: var(--ui-success);
-		opacity: 0.9;
+	.workspace-tile__screen {
+		grid-area: screen;
+		position: relative;
+		isolation: isolate;
+		display: grid;
+		grid-template-columns: minmax(0, 3fr) minmax(0, 5fr);
+		align-items: end;
+		gap: 8px;
+		min-inline-size: 0;
+		min-block-size: 0;
+		overflow: hidden;
+		padding: clamp(9px, 5.7cqmin, 20px);
+		border-radius: clamp(8px, 5cqmin, 16px);
+		background:
+			radial-gradient(ellipse at 100% 5%, #1e4948, transparent 72%), linear-gradient(125deg, #0a2429, #103437);
+		color: var(--_screen-text);
+		box-shadow:
+			inset 0 0 0 1px #ffffff24,
+			inset 0 -12px 22px #061b206b;
+	}
+	.workspace-tile__glyph {
+		position: absolute;
+		z-index: -1;
+		inset-block-start: clamp(7px, 4.3cqmin, 17px);
+		inset-inline-end: clamp(8px, 5cqmin, 18px);
+		inline-size: clamp(19px, 16cqmin, 48px);
+		block-size: auto;
+		color: #87dbbd;
+		opacity: 0.53;
+	}
+	.workspace-tile__connected,
+	.workspace-tile__recent {
+		display: grid;
+		gap: 4px;
+		min-inline-size: 0;
+	}
+	.workspace-tile__connected {
+		justify-items: start;
+	}
+	.workspace-tile__connected-label {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		min-inline-size: 0;
+		color: var(--_screen-muted);
+		font-size: clamp(10px, 4.7cqmin, 14px);
+		line-height: 1;
+		white-space: nowrap;
+	}
+	.workspace-tile__dot {
+		flex: none;
+		inline-size: 6px;
+		block-size: 6px;
+		border-radius: 50%;
+		background: #6a918c;
 	}
 	.workspace-tile__dot[data-live] {
-		box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-success) 22%, transparent);
+		background: #81f3ca;
+		box-shadow: 0 0 0 3px #81f3ca2e;
 	}
-	[data-metric='suspended'] .workspace-tile__dot {
-		background: var(--ui-warning);
-		opacity: 0.9;
+	.workspace-tile__connected > strong,
+	.workspace-tile__metric > strong {
+		font-family: ui-monospace, monospace;
+		font-variant-numeric: tabular-nums;
+		line-height: 1;
 	}
-	[data-metric='transfers'] .workspace-tile__dot {
-		background: var(--_accent);
-		opacity: 0.9;
+	.workspace-tile__connected > strong {
+		font-size: clamp(23px, min(23cqh, 22cqi), 64px);
+		letter-spacing: -0.08em;
 	}
-
-	/* 2×1 / 3×1 Wide */
-	.workspace-desktop-tile[data-shape='wide'] .workspace-tile__body {
-		flex-direction: row;
-		align-items: flex-end;
-		justify-content: space-between;
-		gap: 8px;
+	.workspace-tile__recent {
+		padding-inline-start: clamp(7px, 4cqi, 12px);
+		border-inline-start: 1px solid #78aaa36e;
+		color: var(--_screen-muted);
+		font-size: clamp(10px, 4cqi, 12px);
+		line-height: 1.15;
 	}
-	.workspace-desktop-tile[data-shape='wide'] .workspace-tile__hero {
-		flex-direction: column;
-		align-items: flex-start;
-		gap: 3px;
+	.workspace-tile__recent > strong {
+		overflow: hidden;
+		color: var(--_screen-text);
+		font-size: clamp(11px, 4.2cqi, 14px);
+		font-weight: 560;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
-	.workspace-desktop-tile[data-shape='wide'] .workspace-tile__hero > strong {
-		font-size: clamp(22px, 26cqmin, 30px);
-	}
-	.workspace-desktop-tile[data-shape='wide'] .workspace-tile__hero-label {
-		font-size: 10.5px;
-	}
-
-	/* 1×2 Tall */
-	.workspace-desktop-tile[data-shape='tall'] .workspace-tile__art {
-		top: 10%;
-		right: -22%;
-		width: 88%;
-		height: 36%;
-	}
-	.workspace-desktop-tile[data-shape='tall'] .workspace-tile__hero {
-		flex-direction: column;
-		align-items: flex-start;
-		gap: 3px;
-	}
-	.workspace-desktop-tile[data-shape='tall'] .workspace-tile__metrics {
-		grid-template-columns: minmax(0, 1fr);
-		gap: 0;
-	}
-	.workspace-desktop-tile[data-shape='tall'] .workspace-tile__metric {
-		flex-direction: row;
-		align-items: center;
-		justify-content: space-between;
-		padding: 6px 0;
-		border-radius: 0;
-		background: transparent;
-	}
-	.workspace-desktop-tile[data-shape='tall'] .workspace-tile__metric + .workspace-tile__metric {
-		border-top: 1px solid color-mix(in srgb, var(--_accent) 18%, transparent);
-	}
-	.workspace-desktop-tile[data-shape='tall'] .workspace-tile__metric > strong {
-		font-size: 13px;
-	}
-
-	/* 1×1 Compact */
-	.workspace-desktop-tile[data-shape='compact'] :deep(.ui-action-card__content) {
-		justify-content: center;
-		align-items: center;
-		padding: 10px;
-	}
-	.workspace-desktop-tile[data-shape='compact'] .workspace-tile__heading {
-		flex-direction: column;
-		gap: 7px;
-		justify-content: center;
-		color: var(--_ink);
-		font-size: 11px;
-	}
-	.workspace-tile__icon {
-		flex: none;
+	.workspace-tile__metrics {
+		grid-area: metrics;
 		display: grid;
-		place-items: center;
-		width: clamp(32px, 44cqmin, 46px);
-		aspect-ratio: 1;
-		border-radius: 13px;
-		background: color-mix(in srgb, var(--_accent) 84%, #133946);
-		color: #fff;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		min-inline-size: 0;
 	}
-	.workspace-tile__icon > svg {
-		width: 54%;
-		height: 54%;
+	.workspace-tile__metric {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		align-items: center;
+		align-content: center;
+		gap: 5px;
+		min-inline-size: 0;
+		padding-inline: clamp(5px, 2.4cqi, 10px);
+		font-size: clamp(10px, 4.3cqmin, 12px);
+		line-height: 1.15;
+	}
+	.workspace-tile__metric:first-child {
+		padding-inline-start: 0;
+	}
+	.workspace-tile__metric:last-child {
+		padding-inline-end: 0;
+	}
+	.workspace-tile__metric + .workspace-tile__metric {
+		border-inline-start: 1px solid var(--_edge);
+	}
+	.workspace-tile__metric-icon {
+		inline-size: clamp(11px, 5.7cqmin, 15px);
+		block-size: auto;
+		color: var(--ui-success, #2e6c67);
+	}
+	.workspace-tile__metric-label {
+		grid-column: 1 / -1;
+		grid-row: 2;
+		overflow: hidden;
+		color: var(--_muted);
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.workspace-tile__metric > strong {
+		grid-column: 2;
+		grid-row: 1;
+		font-size: clamp(14px, 7cqmin, 25px);
 	}
 
-	/* 3×1 / 4×1 宽卡展示更多指标且更舒展 */
-	@container (min-width: 260px) {
-		.workspace-desktop-tile[data-shape='wide'] .workspace-tile__art {
-			width: 34%;
-			right: -2%;
-		}
-		.workspace-desktop-tile[data-shape='wide'] .workspace-tile__hero {
-			flex-direction: row;
-			align-items: baseline;
-			gap: 7px;
-		}
-		.workspace-desktop-tile[data-shape='wide'] .workspace-tile__pill[data-metric='transfers'] {
-			display: inline-flex;
-		}
-		.workspace-desktop-tile[data-shape='wide'] .workspace-tile__pill {
-			padding: 4px 10px;
-			font-size: 11px;
+	.workspace-tile[data-shape='compact'] {
+		grid-template: 'screen' minmax(0, 1fr) 'heading' auto / minmax(0, 1fr);
+		gap: 0;
+		padding: 0;
+	}
+	.workspace-tile[data-shape='compact'] .workspace-tile__heading {
+		padding: clamp(4px, 8cqmin, 8px) clamp(5px, 10cqi, 12px);
+	}
+	.workspace-tile[data-shape='compact'] .workspace-tile__heading strong {
+		font-size: clamp(9px, 13cqi, 13px);
+	}
+	.workspace-tile[data-shape='compact'] .workspace-tile__screen {
+		border-end-start-radius: 0;
+		border-end-end-radius: 0;
+	}
+	.workspace-tile[data-shape='compact'] .workspace-tile__glyph {
+		inset-inline: clamp(8px, 12cqi, 16px) auto;
+		inset-block: auto clamp(5px, 8cqh, 12px);
+		inline-size: clamp(24px, 43cqmin, 44px);
+		opacity: 1;
+	}
+
+	.workspace-tile[data-shape='wide'] {
+		--_space: clamp(5px, 7cqh, 10px);
+		grid-template: 'heading screen' 1fr 'metrics screen' 1fr / minmax(0, 2fr) minmax(0, 1fr);
+		gap: 2px clamp(4px, 5cqh, 12px);
+	}
+	.workspace-tile[data-shape='wide'] .workspace-tile__heading {
+		align-self: end;
+		padding-inline-start: min(1cqi, 5px);
+	}
+	.workspace-tile[data-shape='wide'] .workspace-tile__heading strong {
+		font-size: clamp(11px, 6.1cqi, 17px);
+	}
+	.workspace-tile[data-shape='wide'] .workspace-tile__summary {
+		white-space: nowrap;
+	}
+	.workspace-tile[data-shape='wide'] .workspace-tile__screen {
+		grid-template-columns: minmax(0, 1fr);
+		align-items: center;
+		padding: clamp(5px, 10cqh, 12px);
+	}
+	.workspace-tile[data-shape='wide'] .workspace-tile__glyph {
+		inset-block: 50% auto;
+		translate: 0 -50%;
+	}
+	.workspace-tile[data-shape='wide'] .workspace-tile__connected {
+		width: max-content;
+		max-width: 100%;
+	}
+	.workspace-tile[data-shape='wide'] .workspace-tile__connected > strong {
+		font-size: clamp(16px, 42cqh, 34px);
+	}
+	.workspace-tile[data-shape='wide'] .workspace-tile__metrics {
+		align-self: center;
+		justify-self: start;
+		grid-template-columns: repeat(3, auto);
+	}
+	.workspace-tile[data-shape='wide'] .workspace-tile__metric {
+		grid-template-columns: auto auto;
+		gap: clamp(3px, 1.1cqi, 6px);
+		padding-inline: clamp(3px, 1.2cqi, 5px);
+		font-size: 10px;
+	}
+	.workspace-tile[data-shape='wide'] .workspace-tile__metric:first-child {
+		padding-inline-start: min(1cqi, 5px);
+	}
+	.workspace-tile[data-shape='wide'] .workspace-tile__metric > strong {
+		font-size: clamp(11px, 22cqh, 18px);
+	}
+
+	.workspace-tile[data-shape='tall'] {
+		--_space: clamp(4px, 9cqi, 12px);
+		gap: clamp(5px, 7cqi, 11px);
+	}
+	.workspace-tile[data-shape='tall'] .workspace-tile__heading {
+		flex-direction: column;
+		gap: 3px;
+	}
+	.workspace-tile[data-shape='tall'] .workspace-tile__heading strong {
+		max-inline-size: 100%;
+		font-size: clamp(10px, 14cqi, 15px);
+	}
+	.workspace-tile[data-shape='tall'] .workspace-tile__screen {
+		grid-template-columns: minmax(0, 1fr);
+		padding: clamp(5px, 10cqi, 12px);
+	}
+	.workspace-tile[data-shape='tall'] .workspace-tile__glyph {
+		inset-inline: clamp(5px, 9cqi, 12px) auto;
+	}
+	.workspace-tile[data-shape='tall'] .workspace-tile__connected {
+		gap: 5px;
+	}
+	.workspace-tile[data-shape='tall'] .workspace-tile__connected > strong {
+		font-size: clamp(18px, 39cqi, 40px);
+	}
+	.workspace-tile[data-shape='tall'] .workspace-tile__metrics {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.workspace-tile[data-shape='tall'] .workspace-tile__metric {
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		gap: 4px;
+		padding-inline: 0;
+		padding-block: clamp(3px, 6cqi, 8px);
+	}
+	.workspace-tile[data-shape='tall'] .workspace-tile__metric + .workspace-tile__metric {
+		border-inline-start: 0;
+		border-block-start: 1px solid var(--_edge);
+	}
+	.workspace-tile[data-shape='tall'] .workspace-tile__metric-label {
+		grid-column: 2;
+		grid-row: 1;
+	}
+	.workspace-tile[data-shape='tall'] .workspace-tile__metric > strong {
+		grid-column: 3;
+		font-size: clamp(11px, 15cqi, 16px);
+	}
+
+	@container (max-width: 258px) {
+		.workspace-tile[data-shape='wide'] .workspace-tile__summary,
+		.workspace-tile[data-shape='wide'] .workspace-tile__metric-label {
+			position: absolute;
+			inline-size: 1px;
+			block-size: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
 		}
 	}
-	@container (max-width: 150px) {
-		.workspace-desktop-tile[data-shape='wide'] .workspace-tile__pills {
-			display: none;
+	@container (max-width: 185px) {
+		.workspace-tile[data-shape='wide'] .workspace-tile__connected {
+			display: flex;
+			align-items: center;
+			gap: 5px;
+		}
+		.workspace-tile[data-shape='large'] .workspace-tile__metric {
+			padding-inline: 4px;
+			column-gap: 3px;
+		}
+		.workspace-tile[data-shape='large'] .workspace-tile__metric:first-child {
+			padding-inline-start: 0;
+		}
+		.workspace-tile[data-shape='large'] .workspace-tile__metric-label,
+		.workspace-tile[data-shape='wide'] .workspace-tile__glyph,
+		.workspace-tile[data-shape='wide'] .workspace-tile__connected-label > span:last-child {
+			position: absolute;
+			inline-size: 1px;
+			block-size: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
 		}
 	}
-	@container (max-height: 48px) or (max-width: 65px) {
-		.workspace-tile__body,
-		.workspace-tile__art {
+	@container (min-width: 84px) and (max-width: 114px) {
+		.workspace-tile[data-shape='tall'] .workspace-tile__metric {
+			grid-template-columns: minmax(0, 1fr) auto;
+		}
+		.workspace-tile[data-shape='tall'] .workspace-tile__metric-icon {
 			display: none;
 		}
-		.workspace-desktop-tile :deep(.ui-action-card__content) {
-			justify-content: center;
+		.workspace-tile[data-shape='tall'] .workspace-tile__metric-label {
+			grid-column: 1;
 		}
-		.workspace-tile__heading {
-			justify-content: center;
+		.workspace-tile[data-shape='tall'] .workspace-tile__metric > strong {
+			grid-column: 2;
 		}
-		.workspace-desktop-tile[data-shape='compact'] .workspace-tile__heading {
-			flex-direction: row;
+	}
+	@container (max-width: 115px) {
+		.workspace-tile[data-shape='wide'] {
+			grid-template-columns: minmax(0, 1fr) clamp(19px, 29cqi, 31px);
+		}
+		.workspace-tile[data-shape='wide'] .workspace-tile__heading strong {
+			font-size: 10px;
+		}
+		.workspace-tile[data-shape='wide'] .workspace-tile__metric {
+			padding-inline: 1px;
+			gap: 1px;
+		}
+		.workspace-tile[data-shape='wide'] .workspace-tile__metric-icon {
+			inline-size: 8px;
+		}
+		.workspace-tile[data-shape='wide'] .workspace-tile__metric > strong {
+			font-size: 9px;
+		}
+		.workspace-tile[data-shape='wide'] .workspace-tile__screen {
+			padding-inline: 3px;
+		}
+		.workspace-tile[data-shape='wide'] .workspace-tile__connected {
+			gap: 2px;
+		}
+		.workspace-tile[data-shape='wide'] .workspace-tile__connected-label {
+			font-size: 9px;
+			gap: 3px;
+		}
+		.workspace-tile[data-shape='wide'] .workspace-tile__dot {
+			inline-size: 4px;
+			block-size: 4px;
+		}
+		.workspace-tile[data-shape='large'] .workspace-tile__summary {
+			position: absolute;
+			inline-size: 1px;
+			block-size: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+	}
+	@container (max-width: 83px) {
+		.workspace-tile[data-shape='tall'] .workspace-tile__metric {
+			grid-template-columns: auto auto;
+			justify-content: space-between;
+		}
+		.workspace-tile[data-shape='tall'] .workspace-tile__metric > strong {
+			grid-column: 2;
+		}
+		.workspace-tile[data-shape='tall'] .workspace-tile__metric-label {
+			position: absolute;
+			inline-size: 1px;
+			block-size: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+	}
+	@container (max-width: 61px) {
+		.workspace-tile[data-shape='compact'] {
+			grid-template: 'screen' minmax(0, 1fr) / minmax(0, 1fr);
+			padding: 3px;
+		}
+		.workspace-tile[data-shape='compact'] .workspace-tile__heading,
+		.workspace-tile[data-shape='tall'] .workspace-tile__heading,
+		.workspace-tile[data-shape='tall'] .workspace-tile__connected-label > span:last-child {
+			position: absolute;
+			inline-size: 1px;
+			block-size: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+		.workspace-tile[data-shape='compact'] .workspace-tile__screen {
+			border-radius: clamp(6px, 19cqmin, 10px);
+		}
+		.workspace-tile[data-shape='compact'] .workspace-tile__glyph {
+			inset: 50% auto auto 50%;
+			translate: -50% -50%;
+		}
+		.workspace-tile[data-shape='tall'] {
+			grid-template-rows: 0 minmax(0, 1fr) auto;
 			gap: 4px;
 		}
-		.workspace-tile__icon {
-			width: 24px;
-			border-radius: 7px;
+		.workspace-tile[data-shape='tall'] .workspace-tile__connected > strong {
+			font-size: clamp(14px, 39cqi, 23px);
+		}
+	}
+	@container (max-height: 69px) {
+		.workspace-tile[data-shape='wide'] .workspace-tile__metric-label {
+			position: absolute;
+			inline-size: 1px;
+			block-size: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+		.workspace-tile[data-shape='wide'] .workspace-tile__summary {
+			font-size: 9px;
 		}
 	}
 </style>

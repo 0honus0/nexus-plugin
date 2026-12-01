@@ -5,14 +5,14 @@ import { randomUUID } from 'node:crypto';
 import type { SessionInfo } from '../src/shared/workspace-types';
 import { useWorkspaceSessions } from '../src/browser/use-workspace-sessions';
 
-it('clears the catalog when an older host invalidates Connections before notifying consumers', () => {
+it('clears the Connections binding on abort before dependency cleanup', () => {
 	const dependency = new AbortController();
+	const connection = { id: 'fixture-connection', tags: ['fixture'] };
 	const loaded = ref(true);
-	const catalog = ref({ connections: [] });
-	let valid = true;
+	const catalog = ref({ connections: [connection] });
 
 	function assertLive() {
-		if (!valid) throw Object.assign(new Error('Service expired'), { code: 'PLUGIN_SERVICE_EXPIRED' });
+		dependency.signal.throwIfAborted();
 	}
 
 	const client = {
@@ -57,14 +57,11 @@ it('clears the catalog when an older host invalidates Connections before notifyi
 
 	try {
 		expect(model.connectionsLoaded.value).toBe(true);
-		valid = false;
-		loaded.value = false;
-		catalog.value = { connections: [] };
-		expect(model.connectionsLoaded.value).toBe(false);
-		expect(model.savedConnections.value).toEqual([]);
-
+		expect(model.savedConnections.value).toEqual([connection]);
 		dependency.abort();
 		expect(model.connections.value).toBeUndefined();
+		expect(model.connectionsLoaded.value).toBe(false);
+		expect(model.savedConnections.value).toEqual([]);
 	} finally {
 		for (const cleanup of dispose) cleanup();
 		scope.stop();
@@ -77,6 +74,7 @@ it('does not delete a suspended session until confirmation and releases marked t
 		id: randomUUID(),
 		connectionId: randomUUID(),
 		name: 'Suspended',
+		mode: 'terminal',
 		state: 'suspended',
 		markedForSuspend: true,
 		terminal: 'running',
@@ -147,6 +145,27 @@ it('does not delete a suspended session until confirmation and releases marked t
 			expect.objectContaining({ method: 'POST' }),
 		);
 		expect(model.tabs.value).toEqual([]);
+
+		const first = { ...suspended, state: 'attached' as const };
+		const second = { ...first, id: randomUUID() };
+		model.add(first);
+		model.add(second);
+		const release = Promise.withResolvers<Record<string, never>>();
+		json.mockImplementationOnce(() => release.promise).mockRejectedValueOnce(new Error('Release failed'));
+		const pending = beforeClose(event);
+		await vi.waitFor(() =>
+			expect(json).toHaveBeenCalledWith(
+				'sessions/' + second.id + '/release',
+				expect.anything(),
+				expect.anything(),
+			),
+		);
+		update({ items: [second] });
+		expect(model.tabs.value).toHaveLength(2);
+		release.resolve({});
+		await pending;
+		expect(event.preventDefault).toHaveBeenCalledOnce();
+		expect(model.tabs.value.map(({ id }) => id)).toEqual([second.id]);
 	} finally {
 		scope.stop();
 	}
@@ -158,6 +177,7 @@ it('applies the confirmed suspend mark without waiting for a state frame, preser
 		id: randomUUID(),
 		connectionId: randomUUID(),
 		name: 'Attached',
+		mode: 'terminal',
 		state: 'attached',
 		markedForSuspend: false,
 		terminal: 'running',

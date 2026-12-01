@@ -15,21 +15,25 @@ it('creates independent terminal display defaults', () => {
 });
 
 it('rejects incomplete width profiles, invalid dimensions and non-color CSS', () => {
-	for (const value of [
+	const preferences = createDefaultWorkspacePreferences();
+	expect(WorkspacePreferencesSchema.safeParse({ ...preferences, display: {} }).success).toBe(false);
+	for (const patch of [
 		{ fontFamily: ' ' },
 		{ fontSizes: { compact: 13 } },
 		{ fontSizes: { wide: 13 } },
 		{ fontSizes: { compact: 12, medium: 15, wide: 16 } },
 		{ fontSizes: { compact: 7, wide: 41 } },
-		{ stroke: { width: -1 } },
-		{ shadow: { blur: 21 } },
-		{ shadow: { color: 'var(--ui-text)' } },
+		{ stroke: { enabled: false, width: 0.5 } },
+		{ stroke: { ...preferences.display.stroke, width: -1 } },
+		{ shadow: { ...preferences.display.shadow, blur: 21 } },
+		{ shadow: { ...preferences.display.shadow, color: 'var(--ui-text)' } },
 	])
-		expect(TerminalDisplaySchema.safeParse(value).success).toBe(false);
+		expect(TerminalDisplaySchema.safeParse({ ...preferences.display, ...patch }).success).toBe(false);
 });
 
 it('disables effects without discarding their saved values', () => {
 	const display = TerminalDisplaySchema.parse({
+		...createDefaultWorkspacePreferences().display,
 		stroke: { enabled: true, width: 0.4, color: '#123456' },
 		shadow: { enabled: true, offsetX: -2, offsetY: 3, blur: 4, color: '#654321' },
 	});

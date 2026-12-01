@@ -39,6 +39,10 @@ it.each([
 
 		const origin = new URL(host.origin);
 		origin.hostname = 'localhost';
+		let catalogRequests = 0;
+		page.on('request', (request) => {
+			if (request.method() === 'GET' && new URL(request.url()).pathname === path + '/passkeys') catalogRequests++;
+		});
 		await page.goto(origin.href);
 		await expect(page.getByRole('button', { name: 'Passkey', exact: true })).toHaveCount(0);
 		await page.getByLabel('Username', { exact: true }).fill('owner');
@@ -57,14 +61,19 @@ it.each([
 			{ times: 1 },
 		);
 		const manager = page.getByRole('region', { name: 'Passkeys', exact: true });
+		const tile = page.locator('[data-tile="@nexus-terminal/passkey:applications:main"]');
+		const launch = tile.getByRole('button', { name: 'Passkeys', exact: true });
+		await expect(launch).toBeVisible();
+		expect(catalogRequests).toBe(0);
 		try {
-			await page.getByRole('button', { name: 'Passkeys', exact: true }).click();
+			await launch.click();
 			await expect(manager.getByRole('status')).toContainText('Loading passkeys');
 			await expect(manager.getByRole('button', { name: 'Add passkey', exact: true })).toHaveCount(0);
 		} finally {
 			response.resolve();
 		}
 		await expect(manager.getByText('Could not load passkeys', { exact: true })).toBeVisible();
+		expect(catalogRequests).toBeGreaterThan(0);
 		await manager.getByRole('button', { name: 'Retry', exact: true }).click();
 		const emptyState = manager.locator('[data-ui="empty-state"]');
 		const list = manager.getByRole('list');
@@ -115,10 +124,26 @@ it.each([
 
 		await page.getByRole('button', { name: 'Passkeys', exact: true }).click();
 		await manager.getByRole('button', { name: 'Remove · ' + label, exact: true }).click();
-		await page
-			.getByRole('dialog', { name: 'Remove passkey?' })
-			.getByRole('button', { name: 'Remove', exact: true })
-			.click();
+		const deletion = Promise.withResolvers<void>();
+		await page.route(
+			'**/passkeys/*',
+			async (route) => {
+				await deletion.promise;
+				await route.continue();
+			},
+			{ times: 1 },
+		);
+		const dialog = page.getByRole('dialog', { name: 'Remove passkey?' });
+		try {
+			await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+			const cancelButtons = dialog.getByRole('button', { name: 'Cancel', exact: true });
+			await expect(cancelButtons).toHaveCount(2);
+			for (const button of await cancelButtons.all()) await expect(button).toBeDisabled();
+			await page.keyboard.press('Escape');
+			await expect(dialog).toBeVisible();
+		} finally {
+			deletion.resolve();
+		}
 		await expect(manager.getByText('No passkeys registered')).toBeVisible();
 		await expect(emptyState.getByRole('button', addButton)).toBeEnabled();
 		expect((await page.request.post(origin.origin + '/api/auth/logout', { data: {} })).ok()).toBe(true);

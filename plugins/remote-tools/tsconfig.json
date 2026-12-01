@@ -11,7 +11,7 @@
     "skipLibCheck": true,
     "noEmit": true,
     "paths": {
-      "@nexus-terminal/ssh/ssh-api": ["../ssh/src/node/ssh-api.ts"]
+      "@nexus-terminal/ssh/ssh-api": ["../ssh/src/node/ssh-contract.ts"]
     }
   },
   "include": ["src/**/*.ts", "tests/**/*.ts"]

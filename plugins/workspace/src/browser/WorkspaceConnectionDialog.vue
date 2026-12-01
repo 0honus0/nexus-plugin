@@ -1,10 +1,11 @@
 <script setup lang="ts">
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialInput, CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
-	import { Upload } from '@lucide/vue';
+	import { ChevronDown, Terminal, Upload } from '@lucide/vue';
 	import { computed, nextTick, ref, useId, watch } from 'vue';
 	import type { PluginWindowApi } from 'nexus-terminal/browser';
 	import { UiButton, UiDialog, UiField, UiInput, UiSelect } from 'nexus-terminal/browser/ui';
+	import { parseQuickAddress } from '../../../../shared/browser/ssh-address.mjs';
 	import { WorkspaceModuleError } from './workspace-error.js';
 	import type { WorkspaceI18n } from './workspace-i18n';
 
@@ -52,7 +53,7 @@
 		passphrase: '',
 	});
 
-	const canInlineCreate = computed(() => typeof props.credentials?.create === 'function');
+	const canInlineCreate = computed(() => !!props.credentials);
 	const credentialItems = computed(() => props.credentials?.items.value ?? []);
 	const inlineType = computed(() => {
 		const choice = credentialChoice.value;
@@ -135,84 +136,6 @@
 		chooseCredential(value === 'saved' ? savedCredentialChoice.value : value);
 	}
 
-	function parseQuickAddress(raw: string): { host: string; port?: number; username?: string } | undefined {
-		const text = raw.trim();
-		if (!text) return;
-
-		let target = text;
-		let username: string | undefined;
-		let parsedPort: number | undefined;
-		let parsed = false;
-
-		if (/^ssh\s+/iu.test(target)) {
-			parsed = true;
-			const tokens = target.split(/\s+/u).slice(1);
-			let destination: string | undefined;
-			for (let i = 0; i < tokens.length; i++) {
-				const token = tokens[i]!;
-				if (token === '-p' && tokens[i + 1]) {
-					const candidate = Number(tokens[++i]);
-					if (!Number.isInteger(candidate) || candidate < 1 || candidate > 65535) return;
-					parsedPort = candidate;
-				} else if (/^-p\d+$/u.test(token)) {
-					const candidate = Number(token.slice(2));
-					if (candidate < 1 || candidate > 65535) return;
-					parsedPort = candidate;
-				} else if (token === '-l' && tokens[i + 1]) {
-					username = tokens[++i];
-				} else if (token.startsWith('-')) {
-					if (/^-[iFJoOWbcDEeILmQRSUw]$/u.test(token) && tokens[i + 1]) i++;
-				} else if (!destination) {
-					destination = token;
-				}
-			}
-			if (!destination) return;
-			target = destination;
-		} else if (/^ssh:\/\//iu.test(target)) {
-			parsed = true;
-			target = target.slice(6).replace(/\/.*$/u, '');
-		}
-
-		const atIndex = target.lastIndexOf('@');
-		if (atIndex > 0) {
-			const userPart = target.slice(0, atIndex).trim();
-			const hostPart = target.slice(atIndex + 1).trim();
-			if (userPart && hostPart) {
-				username = userPart;
-				target = hostPart;
-				parsed = true;
-			}
-		}
-
-		let parsedHost = target;
-		const bracketMatch = /^\[([^\]]+)\](?::(\d+))?$/u.exec(target);
-		if (bracketMatch) {
-			parsedHost = bracketMatch[1]!.trim();
-			if (bracketMatch[2]) {
-				const candidate = Number(bracketMatch[2]);
-				if (candidate < 1 || candidate > 65535) return;
-				parsedPort = candidate;
-			}
-			parsed = true;
-		} else {
-			const colonIndex = target.lastIndexOf(':');
-			if (colonIndex > 0 && target.indexOf(':') === colonIndex) {
-				const candidate = Number(target.slice(colonIndex + 1));
-				if (!Number.isInteger(candidate) || candidate < 1 || candidate > 65535) return;
-				parsedHost = target.slice(0, colonIndex).trim();
-				parsedPort = candidate;
-				parsed = true;
-			}
-		}
-
-		if (!parsed || !parsedHost || /[\s/\\?#@]/u.test(parsedHost)) return;
-		return {
-			host: parsedHost,
-			...(parsedPort !== undefined ? { port: parsedPort } : {}),
-			...(username ? { username } : {}),
-		};
-	}
-
 	function importCommand(): void {
 		if (saving.value || !command.value.trim()) return;
 		const parsed = parseQuickAddress(command.value);
@@ -250,7 +173,8 @@
 	}
 
 	async function submit(connectNow: boolean): Promise<void> {
-		if (saving.value || !props.open || props.view.signal.aborted || !props.connections?.create) return;
+		const { connections, credentials } = props;
+		if (saving.value || !props.open || props.view.signal.aborted || !connections) return;
 
 		const address = host.value.trim();
 		const trimmedHost = /^\[([^\]]+:[^\]]+)\]$/u.exec(address)?.[1] ?? address;
@@ -309,13 +233,13 @@
 		saveAction.value = connectNow ? 'connect' : 'save';
 		try {
 			let linkedCredentialId = existingCredential.value?.id ?? null;
-			if (credInput && props.credentials?.create) {
-				const createdCredential = await props.credentials.create(credInput, {
+			if (credInput && credentials) {
+				const createdCredential = await credentials.create(credInput, {
 					view: props.view,
 					signal: props.view.signal,
 					silent: true,
 				});
-				if (props.view.signal.aborted) return;
+				if (props.view.signal.aborted || props.connections !== connections) return;
 				linkedCredentialId = createdCredential.id;
 				chooseCredential(createdCredential.id);
 				inlineCredential.value.password = '';
@@ -323,7 +247,7 @@
 				inlineCredential.value.passphrase = '';
 			}
 
-			const created = await props.connections.create(
+			const created = await connections.create(
 				{
 					name: name.value.trim() || trimmedHost.slice(0, 120),
 					type: 'ssh',
@@ -364,41 +288,77 @@
 			novalidate
 			@submit.prevent="submit(hasCredential)"
 		>
-			<UiField :label="t('quickConnect.name')" v-slot="field">
-				<UiInput
-					v-model="name"
-					:id="field.id"
-					:placeholder="t('quickConnect.namePlaceholder')"
-					maxlength="120"
-					:disabled="saving"
-				/>
-			</UiField>
-			<div class="workspace-create-address">
-				<UiField :id="hostId" :label="t('quickConnect.host')">
+			<div class="workspace-create-destination">
+				<UiField :label="t('quickConnect.name')" v-slot="field">
 					<UiInput
-						v-model="host"
-						:id="hostId"
-						:placeholder="t('quickConnect.hostPlaceholder')"
-						required
-						maxlength="255"
-						autocomplete="off"
-						spellcheck="false"
-						:disabled="saving"
-					/>
-				</UiField>
-				<UiField :label="t('quickConnect.port')" v-slot="field">
-					<UiInput
-						:model-value="port"
+						v-model="name"
 						:id="field.id"
-						type="number"
-						required
-						min="1"
-						max="65535"
-						step="1"
+						:placeholder="t('quickConnect.namePlaceholder')"
+						maxlength="120"
 						:disabled="saving"
-						@update:model-value="port = String($event)"
 					/>
 				</UiField>
+				<div class="workspace-create-address">
+					<UiField :id="hostId" :label="t('quickConnect.host')">
+						<UiInput
+							v-model="host"
+							:id="hostId"
+							:placeholder="t('quickConnect.hostPlaceholder')"
+							required
+							maxlength="255"
+							autocomplete="off"
+							spellcheck="false"
+							:disabled="saving"
+						/>
+					</UiField>
+					<UiField :label="t('quickConnect.port')" v-slot="field">
+						<UiInput
+							:model-value="port"
+							:id="field.id"
+							type="number"
+							required
+							min="1"
+							max="65535"
+							step="1"
+							:disabled="saving"
+							@update:model-value="port = String($event)"
+						/>
+					</UiField>
+				</div>
+				<details
+					class="workspace-create-import"
+					:open="importOpen"
+					@toggle="importOpen = ($event.currentTarget as HTMLDetailsElement).open"
+				>
+					<summary>
+						<Terminal :size="15" aria-hidden="true" />
+						<span>{{ t('quickConnect.importTitle') }}</span>
+						<ChevronDown class="workspace-create-import__indicator" :size="14" aria-hidden="true" />
+					</summary>
+					<div class="workspace-create-import__body">
+						<UiField :label="t('quickConnect.command')" v-slot="field">
+							<UiInput
+								v-model="command"
+								:id="field.id"
+								:placeholder="t('quickConnect.commandPlaceholder')"
+								:aria-describedby="commandInvalid ? commandErrorId : undefined"
+								:invalid="commandInvalid"
+								maxlength="1024"
+								autocomplete="off"
+								spellcheck="false"
+								:disabled="saving"
+								@update:model-value="commandInvalid = false"
+								@keydown.enter.prevent="importCommand"
+							/>
+						</UiField>
+						<UiButton type="button" :disabled="saving || !command.trim()" @click="importCommand">
+							{{ t('quickConnect.applyCommand') }}
+						</UiButton>
+						<p v-if="commandInvalid" :id="commandErrorId" role="status">
+							{{ t('quickConnect.invalidCommand') }}
+						</p>
+					</div>
+				</details>
 			</div>
 			<fieldset v-if="canInlineCreate" class="workspace-create-auth">
 				<legend>{{ t('quickConnect.credential') }}</legend>
@@ -506,36 +466,6 @@
 					/>
 				</UiField>
 			</div>
-			<details
-				class="workspace-create-import"
-				:open="importOpen"
-				@toggle="importOpen = ($event.currentTarget as HTMLDetailsElement).open"
-			>
-				<summary>{{ t('quickConnect.importTitle') }}</summary>
-				<div class="workspace-create-import__body">
-					<UiField :label="t('quickConnect.command')" v-slot="field">
-						<UiInput
-							v-model="command"
-							:id="field.id"
-							:placeholder="t('quickConnect.commandPlaceholder')"
-							:aria-describedby="commandInvalid ? commandErrorId : undefined"
-							:invalid="commandInvalid"
-							maxlength="1024"
-							autocomplete="off"
-							spellcheck="false"
-							:disabled="saving"
-							@update:model-value="commandInvalid = false"
-							@keydown.enter.prevent="importCommand"
-						/>
-					</UiField>
-					<UiButton type="button" :disabled="saving || !command.trim()" @click="importCommand">
-						{{ t('quickConnect.applyCommand') }}
-					</UiButton>
-					<p v-if="commandInvalid" :id="commandErrorId" role="status">
-						{{ t('quickConnect.invalidCommand') }}
-					</p>
-				</div>
-			</details>
 		</form>
 		<template #footer>
 			<UiButton

@@ -1,0 +1,9 @@
+/* Each application owns the composition inside its desktop button. */
+:where(.app-tile) {
+	container-type: size;
+	isolation: isolate;
+	--ui-action-card-padding: 0;
+	--ui-action-card-background: var(--tile-bg, var(--ui-surface));
+	--ui-action-card-text: var(--tile-ink, var(--ui-text));
+	box-shadow: inset 0 0 0 1px var(--tile-edge, color-mix(in srgb, var(--ui-text) 14%, transparent));
+}

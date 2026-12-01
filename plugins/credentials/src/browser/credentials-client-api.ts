@@ -1,6 +1,7 @@
 import { PluginHttpError, type PluginContextApi, type PluginViewApi } from 'nexus-terminal/browser';
-import { readonly, ref, shallowRef, type Ref } from 'vue';
+import { readonly, ref, shallowRef } from 'vue';
 import { z } from 'zod';
+import { waitForSharedRead } from '../../../../shared/browser/wait-for-shared-read.mjs';
 import {
 	CredentialInputSchema,
 	CredentialSchema,
@@ -11,27 +12,7 @@ import {
 	type CredentialPatch,
 } from '../shared/credentials-types.js';
 
-export type { Credential, CredentialInput, CredentialPatch } from '../shared/credentials-types.js';
-
-export interface CredentialCreateOptions {
-	readonly view?: PluginViewApi;
-	readonly signal?: AbortSignal;
-	readonly silent?: boolean;
-}
-
-export interface CredentialsClientApi {
-	readonly items: Readonly<Ref<readonly Credential[]>>;
-	readonly loaded: Readonly<Ref<boolean>>;
-	refresh(signal?: AbortSignal): Promise<void>;
-	openManager(): void;
-	create(input: CredentialInput, options?: CredentialCreateOptions): Promise<Credential>;
-}
-
-declare module 'nexus-terminal/browser' {
-	interface PluginServicesApi {
-		readonly '@nexus-terminal/credentials': { readonly credentials: CredentialsClientApi };
-	}
-}
+import type { CredentialCreateOptions, CredentialsClientApi } from './credentials-client-contract.js';
 
 export class CredentialsClient implements CredentialsClientApi {
 	readonly #items = shallowRef<readonly Credential[]>([]);
@@ -41,9 +22,10 @@ export class CredentialsClient implements CredentialsClientApi {
 	readonly loaded = readonly(this.#loaded);
 	readonly pending = readonly(this.#requests);
 	#revision: number | undefined;
-	#request = 0;
-	#applied = 0;
+	#snapshotRevision: number | undefined;
+	#generation = 0;
 	#subscribed = false;
+	#reading: Promise<void> | undefined;
 
 	readonly #context: PluginContextApi;
 
@@ -58,37 +40,52 @@ export class CredentialsClient implements CredentialsClientApi {
 	async refresh(signal?: AbortSignal): Promise<void> {
 		this.#context.signal.throwIfAborted();
 		signal?.throwIfAborted();
-		if (!this.#subscribed) {
-			this.#subscribed = true;
-			try {
-				this.#context.app.state.subscribe('credentials', CredentialsRevisionSchema, {
-					updated: ({ revision }) => {
-						if (revision !== this.#revision)
-							void this.refresh().catch((cause) => this.report(cause, undefined, false));
-					},
+		const reading = (this.#reading ??= Promise.resolve()
+			.then(() => this.#read())
+			.finally(() => {
+				this.#reading = undefined;
+			})
+			.then(() => {
+				// A revision may arrive after the read resolves but before its promise is cleared.
+				if (this.#revision !== undefined && (this.#snapshotRevision ?? -1) < this.#revision)
+					return this.refresh();
+			}));
+		return waitForSharedRead(reading, signal);
+	}
 
-					unconfirmed: () => {
-						this.#revision = undefined;
-						// A late read from the previous topic instance cannot reconfirm its revision.
-						this.#applied = ++this.#request;
-					},
-				});
-			} catch (cause) {
-				this.#subscribed = false;
-				throw cause;
-			}
+	async #read(): Promise<void> {
+		const signal = AbortSignal.any([this.#context.signal, AbortSignal.timeout(5000)]);
+		signal.throwIfAborted();
+		if (!this.#subscribed) {
+			this.#context.app.state.subscribe('credentials', CredentialsRevisionSchema, {
+				updated: ({ revision }) => {
+					this.#revision = revision;
+					if (!this.#reading && (this.#snapshotRevision ?? -1) < revision)
+						void this.refresh().catch((cause) => this.report(cause, undefined, false));
+				},
+
+				unconfirmed: () => {
+					this.#generation++;
+					this.#revision = undefined;
+					this.#snapshotRevision = undefined;
+				},
+			});
+			this.#subscribed = true;
 		}
-		const request = ++this.#request;
 		this.#requests.value++;
 		try {
-			const data = await this.#context.app.http.json('/credentials', CredentialsSnapshotSchema, { signal });
-			this.#context.signal.throwIfAborted();
-			signal?.throwIfAborted();
-			if (request < this.#applied) return;
-			this.#applied = request;
-			this.#revision = data.revision;
-			this.#items.value = data.items;
-			this.#loaded.value = true;
+			for (;;) {
+				const generation = this.#generation;
+				const data = await this.#context.app.http.json('/credentials', CredentialsSnapshotSchema, { signal });
+				signal.throwIfAborted();
+				if (generation !== this.#generation && this.#revision === undefined) return;
+				if (generation !== this.#generation || (this.#revision !== undefined && data.revision < this.#revision))
+					continue;
+				this.#snapshotRevision = data.revision;
+				this.#items.value = data.items;
+				this.#loaded.value = true;
+				return;
+			}
 		} finally {
 			this.#requests.value--;
 		}
@@ -135,6 +132,7 @@ export class CredentialsClient implements CredentialsClientApi {
 				signal.throwIfAborted();
 				if (!options?.silent)
 					this.#context.app.log.report({ level: 'info', code: 'CREDENTIALS_SAVED', userVisible: true });
+				this.#generation++;
 				this.#items.value = [...this.#items.value.filter(({ id }) => id !== item.id), item];
 				return item;
 			},
@@ -151,6 +149,7 @@ export class CredentialsClient implements CredentialsClientApi {
 				});
 				signal.throwIfAborted();
 				this.#context.app.log.report({ level: 'info', code: 'CREDENTIALS_DELETED', userVisible: true });
+				this.#generation++;
 				this.#items.value = this.#items.value.filter((item) => item.id !== id);
 			},
 			{ view },

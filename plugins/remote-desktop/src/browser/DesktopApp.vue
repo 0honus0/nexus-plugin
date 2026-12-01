@@ -1,7 +1,8 @@
 <script setup lang="ts">
-	import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue';
+	import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, useId, watch } from 'vue';
 	import {
 		ChevronDown,
+		CircleAlert,
 		Clipboard,
 		ClipboardType,
 		Keyboard,
@@ -10,12 +11,15 @@
 		Monitor,
 		Pin,
 		Plug2,
+		Pointer,
+		Server,
+		Touchpad,
 		Unplug,
 	} from '@lucide/vue';
 	import { useI18n } from 'vue-i18n';
 	import { z } from 'zod';
 	import { PluginHttpError, type PluginWindowProps } from 'nexus-terminal/browser';
-	import { UiButton, UiDialog, UiField, UiInput, UiSelect } from 'nexus-terminal/browser/ui';
+	import { UiButton, UiDialog, UiField, UiSelect } from 'nexus-terminal/browser/ui';
 	import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import {
 		DesktopSessionResponseSchema,
@@ -23,8 +27,16 @@
 		type DesktopMode,
 		type DesktopSessionInput,
 	} from '../shared/desktop-session';
-	import type { RemoteDesktopPeer, RemoteDesktopPeerOptions, RemoteDesktopState } from './desktop-peer';
+	import type {
+		NativeRemoteDesktopPeer,
+		RemoteDesktopKey,
+		RemoteDesktopPeer,
+		RemoteDesktopPeerOptions,
+		RemoteDesktopState,
+		RemoteTouchMode,
+	} from './desktop-peer';
 	import FileClipboardDialog from './FileClipboardDialog.vue';
+	import TextClipboardDialog from './TextClipboardDialog.vue';
 	import { messages } from './messages';
 
 	const props = defineProps<PluginWindowProps & { connections: ConnectionsClientApi; request?: { id: string } }>();
@@ -38,6 +50,15 @@
 	const mobileInput = ref<HTMLTextAreaElement>();
 	const keyboardOpen = ref(false);
 	const hasTouch = navigator.maxTouchPoints > 0;
+	const touchModeKey = 'nexus.remote-desktop.touch-mode';
+	const touchMode = ref<RemoteTouchMode>('direct');
+	if (hasTouch) {
+		try {
+			if (localStorage.getItem(touchModeKey) === 'touchpad') touchMode.value = 'touchpad';
+		} catch {
+			// Touch input remains available when browser storage is blocked.
+		}
+	}
 	const connectionId = ref('');
 	const mode = ref<DesktopMode>('native');
 	const resolution = ref('adaptive');
@@ -49,9 +70,32 @@
 	const toolbarShown = ref(false);
 	const nativeFullscreen = ref(false);
 	const textDialog = ref(false);
-	const pastedText = ref('');
+	const remoteClipboardText = ref<string | null>(null);
+	const textClipboard = shallowRef<RemoteDesktopPeer['textClipboard']>();
 	const filesDialog = ref(false);
-	const fileClipboard = ref<RemoteDesktopPeer['fileClipboard']>();
+	const virtualModifiers = [
+		{ label: 'Ctrl', key: 'Control', code: 'ControlLeft' },
+		{ label: 'Alt', key: 'Alt', code: 'AltLeft' },
+		{ label: 'Shift', key: 'Shift', code: 'ShiftLeft' },
+		{ label: 'Super', key: 'Meta', code: 'MetaLeft' },
+	];
+	const virtualKeys = [
+		{ label: 'Esc', key: 'Escape' },
+		{ label: 'Tab', key: 'Tab' },
+		{ label: '←', key: 'ArrowLeft' },
+		{ label: '↑', key: 'ArrowUp' },
+		{ label: '↓', key: 'ArrowDown' },
+		{ label: '→', key: 'ArrowRight' },
+		{ label: 'Del', key: 'Delete' },
+		{ label: 'Ins', key: 'Insert' },
+		{ label: 'Home', key: 'Home' },
+		{ label: 'End', key: 'End' },
+		{ label: 'PgUp', key: 'PageUp' },
+		{ label: 'PgDn', key: 'PageDown' },
+		...Array.from({ length: 12 }, (_, index) => ({ label: 'F' + (index + 1), key: 'F' + (index + 1) })),
+	];
+	const heldModifiers = ref(new Set<string>());
+	const fileClipboard = shallowRef<RemoteDesktopPeer['fileClipboard']>();
 	type Certificate = Extract<z.infer<typeof DesktopSessionResponseSchema>['result'], { kind: 'certificate' }>;
 	const certificate = ref<Certificate>();
 	const certificateChanged = computed(
@@ -68,7 +112,7 @@
 		}
 		return fingerprints;
 	});
-	let peer: Pick<RemoteDesktopPeer, 'element' | 'close' | 'resize' | 'focus' | 'sendText'> | undefined;
+	let peer: RemoteDesktopPeer | undefined;
 	let attempt: AbortController | undefined;
 	let connectionTimer: ReturnType<typeof setTimeout> | undefined;
 	let observer: ResizeObserver | undefined;
@@ -86,6 +130,12 @@
 	});
 	const connections = computed(() => catalog.value.items);
 	const selected = computed(() => connections.value.find(({ id }) => id === connectionId.value));
+	const endpointId = useId();
+	const selectedEndpoint = computed(() => {
+		if (!selected.value) return '';
+		const { host, port } = selected.value;
+		return (host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host) + ':' + port;
+	});
 	const active = computed(() => state.value === 'connecting' || state.value === 'connected');
 	const toolbarOverlays = computed(
 		() => state.value === 'connected' && (nativeFullscreen.value || !toolbarPinned.value),
@@ -107,6 +157,7 @@
 	]);
 	const sessionDetails = computed(() =>
 		[
+			touchMode.value === 'touchpad' && t('touchpadLabel'),
 			selected.value?.type.toUpperCase(),
 			modes.value.find(({ value }) => value === mode.value)?.label,
 			resolutions.value.find(({ value }) => value === resolution.value)?.label,
@@ -128,13 +179,15 @@
 		attempt = undefined;
 		mobileInput.value?.blur();
 		if (mobileInput.value) mobileInput.value.value = '';
+		releaseVirtualKeys();
 		peer?.close();
 		peer?.element.remove();
 		peer = undefined;
 		fileClipboard.value = undefined;
 		filesDialog.value = false;
 		textDialog.value = false;
-		pastedText.value = '';
+		remoteClipboardText.value = null;
+		textClipboard.value = undefined;
 		toolbarShown.value = false;
 		certificate.value = undefined;
 		state.value = next;
@@ -180,8 +233,28 @@
 			const options: RemoteDesktopPeerOptions = {
 				hasTouch,
 				fillViewport: chosen.type === 'rdp' && resolution.value === 'adaptive',
-				touchMode: 'direct',
+				touchMode: touchMode.value,
 				mobileInput: mobileInput.value ?? null,
+
+				onClipboard(text) {
+					if (!signal.aborted) remoteClipboardText.value = text;
+				},
+
+				ownsSystemClipboard() {
+					const window = props.view.state.value;
+					return !signal.aborted && window.focused && window.mode !== 'minimized' && document.hasFocus();
+				},
+
+				sendModifiedText(text) {
+					if (signal.aborted || !heldModifiers.value.size) return false;
+					if (/^[a-z0-9]$/iu.test(text)) {
+						const code = /^\d$/u.test(text) ? `Digit${text}` : `Key${text.toUpperCase()}`;
+						pressVirtualKey(text, code);
+						return true;
+					}
+					releaseVirtualKeys();
+					return false;
+				},
 
 				onState(next) {
 					if (signal.aborted) return;
@@ -204,19 +277,23 @@
 				},
 			};
 			if (result.kind === 'guacamole') {
-				const { openGuacamoleDesktop } = await import('./adapters/guacamole');
+				const { GuacamoleDesktop } = await import('./adapters/guacamole');
 				if (signal.aborted) return;
 				if (chosen.type === 'ssh') return showFailure('DESKTOP_PROTOCOL_UNSUPPORTED');
-				peer = openGuacamoleDesktop(options, url, query, chosen.type, requested);
-				viewport.value?.append(peer.element);
+				const gateway = new GuacamoleDesktop(options, url, chosen.type, requested);
+				peer = gateway;
+				textClipboard.value = gateway.textClipboard;
+				viewport.value?.append(gateway.element);
+				gateway.connect(query);
 			} else {
-				const factory =
+				const NativeDesktop =
 					result.protocol === 'rdp'
-						? (await import('./adapters/rdp-desktop')).createRdpDesktop
-						: (await import('./adapters/vnc-desktop')).createVncDesktop;
+						? (await import('./adapters/rdp-desktop')).RdpDesktop
+						: (await import('./adapters/vnc-desktop')).VncDesktop;
 				if (signal.aborted) return;
-				const native = factory(options);
+				const native: NativeRemoteDesktopPeer = new NativeDesktop(options);
 				peer = native;
+				textClipboard.value = native.textClipboard;
 				fileClipboard.value = native.fileClipboard;
 				viewport.value?.append(native.element);
 				native.connect({ ...result, socketUrl: url + '?' + query }, requested);
@@ -240,6 +317,50 @@
 	function toggleKeyboard(): void {
 		if (keyboardOpen.value) mobileInput.value?.blur();
 		else mobileInput.value?.focus({ preventScroll: true });
+	}
+
+	function toggleVirtualModifier(key: RemoteDesktopKey): void {
+		const held = heldModifiers.value;
+		if (held.delete(key.code)) peer?.sendKey(key, false);
+		else if (peer?.sendKey(key, true)) held.add(key.code);
+	}
+
+	function pressVirtualKey(key: string, code = key): void {
+		const stroke = { key, code };
+		if (peer?.sendKey(stroke, true)) peer.sendKey(stroke, false);
+	}
+
+	function pasteOnRemote(): void {
+		releaseVirtualKeys();
+		const control = virtualModifiers[0];
+		if (!peer?.sendKey(control, true)) return;
+		try {
+			pressVirtualKey('v', 'KeyV');
+		} finally {
+			peer?.sendKey(control, false);
+		}
+	}
+
+	function releaseVirtualKeys(): void {
+		for (const key of virtualModifiers) {
+			if (heldModifiers.value.delete(key.code)) peer?.sendKey(key, false);
+		}
+	}
+
+	function keyboardBlurred(): void {
+		keyboardOpen.value = false;
+		releaseVirtualKeys();
+	}
+
+	function toggleTouchMode(): void {
+		const next = touchMode.value === 'direct' ? 'touchpad' : 'direct';
+		peer?.setTouchMode(next);
+		touchMode.value = next;
+		try {
+			localStorage.setItem(touchModeKey, next);
+		} catch {
+			// The current window retains the selected mode.
+		}
 	}
 
 	async function fullscreen(): Promise<void> {
@@ -279,21 +400,9 @@
 		peer?.focus();
 	}
 
-	function sendPastedText(): void {
-		if (!peer || !pastedText.value) return;
-		try {
-			peer.sendText(pastedText.value);
-		} catch {
-			report('DESKTOP_PASTE_FAILED');
-		} finally {
-			pastedText.value = '';
-			textDialog.value = false;
-		}
+	function typeClipboardText(text: string): void {
+		peer?.sendText(text);
 	}
-
-	watch(textDialog, (open) => {
-		if (!open) pastedText.value = '';
-	});
 
 	watch(
 		[() => props.request, catalog, modesReady, viewport],
@@ -327,6 +436,7 @@
 
 	onMounted(async () => {
 		document.addEventListener('fullscreenchange', fullscreenChanged);
+		window.addEventListener('blur', releaseVirtualKeys);
 		void props.connections.refresh(props.view.signal).catch(() => undefined);
 		void props.context.app.http
 			.json('/modes', z.strictObject({ guacamole: z.boolean() }), { signal: props.view.signal })
@@ -351,6 +461,7 @@
 
 	onScopeDispose(() => {
 		document.removeEventListener('fullscreenchange', fullscreenChanged);
+		window.removeEventListener('blur', releaseVirtualKeys);
 		observer?.disconnect();
 		stop();
 	});
@@ -394,6 +505,19 @@
 					<UiButton
 						v-if="hasTouch"
 						icon-only
+						:appearance="touchMode === 'touchpad' ? 'soft' : 'ghost'"
+						:tone="touchMode === 'touchpad' ? 'primary' : 'neutral'"
+						:aria-label="t('touchpad')"
+						:aria-pressed="touchMode === 'touchpad'"
+						:title="t(touchMode === 'touchpad' ? 'switchToDirectTouch' : 'switchToTouchpad')"
+						@pointerdown.prevent
+						@click="toggleTouchMode"
+					>
+						<component :is="touchMode === 'touchpad' ? Touchpad : Pointer" :size="17" aria-hidden="true" />
+					</UiButton>
+					<UiButton
+						v-if="hasTouch"
+						icon-only
 						appearance="ghost"
 						:aria-label="t('keyboard')"
 						:aria-pressed="keyboardOpen"
@@ -414,8 +538,8 @@
 					<UiButton
 						icon-only
 						appearance="ghost"
-						:aria-label="t('pasteText')"
-						:title="t('pasteText')"
+						:aria-label="t('clipboard.title')"
+						:title="t('clipboard.title')"
 						@click="textDialog = true"
 					>
 						<ClipboardType :size="17" />
@@ -472,24 +596,72 @@
 				:spellcheck="false"
 				tabindex="-1"
 				@focus="keyboardOpen = true"
-				@blur="keyboardOpen = false"
+				@blur="keyboardBlurred"
 			/>
+			<div
+				v-if="keyboardOpen && state === 'connected'"
+				class="remote-desktop-keyboard"
+				role="group"
+				:aria-label="t('keyboardKeys')"
+			>
+				<div class="remote-desktop-keyboard__row">
+					<UiButton
+						v-for="key in virtualModifiers"
+						:key="key.code"
+						:aria-pressed="heldModifiers.has(key.code)"
+						:appearance="heldModifiers.has(key.code) ? 'soft' : 'ghost'"
+						@pointerdown.prevent
+						@click="toggleVirtualModifier(key)"
+						>{{ key.label }}</UiButton
+					>
+					<UiButton
+						appearance="ghost"
+						:aria-label="t('remotePaste')"
+						@pointerdown.prevent
+						@click="pasteOnRemote"
+					>
+						Ctrl+V
+					</UiButton>
+				</div>
+				<div class="remote-desktop-keyboard__row remote-desktop-keyboard__row--scroll">
+					<UiButton
+						v-for="key in virtualKeys"
+						:key="key.key"
+						:aria-label="key.key"
+						appearance="ghost"
+						@pointerdown.prevent
+						@click="pressVirtualKey(key.key)"
+						>{{ key.label }}</UiButton
+					>
+				</div>
+			</div>
 			<div v-if="state !== 'connected'" class="remote-desktop-setup-frame">
-				<form class="remote-desktop-setup" @submit.prevent="start()">
+				<form
+					class="remote-desktop-setup"
+					:data-empty="!connections.length || undefined"
+					@submit.prevent="start()"
+				>
 					<header class="remote-desktop-setup__heading">
-						<Monitor :size="19" aria-hidden="true" />
+						<span class="remote-desktop-setup__icon"><Monitor :size="23" aria-hidden="true" /></span>
 						<h2>{{ t(connections.length ? 'setup' : 'empty') }}</h2>
 					</header>
 					<template v-if="connections.length">
-						<UiField :label="t('connection')" v-slot="{ id }">
-							<UiSelect
-								:id="id"
-								v-model="connectionId"
-								:options="connectionOptions"
-								:placeholder="t('choose')"
-								:disabled="active"
-							/>
-						</UiField>
+						<div class="remote-desktop-setup__target">
+							<UiField :label="t('connection')" v-slot="{ id }">
+								<UiSelect
+									:id="id"
+									v-model="connectionId"
+									:options="connectionOptions"
+									:placeholder="t('choose')"
+									:disabled="active"
+									:aria-describedby="selectedEndpoint ? endpointId : undefined"
+								/>
+							</UiField>
+							<p v-if="selectedEndpoint" :id="endpointId" class="remote-desktop-setup__endpoint">
+								<Server :size="15" aria-hidden="true" />
+								<span>{{ selectedEndpoint }}</span>
+							</p>
+						</div>
 						<div class="remote-desktop-setup__options">
 							<UiField :label="t('mode')" v-slot="{ id }">
 								<UiSelect :id="id" v-model="mode" :options="modes" :disabled="active" />
@@ -500,7 +672,8 @@
 						</div>
 					</template>
 					<p v-if="failure" class="remote-desktop-setup__error" role="alert">
-						{{ t(te('errors.' + failure) ? 'errors.' + failure : 'errors.DESKTOP_FAILED') }}
+						<CircleAlert :size="16" aria-hidden="true" />
+						<span>{{ t(te('errors.' + failure) ? 'errors.' + failure : 'errors.DESKTOP_FAILED') }}</span>
 					</p>
 					<div class="remote-desktop-setup__footer">
 						<span v-if="state === 'connecting'" role="status">{{ t('connecting') }}</span>
@@ -508,6 +681,7 @@
 						<UiButton v-if="state === 'connecting'" @click="stop()">{{ t('cancel') }}</UiButton>
 						<UiButton
 							v-else-if="connections.length"
+							class="remote-desktop-setup__primary"
 							type="submit"
 							tone="primary"
 							appearance="solid"
@@ -520,27 +694,14 @@
 				</form>
 			</div>
 		</div>
-		<UiDialog
+		<TextClipboardDialog
 			v-model:open="textDialog"
-			:title="t('pasteText')"
-			:description="t('pasteHint')"
-			:close-label="t('cancel')"
+			:clipboard="textClipboard"
+			:remote-text="remoteClipboardText"
+			:send-text="typeClipboardText"
+			:t="t"
 			@close-auto-focus="focusRemote"
-		>
-			<form @submit.prevent="sendPastedText">
-				<UiInput
-					v-model="pastedText"
-					type="password"
-					:aria-label="t('pasteText')"
-					autocomplete="off"
-					spellcheck="false"
-				/>
-			</form>
-			<template #footer>
-				<UiButton @click="textDialog = false">{{ t('cancel') }}</UiButton>
-				<UiButton tone="primary" :disabled="!pastedText" @click="sendPastedText">{{ t('sendText') }}</UiButton>
-			</template>
-		</UiDialog>
+		/>
 		<FileClipboardDialog
 			v-model:open="filesDialog"
 			:clipboard="fileClipboard"

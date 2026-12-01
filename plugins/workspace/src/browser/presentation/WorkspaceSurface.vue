@@ -4,11 +4,16 @@
 	import { DockviewVue, type DockviewOptions } from 'dockview-vue';
 	import { Check, GripHorizontal } from '@lucide/vue';
 	import { UiButton, UiDialog, UiTransition } from 'nexus-terminal/browser/ui';
-	import { createPresentationRegistry, type PresentationContext } from './presentation-registry';
 	import type { WorkspacePane } from '../../shared/workspace-layout-types';
-	import type { WorkspaceTool } from './presentation-types';
+	import type { PresentationContext, PresentationItem, WorkspaceTool } from './presentation-types';
 	import { usePresentation } from './use-presentation';
 	import WorkspaceNavigation from './WorkspaceNavigation.vue';
+	import TerminalPane from '../TerminalPane.vue';
+	import FilePane from '../FilePane.vue';
+	import QuickCommands from '../commands/QuickCommands.vue';
+	import ServerStatus from '../status/ServerStatus.vue';
+	import TerminalAppearance from '../appearance/TerminalAppearance.vue';
+	import TerminalKeyboard from '../terminal/TerminalKeyboard.vue';
 	const props = defineProps<{ context: PresentationContext }>();
 	const presentation = usePresentation(() => props.context);
 	const {
@@ -24,15 +29,114 @@
 		profile,
 		panelVisibility,
 		minimumSize,
+		keyboardAvailable,
+		notePointer,
 	} = presentation;
-	const definitions = createPresentationRegistry(
-		() => props.context,
-		visible,
-		() => profile.value,
-		() => {
-			if (config.value.tools.files?.presentation === 'sheet') toolOpen.files = false;
+
+	function fileOpened() {
+		if (config.value.tools.files?.presentation === 'sheet') toolOpen.files = false;
+	}
+
+	const definitions: PresentationItem[] = [
+		{
+			id: 'terminal',
+			kind: 'region',
+			className: 'workspace-terminal-slot',
+			component: TerminalPane,
+
+			props() {
+				const { ctx, view, i18n, session, transport, recovery, input, active } = props.context;
+				return {
+					ctx,
+					view,
+					i18n,
+					session,
+					transport,
+					recovery,
+					input,
+					profile: profile.value,
+					active: active && visible('terminal'),
+				};
+			},
 		},
-	);
+		{
+			id: 'files',
+			kind: 'region',
+			className: 'workspace-file-slot',
+			component: FilePane,
+
+			props() {
+				const { ctx, view, i18n, session, transport, openFile, busy, active } = props.context;
+				return {
+					ctx,
+					view,
+					i18n,
+					key: transport.generation.value,
+					sessionId: session.id,
+					enabled: active && visible('files') && transport.connected.value,
+					connected: transport.connected.value,
+					openFile,
+					onFileOpened: fileOpened,
+					onBusy: busy,
+				};
+			},
+		},
+		{
+			id: 'commands',
+			kind: 'region',
+			component: QuickCommands,
+
+			props() {
+				const { ctx, i18n, session } = props.context;
+				return { ctx, i18n, sessionId: session.id };
+			},
+		},
+		{
+			id: 'status',
+			kind: 'region',
+			component: ServerStatus,
+
+			props() {
+				const { ctx, view, i18n, transport, session, host, active } = props.context;
+				const shown = active && visible('status') && view.state.value.mode !== 'minimized';
+				return {
+					ctx,
+					i18n,
+					key: transport.generation.value,
+					sessionId: session.id,
+					host,
+					connecting: shown && transport.connecting.value,
+					enabled: shown && transport.connected.value && !transport.terminalClosed.value,
+				};
+			},
+		},
+		{
+			id: 'themes',
+			kind: 'tool',
+			component: TerminalAppearance,
+
+			props: () => ({
+				i18n: props.context.i18n,
+				active: props.context.active && visible('themes'),
+				profile: profile.value,
+			}),
+		},
+		{
+			id: 'keyboard',
+			kind: 'tool',
+			component: TerminalKeyboard,
+
+			props() {
+				const { input, i18n, active, transport } = props.context;
+				return {
+					input,
+					i18n,
+					active: active && visible('keyboard'),
+					enabled: active && transport.canInput.value,
+				};
+			},
+		},
+	];
 	const dockViewport = ref<HTMLElement>();
 	const root = ref<HTMLElement>(),
 		parking = ref<HTMLElement>();
@@ -43,9 +147,14 @@
 		(tool ? toolTargets : targets)[id] = node instanceof HTMLElement ? node : undefined;
 	}
 
-	const regionDefinitions = computed(() => definitions.value.filter((item) => item.kind === 'region'));
+	const regionDefinitions = definitions.filter((item) => item.kind === 'region');
 	const tools = computed(() =>
-		definitions.value.filter((item) => config.value.tools[item.id] && !panelVisibility[item.id as WorkspacePane]),
+		definitions.filter(
+			(item) =>
+				config.value.tools[item.id] &&
+				!panelVisibility[item.id as WorkspacePane] &&
+				(item.id !== 'keyboard' || keyboardAvailable.value),
+		),
 	);
 	useResizeObserver(root, ([entry]) => {
 		if (entry) resize(entry.contentRect.width);
@@ -64,7 +173,12 @@
 		location === 'content' ? { activationSize: { type: 'percentage', value: 35 } } : undefined;
 </script>
 <template>
-	<section ref="root" class="workspace-session workspace-surface" :data-profile="profile">
+	<section
+		ref="root"
+		class="workspace-session workspace-surface"
+		:data-profile="profile"
+		@pointerdown.capture="notePointer"
+	>
 		<WorkspaceNavigation
 			v-if="navigation.length"
 			:items="navigation"
@@ -78,7 +192,10 @@
 					<Check :size="15" />{{ context.i18n.t('lockLayout') }}
 				</UiButton>
 			</div>
-			<div v-if="context.transport.terminalClosed.value" class="workspace-layout-help">
+			<div
+				v-if="context.transport.terminalClosed.value && !context.transport.sshLost.value"
+				class="workspace-layout-help"
+			>
 				{{ context.i18n.t('terminalEnded') }}
 			</div>
 			<div ref="dockViewport" class="workspace-dock-viewport">
@@ -125,10 +242,10 @@
 				/></UiDialog>
 			</template>
 			<div ref="parking" class="workspace-pane-parking" aria-hidden="true" />
-			<template v-if="parking">
+			<!-- Each Teleport needs its own render block so Vue unmounts its pane once. -->
+			<template v-for="item in definitions" :key="item.id">
 				<Teleport
-					v-for="item in definitions"
-					:key="item.id"
+					v-if="parking"
 					:to="
 						(panelVisibility[item.id as WorkspacePane] ? targets[item.id] : toolTargets[item.id]) ?? parking
 					"

@@ -3,11 +3,15 @@ import { z } from 'zod';
 import {
 	ConnectionCatalogResponseSchema,
 	ConnectionIdSchema,
+	ConnectionTestInputSchema,
+	ConnectionTestResponseSchema,
 	ConnectionUpdateSchema,
 	ConnectionWriteSchema,
+	type ConnectionTestInput,
 } from '../shared/connection-http-types.js';
 import { ConnectionSchema } from '../shared/connection-types.js';
-import { ConnectionError, type Connections } from './connections-api.js';
+import type { Connections } from './connections-api.js';
+import { ConnectionError } from './connections-errors.js';
 
 const empty = z.strictObject({});
 
@@ -18,10 +22,20 @@ export function registerConnectionsHttp(app: PluginContextApi['app'], service: C
 			return await run();
 		} catch (cause) {
 			signal.throwIfAborted();
-			if (cause instanceof ConnectionError)
-				throw new HttpFailure(cause.code === 'CONNECTIONS_INVALID_REQUEST' ? 400 : 404, cause.code);
-			if (cause instanceof Error && 'code' in cause && cause.code === 'CREDENTIALS_NOT_FOUND')
-				throw new HttpFailure(409, 'CREDENTIALS_NOT_FOUND');
+			if (cause instanceof ConnectionError) {
+				const status = cause.code.endsWith('_NOT_FOUND')
+					? 404
+					: cause.code.endsWith('_INVALID_REQUEST')
+						? 400
+						: 409;
+				throw new HttpFailure(status, cause.code);
+			}
+			if (
+				cause instanceof Error &&
+				'code' in cause &&
+				(cause.code === 'CREDENTIALS_NOT_FOUND' || cause.code === 'CREDENTIALS_REENTRANT_WRITE')
+			)
+				throw new HttpFailure(409, cause.code);
 			app.log.report({ level: 'error', code: 'CONNECTIONS_OPERATION_FAILED' });
 			throw new HttpFailure(500, 'CONNECTIONS_OPERATION_FAILED');
 		}
@@ -50,6 +64,16 @@ export function registerConnectionsHttp(app: PluginContextApi['app'], service: C
 					if (!value) throw new ConnectionError('CONNECTIONS_NOT_FOUND');
 					return value;
 				}, signal),
+		},
+		{
+			method: 'post',
+			path: '/connections/test',
+			input: ConnectionTestInputSchema,
+			output: ConnectionTestResponseSchema,
+			lifetime,
+
+			handler: (input: ConnectionTestInput, signal) =>
+				handle(async () => ({ result: await service.testSsh(input, signal) }), signal),
 		},
 		{
 			method: 'post',

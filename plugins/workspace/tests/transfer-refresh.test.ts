@@ -1,12 +1,10 @@
-import { effectScope } from 'vue';
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
-import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
-import { createWorkspaceTransfers } from '../src/browser/transfers/workspace-transfers';
+import type { PluginContextApi } from 'nexus-terminal/browser';
+import { WorkspaceTransfers } from '../src/browser/transfers/workspace-transfers';
 import type { TransferTask, TransferKind } from '../src/shared/workspace-transfer-types';
 
 it('refreshes once per mutation event, never for read-only downloads or repeated history', () => {
-	const scope = effectScope();
 	const signal = new AbortController().signal;
 	const refresh = vi.fn();
 	let receive!: (socket: unknown, event: { data: string }) => void;
@@ -21,7 +19,7 @@ it('refreshes once per mutation event, never for read-only downloads or repeated
 			log: { report: vi.fn() },
 		},
 	} as unknown as PluginContextApi;
-	const store = scope.run(() => createWorkspaceTransfers(ctx, { signal } as PluginWindowApi, refresh))!;
+	const store = new WorkspaceTransfers(ctx, signal, refresh);
 
 	const task = (kind: TransferKind): TransferTask => ({
 		id: randomUUID(),
@@ -61,12 +59,11 @@ it('refreshes once per mutation event, never for read-only downloads or repeated
 		expect(refresh).toHaveBeenCalledTimes(2);
 		expect(store.history.value).toHaveLength(5);
 	} finally {
-		scope.stop();
+		store.dispose();
 	}
 });
 
 it('clears a single failed local upload and releases its retry file', async () => {
-	const scope = effectScope();
 	const signal = new AbortController().signal;
 	const request = vi.fn(async () => {
 		throw new Error('fixture transport failure');
@@ -86,7 +83,7 @@ it('clears a single failed local upload and releases its retry file', async () =
 			log: { report },
 		},
 	} as unknown as PluginContextApi;
-	const store = scope.run(() => createWorkspaceTransfers(ctx, { signal } as PluginWindowApi, vi.fn()))!;
+	const store = new WorkspaceTransfers(ctx, signal, vi.fn());
 	try {
 		store.upload(randomUUID(), '/', [new File(['fixture'], 'single.txt')]);
 		await vi.waitFor(() => expect(store.history.value).toHaveLength(1));
@@ -106,12 +103,11 @@ it('clears a single failed local upload and releases its retry file', async () =
 		expect(store.history.value).toEqual([]);
 		expect(store.canRetry(task)).toBe(false);
 	} finally {
-		scope.stop();
+		store.dispose();
 	}
 });
 
 it('keeps server-owned tasks until removal is confirmed and preserves uploads started during clear', async () => {
-	const scope = effectScope();
 	const signal = new AbortController().signal;
 	const clear = Promise.withResolvers<unknown>();
 	const pending = Promise.withResolvers<Response>();
@@ -132,7 +128,7 @@ it('keeps server-owned tasks until removal is confirmed and preserves uploads st
 			log: { report: vi.fn() },
 		},
 	} as unknown as PluginContextApi;
-	const store = scope.run(() => createWorkspaceTransfers(ctx, { signal } as PluginWindowApi, vi.fn()))!;
+	const store = new WorkspaceTransfers(ctx, signal, vi.fn());
 	try {
 		const finished: TransferTask = {
 			id: randomUUID(),
@@ -174,6 +170,32 @@ it('keeps server-owned tasks until removal is confirmed and preserves uploads st
 		expect(store.active.value).toHaveLength(2);
 	} finally {
 		pending.resolve(new Response(null, { status: 204 }));
-		scope.stop();
+		store.dispose();
+	}
+});
+
+it('settles running and queued uploads when the window is disposed', async () => {
+	const signal = new AbortController().signal;
+	const pending = Promise.withResolvers<Response>();
+	const request = vi.fn(() => pending.promise);
+	const ctx = {
+		signal,
+		app: { ws: { connect: vi.fn() }, http: { request }, log: { report: vi.fn() } },
+	} as unknown as PluginContextApi;
+	const store = new WorkspaceTransfers(ctx, signal, vi.fn());
+	try {
+		store.upload(
+			randomUUID(),
+			'/',
+			Array.from({ length: 5 }, (_, index) => new File(['file'], `item-${index}`)),
+		);
+		expect(request).toHaveBeenCalledTimes(3);
+		store.dispose();
+		await vi.waitFor(() => expect(store.tasks.value.map(({ state }) => state)).toEqual(Array(5).fill('canceled')));
+		expect(request).toHaveBeenCalledTimes(3);
+		expect(store.tasks.value.some(store.canRetry)).toBe(false);
+	} finally {
+		pending.resolve(new Response(null, { status: 204 }));
+		store.dispose();
 	}
 });

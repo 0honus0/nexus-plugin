@@ -1,3 +1,5 @@
-import type { Component, InjectionKey, Ref } from 'vue';
+import type { InjectionKey, Ref } from 'vue';
+import type { FileManagerListComponent } from './file-manager-api';
 
-export const fileListKey: InjectionKey<Readonly<Ref<Component | undefined>>> = Symbol('workspace.fileList');
+export const fileListKey: InjectionKey<Readonly<Ref<FileManagerListComponent | undefined>>> =
+	Symbol('workspace.fileList');

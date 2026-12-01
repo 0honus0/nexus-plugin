@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SshRouteSchema } from './ssh-route-types.js';
 
 export const ConnectionTypeSchema = z.enum(['ssh', 'rdp', 'vnc']);
 
@@ -28,15 +29,22 @@ export const ConnectionInputSchema = z
 		domain: z.string().trim().max(120).default(''),
 		notes: z.string().max(2000).default(''),
 		tags: z.array(TagNameSchema).max(20).default([]),
+		route: SshRouteSchema.optional(),
 	})
 	.superRefine((value, ctx) => {
 		if (value.type !== 'rdp' && value.domain)
 			ctx.addIssue({ code: 'custom', path: ['domain'], message: 'CONNECTION_DOMAIN_INVALID' });
 		if (value.type === 'vnc' && value.username)
 			ctx.addIssue({ code: 'custom', path: ['username'], message: 'CONNECTION_USERNAME_INVALID' });
+		if (value.type !== 'ssh' && value.route && value.route.kind !== 'direct')
+			ctx.addIssue({ code: 'custom', path: ['route'], message: 'CONNECTION_ROUTE_INVALID' });
 	});
 
 export type ConnectionInput = z.infer<typeof ConnectionInputSchema>;
+
+export function canUseAsSshJumpHost(connection: Pick<ConnectionInput, 'type' | 'route'>): boolean {
+	return connection.type === 'ssh' && (!connection.route || connection.route.kind === 'direct');
+}
 
 export const ConnectionSchema = z.object({
 	id: z.uuid(),

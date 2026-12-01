@@ -66,7 +66,8 @@ async function pack(fixture: Fixture, files: string, manifest: FixtureManifest) 
 			entries.push(entry.path);
 		},
 	});
-	for (const entry of Object.values(manifest.nexus.entry)) assert.ok(entries.includes('package/' + entry));
+	for (const entry of Object.values(manifest.nexus.entry))
+		assert.ok(entries.includes('package/' + entry), manifest.name + ' is missing ' + entry);
 	assert.ok(
 		entries.every(
 			(path) => path === 'package/package.json' || path === 'package/README.md' || /^package\/dist\//u.test(path),
@@ -95,7 +96,7 @@ export async function startHost(
 	const working = await mkdtemp(join(tmpdir(), 'nexus-external-sdk-'));
 	resources.defer(() => rm(working, { recursive: true, force: true }));
 	const archives = new Map<string, Buffer>();
-	const packages = await Promise.all(
+	const packed = await Promise.allSettled(
 		fixtures.map(async (fixture, index) => {
 			const directory = await mkdtemp(join(working, 'package-'));
 			const manifest = JSON.parse(
@@ -106,6 +107,11 @@ export async function startHost(
 			return [manifest, endpoint] as const;
 		}),
 	);
+	// A failed archive must not remove the temporary directory while another pnpm pack is still writing.
+	const packages = packed.map((result) => {
+		if (result.status === 'rejected') throw result.reason;
+		return result.value;
+	});
 	const targetPackage = packages.find(([manifest]) => manifest.name === target)?.[0];
 	assert.ok(targetPackage);
 

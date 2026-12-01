@@ -1,83 +1,77 @@
-import { computed, inject, ref, type InjectionKey } from 'vue';
+import { computed, inject, onScopeDispose, provide, ref, type ComputedRef, type InjectionKey, type Ref } from 'vue';
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import {
 	WorkspaceCatalogSchema,
-	type WorkspaceCatalog,
+	type WorkspaceCatalog as CatalogSnapshot,
 	WorkspacePreferencesSchema,
 	createDefaultWorkspacePreferences,
 	type CatalogResource,
 } from '../../shared/workspace-catalog-types';
-import { createWorkspaceClient } from '../workspace-client';
+import { WorkspaceClient } from '../workspace-client';
 import type { TerminalDisplay } from '../../shared/workspace-terminal-types';
 import { terminalThemePresets } from '../../shared/terminal-theme-presets';
 import { resolveTerminalColors } from '../appearance/terminal-colors';
 import { mergeTerminalDisplay, type TerminalDisplayPatch } from '../appearance/terminal-display';
-import { createOptimisticDocument } from '../optimistic-document';
+import { OptimisticDocument } from '../optimistic-document';
 
-function createCatalogDocument(ctx: PluginContextApi) {
-	const { request, report } = createWorkspaceClient(ctx, ctx.signal);
-	const document = createOptimisticDocument<WorkspaceCatalog>(
-		{
-			favorites: [],
-			commands: [],
-			themes: [],
-			preferences: { ...createDefaultWorkspacePreferences(), version: 0 },
-		},
-		{
-			read: () => request('catalog', undefined, undefined, WorkspaceCatalogSchema),
+type PreferencesPatch = Partial<Omit<CatalogSnapshot['preferences'], 'version' | 'display'>> & {
+	display?: TerminalDisplayPatch;
+};
 
-			write: async (value) =>
-				await request('catalog/preferences', 'PUT', value.preferences, WorkspaceCatalogSchema),
-
-			report,
-			signal: ctx.signal,
-			tasks: ctx.app.tasks,
-		},
-	);
-	return { document, request, report };
-}
-
-const documents = new WeakMap<PluginContextApi, ReturnType<typeof createCatalogDocument>>();
-
-/** Module-owned document survives windows; previews remain local to each window. */
-export function createWorkspaceCatalog(ctx: PluginContextApi) {
-	let shared = documents.get(ctx);
-	if (!shared) {
-		shared = createCatalogDocument(ctx);
-		documents.set(ctx, shared);
-		ctx.onDispose(() => {
-			documents.delete(ctx);
-		});
-	}
-	const { document, request, report } = shared;
-	const { state, loaded, busy, refresh } = document;
-	const displayPreview = ref<TerminalDisplay>();
-	const display = computed(() => displayPreview.value ?? state.value.preferences.display);
-	const colors = computed(() =>
+/** Persisted settings and edits belong to the plugin activation. */
+export class WorkspaceCatalog extends OptimisticDocument<CatalogSnapshot> {
+	readonly #client: WorkspaceClient;
+	readonly report: WorkspaceClient['report'];
+	readonly colors = computed(() =>
 		resolveTerminalColors(
-			[...terminalThemePresets, ...state.value.themes].find((theme) => theme.id === state.value.preferences.theme)
-				?.colors,
+			[...terminalThemePresets, ...this.state.value.themes].find(
+				(theme) => theme.id === this.state.value.preferences.theme,
+			)?.colors,
 		),
 	);
 
-	const mutate = (path: string, method: string, data?: unknown) =>
-		document.mutate(() => request('catalog/' + path, method, data, WorkspaceCatalogSchema));
+	constructor(ctx: PluginContextApi) {
+		const client = new WorkspaceClient(ctx, ctx.signal);
+		super(
+			{
+				favorites: [],
+				commands: [],
+				themes: [],
+				preferences: { ...createDefaultWorkspacePreferences(), version: 0 },
+			},
+			{
+				read: () => client.request('catalog', undefined, undefined, WorkspaceCatalogSchema),
 
-	const save = (kind: CatalogResource, value: unknown, item?: { id: string; version: number }) =>
-		mutate(kind + (item ? '/' + item.id : ''), item ? 'PUT' : 'POST', {
+				write: (value) =>
+					client.request('catalog/preferences', 'PUT', value.preferences, WorkspaceCatalogSchema),
+
+				isSame: (previous, next) => JSON.stringify(previous.preferences) === JSON.stringify(next.preferences),
+
+				report: client.report,
+				signal: ctx.signal,
+				tasks: ctx.app.tasks,
+			},
+		);
+		this.#client = client;
+		this.report = client.report;
+	}
+
+	save(kind: CatalogResource, value: unknown, item?: { id: string; version: number }): Promise<boolean> {
+		return this.#mutate(kind + (item ? '/' + item.id : ''), item ? 'PUT' : 'POST', {
 			version: item?.version ?? 0,
 			value,
 		});
+	}
 
-	const remove = (kind: CatalogResource, item: { id: string; version: number }) =>
-		mutate(kind + '/' + item.id + '?' + new URLSearchParams({ version: String(item.version) }), 'DELETE');
+	remove(kind: CatalogResource, item: { id: string; version: number }): Promise<boolean> {
+		return this.#mutate(
+			kind + '/' + item.id + '?' + new URLSearchParams({ version: String(item.version) }),
+			'DELETE',
+		);
+	}
 
-	type PreferencesPatch = Partial<Omit<WorkspaceCatalog['preferences'], 'version' | 'display'>> & {
-		display?: TerminalDisplayPatch;
-	};
-
-	function preferences(patch: PreferencesPatch) {
-		return document.change((snapshot) => {
+	preferences(patch: PreferencesPatch): Promise<boolean> {
+		return this.change((snapshot) => {
 			const { version, ...previous } = snapshot.preferences;
 			return {
 				...snapshot,
@@ -93,29 +87,43 @@ export function createWorkspaceCatalog(ctx: PluginContextApi) {
 		});
 	}
 
-	void refresh();
-	return {
-		state,
-		loaded,
-		busy,
-		refresh,
-		save,
-		remove,
-		preferences,
-		display,
-		colors,
-		displayPreview,
+	theme(id: string | null): Promise<boolean> {
+		return this.preferences({ theme: id });
+	}
 
-		theme: (id: string | null) => preferences({ theme: id }),
+	used(id: string): Promise<boolean> {
+		return this.#mutate('commands/' + id + '/use', 'POST');
+	}
 
-		report,
+	useFavorite(id: string): Promise<boolean> {
+		return this.#mutate('favorites/' + id + '/use', 'POST');
+	}
 
-		used: (id: string) => mutate('commands/' + id + '/use', 'POST'),
-	};
+	#mutate(path: string, method: string, data?: unknown): Promise<boolean> {
+		return this.mutate(() => this.#client.request('catalog/' + path, method, data, WorkspaceCatalogSchema));
+	}
 }
 
-export const workspaceCatalogKey: InjectionKey<ReturnType<typeof createWorkspaceCatalog>> = Symbol('workspace-catalog');
+export const workspaceCatalogKey: InjectionKey<WorkspaceCatalog> = Symbol('workspace-catalog');
 
 export function useWorkspaceCatalog() {
 	return inject(workspaceCatalogKey)!;
+}
+
+const displayKey: InjectionKey<{
+	display: ComputedRef<TerminalDisplay>;
+	displayPreview: Ref<TerminalDisplay | undefined>;
+}> = Symbol('workspace-display');
+
+export function provideWorkspaceDisplay(): void {
+	const catalog = useWorkspaceCatalog();
+	const displayPreview = ref<TerminalDisplay>();
+	const display = computed(() => displayPreview.value ?? catalog.state.value.preferences.display);
+	provide(displayKey, { display, displayPreview });
+	onScopeDispose(() => (displayPreview.value = undefined));
+	void catalog.refresh();
+}
+
+export function useWorkspaceDisplay() {
+	return inject(displayKey)!;
 }

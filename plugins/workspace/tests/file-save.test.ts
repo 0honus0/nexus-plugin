@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 import type { SFTPWrapper } from 'ssh2';
 import { expect, it, vi } from 'vitest';
 import type { SshConnectionApi } from '@nexus-terminal/ssh/ssh-api';
-import { createWorkspaceFiles } from '../src/node/workspace-files';
+import { WorkspaceFiles } from '../src/node/workspace-files';
 
 const target = '/service.conf';
 const original = Buffer.from('enabled=true\n');
@@ -57,7 +57,7 @@ function fixture(files: Map<string, Buffer>, beforeRead: () => Promise<void> = a
 		}),
 	});
 	const connection = { sftp: async () => sftp as unknown as SFTPWrapper } as SshConnectionApi;
-	const workspace = createWorkspaceFiles(connection, undefined, 'demo-server');
+	const workspace = new WorkspaceFiles(connection, undefined, 'demo-server');
 
 	function save(text: string) {
 		const bytes = Buffer.from(text);

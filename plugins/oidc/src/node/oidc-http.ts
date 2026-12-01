@@ -7,7 +7,6 @@ import {
 	OidcBindingAuthorizationSchema,
 	OidcBindingFinishSchema,
 	OidcBindingInputSchema,
-	OidcConfigInputSchema,
 	OidcStartSchema,
 	OidcStatusSchema,
 } from '../shared/oidc-http-types.js';
@@ -15,9 +14,7 @@ import { oidcFlowLifetime, type OidcService } from './oidc-service.js';
 
 const cookieName = 'nexus.oidc';
 
-function cookieOptions(path: string, origin: string) {
-	return { httpOnly: true, sameSite: 'lax', secure: origin.startsWith('https:'), path } as const;
-}
+const cookieAttributes = { httpOnly: true, sameSite: 'lax' } as const;
 
 export function registerOidcHttp(context: PluginContextApi, service: OidcService) {
 	if (!context.authMethods) throw new Error('OIDC_AUTH_METHOD_UNAVAILABLE');
@@ -34,7 +31,9 @@ export function registerOidcHttp(context: PluginContextApi, service: OidcService
 				async handler({ origin }: z.output<typeof OidcStartSchema>, signal, request) {
 					const { authorizationUrl, transaction } = await service.start(origin, callbackPath, signal);
 					request.setCookie(cookieName, transaction, {
-						...cookieOptions(callbackPath, origin),
+						...cookieAttributes,
+						path: callbackPath,
+						secure: origin.startsWith('https:'),
 						maxAge: oidcFlowLifetime,
 					});
 					return { authorizationUrl };
@@ -51,13 +50,16 @@ export function registerOidcHttp(context: PluginContextApi, service: OidcService
 					const transaction = parseCookie(request.cookieHeader ?? '')[cookieName];
 					const verified = await service.verify(transaction, request.url, signal);
 					if (verified) {
-						verified.assertCurrent();
+						const { origin, revision } = verified;
+						service.assertCurrent(revision);
 						request.setCookie(cookieName, '', {
-							...cookieOptions(callbackPath, verified.origin),
+							...cookieAttributes,
+							path: callbackPath,
+							secure: origin.startsWith('https:'),
 							maxAge: 0,
 						});
 						await request.completeLogin();
-						verified.assertCurrent();
+						service.assertCurrent(revision);
 						request.redirect('/');
 					} else {
 						context.app.log.report({ level: 'warn', code: 'OIDC_LOGIN_FAILED' });
@@ -97,17 +99,6 @@ export function registerOidcHttp(context: PluginContextApi, service: OidcService
 			output: OidcStatusSchema,
 
 			handler: () => ({ config: service.config, callbackPath }),
-		},
-		{
-			method: 'put',
-			path: '/configuration',
-			input: OidcConfigInputSchema,
-			output: OidcStatusSchema,
-
-			async handler(config: z.output<typeof OidcConfigInputSchema>, signal) {
-				await service.save(config, signal);
-				return { config: service.config, callbackPath };
-			},
 		},
 		{
 			method: 'delete',

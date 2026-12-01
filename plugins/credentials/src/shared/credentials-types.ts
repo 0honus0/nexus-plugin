@@ -13,17 +13,24 @@ const common = {
 	username: z.string().trim().min(1).max(120),
 };
 
+export const PasswordSecretSchema = z.strictObject({ password: z.string().min(1).max(16384) });
+
+export const PrivateKeySecretSchema = z.strictObject({
+	privateKey: key,
+	passphrase: z.string().max(1024).optional(),
+});
+
 export const CredentialInputSchema = z.discriminatedUnion('type', [
 	z.strictObject({
 		...common,
 		type: z.literal('password'),
-		password: z.string().min(1).max(16384),
+		...PasswordSecretSchema.shape,
 	}),
 	z.strictObject({
 		...common,
 		type: z.literal('privateKey'),
-		privateKey: key,
-		passphrase: z.string().max(1024).nullable().optional(),
+		...PrivateKeySecretSchema.shape,
+		passphrase: PrivateKeySecretSchema.shape.passphrase.nullable(),
 	}),
 ]);
 
@@ -32,9 +39,9 @@ export const CredentialPatchSchema = z
 		name: common.name.optional(),
 		username: common.username.optional(),
 		type: z.enum(['password', 'privateKey']).optional(),
-		password: z.string().min(1).max(16384).optional(),
+		password: PasswordSecretSchema.shape.password.optional(),
 		privateKey: key.optional(),
-		passphrase: z.string().max(1024).nullable().optional(),
+		passphrase: PrivateKeySecretSchema.shape.passphrase.nullable(),
 	})
 	.refine((v) => Object.keys(v).length > 0);
 

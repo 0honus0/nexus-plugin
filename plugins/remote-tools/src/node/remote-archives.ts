@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { SFTPWrapper } from 'ssh2';
 import type { SshConnectionApi } from '@nexus-terminal/ssh/ssh-api';
-import type { RemoteArchiveApi } from './remote-tools-api.js';
+import type { RemoteArchiveApi } from './remote-tools-contract.js';
 import { ArchiveInputSchema, ExtractInputSchema } from '../shared/remote-file-types.js';
 import { NativeArchiveCommands } from './archive-commands.js';
 import { NativeArchiveFailure } from './archive-command-error.js';
@@ -13,40 +13,68 @@ import type { RemoteCommandExecutor } from './remote-command.js';
 import { RemoteToolsError } from './remote-tools-error.js';
 import { openRemoteSftp } from './remote-sftp.js';
 
+interface PublishedFile {
+	kind: 'file';
+	source: string;
+	destination: string;
+	backup?: string;
+	installing: boolean;
+}
+
+interface PublishedDirectory {
+	kind: 'directory';
+	destination: string;
+	mode: number;
+	created: boolean;
+	settingMode: boolean;
+}
+
+type Publication = PublishedFile | PublishedDirectory;
+
+const publicationTails = new WeakMap<Pick<SshConnectionApi, 'sftp'>, Promise<void>>();
+
 /** Native tools work on private snapshots/staging directories; SFTP publishes verified results.
  * An unconfirmed remote exit retains its private paths rather than deleting under a live writer.
  */
 export class RemoteArchives implements RemoteArchiveApi {
+	private readonly native: NativeArchiveCommands;
+	private readonly pending = new Set<Promise<unknown>>();
+
 	constructor(
 		private readonly connection: Pick<SshConnectionApi, 'sftp'>,
-		private readonly commands: Pick<RemoteCommandExecutor, 'script'>,
+		commands: Pick<RemoteCommandExecutor, 'script'>,
 		private readonly lifetime: AbortSignal,
-	) {}
+	) {
+		this.native = new NativeArchiveCommands(commands);
+	}
 
-	async #run<T>(
+	async settled(): Promise<void> {
+		await Promise.allSettled(this.pending);
+	}
+
+	#assertOpen(): void {
+		if (this.lifetime.aborted) throw new RemoteToolsError('REMOTE_TOOLS_EXEC_DISPOSED');
+	}
+
+	#run<T>(
 		signal: AbortSignal | undefined,
-		action: (sftp: SFTPWrapper, native: NativeArchiveCommands, signal: AbortSignal) => Promise<T>,
+		action: (sftp: SFTPWrapper, signal: AbortSignal) => Promise<T>,
+	): Promise<T> {
+		const task = this.#withSftp(signal, action);
+		this.pending.add(task);
+		return task.finally(() => this.pending.delete(task));
+	}
+
+	async #withSftp<T>(
+		signal: AbortSignal | undefined,
+		action: (sftp: SFTPWrapper, signal: AbortSignal) => Promise<T>,
 	) {
 		const combined = signal ? AbortSignal.any([signal, this.lifetime]) : this.lifetime;
 		combined.throwIfAborted();
 		const sftp = await openRemoteSftp(this.connection, combined);
-		const commands = this.commands;
 		try {
 			combined.throwIfAborted();
-			const native = new NativeArchiveCommands({
-				async executeLines(command, signal, timeoutMs, onLine, beforeWriteMarker) {
-					const result = await commands.script(command, signal, {
-						timeoutMs,
-						maxOutputBytes: 16 * 1024 * 1024,
-					});
-					if (result.code === null) throw new RemoteToolsError('REMOTE_TOOLS_EXEC_OUTCOME_UNKNOWN');
-					for (const line of result.stdout.split(/\r?\n/u)) {
-						if (line && line !== beforeWriteMarker) onLine(line);
-					}
-					return result.code === 0 ? { status: 'completed' } : { status: 'nonzero', exitCode: result.code };
-				},
-			});
-			return await action(sftp, native, combined);
+			return await action(sftp, combined);
 		} catch (cause) {
 			if (cause instanceof NativeArchiveFailure) {
 				throw new RemoteToolsError(
@@ -75,9 +103,21 @@ export class RemoteArchives implements RemoteArchiveApi {
 		);
 	}
 
-	async compress(...[input, options]: Parameters<RemoteArchiveApi['compress']>): Promise<void> {
+	#publish(action: () => Promise<void>) {
+		// Bindings sharing an SSH connection must wait for any archive rollback before publishing.
+		const task = (publicationTails.get(this.connection) ?? Promise.resolve()).then(action);
+		publicationTails.set(
+			this.connection,
+			task.catch(() => {}),
+		);
+		return task;
+	}
+
+	readonly compress = async (...[input, options]: Parameters<RemoteArchiveApi['compress']>): Promise<void> => {
+		this.#assertOpen();
 		const value = ArchiveInputSchema.parse(input);
-		await this.#run(options?.signal, async (sftp, native, signal) => {
+		await this.#run(options?.signal, async (sftp, signal) => {
+			const native = this.native;
 			const directory = await promisify(sftp.realpath.bind(sftp))(posix.dirname(value.destination));
 			const destination = posix.join(directory, posix.basename(value.destination));
 			if (!value.overwrite && (await lstat(sftp, destination)))
@@ -111,24 +151,28 @@ export class RemoteArchives implements RemoteArchiveApi {
 				confirmed = result.writerExited;
 				this.#check(result.outcome);
 				if (!result.finished || !confirmed) throw new RemoteToolsError('REMOTE_TOOLS_EXEC_OUTCOME_UNKNOWN');
-				if (!value.overwrite && (await lstat(sftp, destination)))
-					throw new RemoteToolsError('REMOTE_TOOLS_FILE_EXISTS');
-				signal.throwIfAborted();
-				await publishFile(sftp, temporary, destination, value.overwrite);
+				await this.#publish(async () => {
+					signal.throwIfAborted();
+					await publishFile(sftp, temporary, destination, value.overwrite);
+				});
 			} finally {
 				if (confirmed) await removeTree(sftp, temporary);
 			}
 		});
-	}
+	};
 
-	async extract(...[input, options]: Parameters<RemoteArchiveApi['extract']>): Promise<void> {
+	readonly extract = async (...[input, options]: Parameters<RemoteArchiveApi['extract']>): Promise<void> => {
+		this.#assertOpen();
 		const value = ExtractInputSchema.parse(input);
-		await this.#run(options?.signal, async (sftp, native, signal) => {
+		await this.#run(options?.signal, async (sftp, signal) => {
+			const native = this.native;
 			const root = await promisify(sftp.realpath.bind(sftp))(value.destination);
 			const suffix = randomUUID();
 			const snapshot = posix.join(root, '.nexus-source-' + suffix + '.' + value.format);
 			const stage = posix.join(root, '.nexus-extract-' + suffix);
 			let confirmed = false;
+			let failure: { cause: unknown } | undefined;
+			let keepStage = false;
 			try {
 				await native.requireTools(
 					value.format === 'zip'
@@ -224,15 +268,54 @@ export class RemoteArchives implements RemoteArchiveApi {
 					)
 						throw new RemoteToolsError('REMOTE_TOOLS_ARCHIVE_UNSAFE');
 				}
-				await publishTree(sftp, stage, root, value.overwrite, signal, directoryModes);
-			} finally {
-				if (confirmed) {
-					await removeTree(sftp, stage);
-					await removeTree(sftp, snapshot);
-				}
+				await this.#publish(async () => {
+					signal.throwIfAborted();
+					const publication: Publication[] = [];
+					try {
+						await publishTree(sftp, stage, root, value.overwrite, signal, directoryModes, publication);
+						for (const entry of publication.toReversed()) {
+							if (entry.kind !== 'directory') continue;
+							signal.throwIfAborted();
+							entry.settingMode = true;
+							await promisify(sftp.chmod.bind(sftp))(entry.destination, entry.mode);
+						}
+						// Keep the previous files until the last cancelable step has completed.
+						signal.throwIfAborted();
+					} catch (cause) {
+						const errors = await restorePublication(sftp, publication);
+						if (!errors.length) throw cause;
+						keepStage = true;
+						throw new RemoteToolsError('REMOTE_TOOLS_EXEC_OUTCOME_UNKNOWN', {
+							cause: new AggregateError([cause, ...errors], 'Could not restore archive extraction'),
+						});
+					}
+					const backups = publication.flatMap((entry) =>
+						entry.kind === 'file' && entry.backup ? [entry.backup] : [],
+					);
+					const errors = await cleanExtractArtifacts(backups, promisify(sftp.unlink.bind(sftp)));
+					if (errors.length)
+						throw new RemoteToolsError('REMOTE_TOOLS_EXEC_OUTCOME_UNKNOWN', {
+							cause: new AggregateError(errors, 'Could not remove archive extraction backups'),
+						});
+				});
+			} catch (cause) {
+				failure = { cause };
 			}
+			if (confirmed) {
+				const errors = await cleanExtractArtifacts(keepStage ? [snapshot] : [stage, snapshot], (path) =>
+					removeTree(sftp, path),
+				);
+				if (errors.length > 0)
+					throw new RemoteToolsError('REMOTE_TOOLS_EXEC_OUTCOME_UNKNOWN', {
+						cause: new AggregateError(
+							failure ? [failure.cause, ...errors] : errors,
+							'Could not clean up archive extraction',
+						),
+					});
+			}
+			if (failure) throw failure.cause;
 		});
-	}
+	};
 }
 
 async function lstat(sftp: SFTPWrapper, path: string) {
@@ -275,6 +358,7 @@ async function publishTree(
 	overwrite: boolean,
 	signal: AbortSignal,
 	directoryModes: ReadonlyMap<string, number>,
+	publication: Publication[],
 ): Promise<void> {
 	for (const entry of await promisify(sftp.readdir.bind(sftp))(from)) {
 		if (entry.filename === '.' || entry.filename === '..') continue;
@@ -284,13 +368,91 @@ async function publishTree(
 		if (entry.attrs.isDirectory()) {
 			const found = await lstat(sftp, destination);
 			if (found && !found.isDirectory()) throw new RemoteToolsError('REMOTE_TOOLS_FILE_EXISTS');
-			if (!found) await promisify(sftp.mkdir.bind(sftp))(destination);
-			await publishTree(sftp, source, destination, overwrite, signal, directoryModes);
-			if (!found)
-				await promisify(sftp.chmod.bind(sftp))(
+			if (!found) {
+				const directory: PublishedDirectory = {
+					kind: 'directory',
 					destination,
-					directoryModes.get(source) ?? entry.attrs.mode & 0o1777,
-				);
-		} else await publishFile(sftp, source, destination, overwrite);
+					mode: directoryModes.get(source) ?? entry.attrs.mode & 0o1777,
+					created: false,
+					settingMode: false,
+				};
+				publication.push(directory);
+				await promisify(sftp.mkdir.bind(sftp))(destination);
+				directory.created = true;
+			}
+			await publishTree(sftp, source, destination, overwrite, signal, directoryModes, publication);
+		} else {
+			const previous = await lstat(sftp, destination);
+			if (previous && (!overwrite || previous.isDirectory()))
+				throw new RemoteToolsError('REMOTE_TOOLS_FILE_EXISTS');
+			const backup = previous ? posix.join(to, '.nexus-replace-' + randomUUID()) : undefined;
+			const file: PublishedFile = { kind: 'file', source, destination, backup, installing: false };
+			publication.push(file);
+			const rename = promisify(sftp.rename.bind(sftp));
+			if (backup) await rename(destination, backup);
+			file.installing = true;
+			await rename(source, destination);
+		}
 	}
+}
+
+async function restoreFile(sftp: SFTPWrapper, { source, destination, backup, installing }: PublishedFile) {
+	const rename = promisify(sftp.rename.bind(sftp));
+	let current = await lstat(sftp, destination);
+	if (backup && !(await lstat(sftp, backup))) {
+		// A failed backup rename can leave the original in place.
+		if (!installing && current) return;
+		throw new Error(`Archive backup is missing at ${backup}`);
+	}
+	if (installing && !(await lstat(sftp, source))) {
+		if (!current || current.isDirectory())
+			throw new Error(`Archive install could not be located at ${destination}`);
+		await rename(destination, source);
+		current = undefined;
+	}
+	if (backup) {
+		if (current) throw new Error(`Archive backup at ${backup} could not be restored to occupied ${destination}`);
+		await rename(backup, destination);
+	}
+}
+
+async function restorePublication(sftp: SFTPWrapper, publication: Publication[]) {
+	const errors: unknown[] = [];
+	const chmod = promisify(sftp.chmod.bind(sftp));
+	for (const entry of publication) {
+		if (entry.kind !== 'directory' || !entry.settingMode) continue;
+		try {
+			const attrs = await lstat(sftp, entry.destination);
+			if (attrs?.isDirectory()) await chmod(entry.destination, 0o700);
+		} catch (cause) {
+			errors.push(new Error(`Could not reopen archive directory ${entry.destination}`, { cause }));
+		}
+	}
+	const rmdir = promisify(sftp.rmdir.bind(sftp));
+	for (const entry of publication.reverse()) {
+		try {
+			if (entry.kind === 'file') await restoreFile(sftp, entry);
+			else if (entry.created) {
+				if (await lstat(sftp, entry.destination)) await rmdir(entry.destination);
+			} else if (await lstat(sftp, entry.destination)) {
+				// The mkdir request failed. A path we cannot identify must be kept.
+				throw new Error('Archive directory creation could not be confirmed');
+			}
+		} catch (cause) {
+			errors.push(new Error(`Could not restore archive path ${entry.destination}`, { cause }));
+		}
+	}
+	return errors;
+}
+
+async function cleanExtractArtifacts(paths: string[], remove: (path: string) => Promise<void>) {
+	const errors: unknown[] = [];
+	for (const path of paths) {
+		try {
+			await remove(path);
+		} catch (cause) {
+			errors.push(new Error(`Could not remove archive artifact ${path}`, { cause }));
+		}
+	}
+	return errors;
 }

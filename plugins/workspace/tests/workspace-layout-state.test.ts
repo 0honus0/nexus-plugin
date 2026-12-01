@@ -1,11 +1,14 @@
 import { taskOwner } from './fixtures/task-owner';
-import { effectScope } from 'vue';
+import { effectScope, onScopeDispose } from 'vue';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WorkspaceLayoutSchema, type WorkspaceLayout } from '../src/shared/workspace-layout-types';
-import { createWorkspaceLayoutState } from '../src/browser/presentation/workspace-layout-state';
+import { WorkspaceLayoutState } from '../src/browser/presentation/workspace-layout-state';
 const { request, report } = vi.hoisted(() => ({ request: vi.fn(), report: vi.fn() }));
 vi.mock('../src/browser/workspace-client', () => ({
-	createWorkspaceClient: () => ({ request, report }),
+	WorkspaceClient: class {
+		request = request;
+		report = report;
+	},
 }));
 afterEach(() => {
 	vi.useRealTimers();
@@ -24,9 +27,10 @@ const layout = (width: number): WorkspaceLayout =>
 
 function setup() {
 	const scope = effectScope();
-	const { ctx } = taskOwner();
-	const shared = scope.run(() => createWorkspaceLayoutState(ctx))!;
-	return { shared, scope, ctx };
+	const { ctx, controller } = taskOwner();
+	const shared = new WorkspaceLayoutState(ctx);
+	scope.run(() => onScopeDispose(shared.saveInBackground));
+	return { shared, scope, controller };
 }
 
 it('shares current edits, coalesces writes and keeps each width profile independent', async () => {
@@ -77,18 +81,17 @@ it('reuses state and serial writes across window disposal and reopening, skippin
 				release = resolve;
 			}),
 	);
-	const { shared, scope, ctx } = setup();
+	const { shared, scope } = setup();
 	const original = layout(400);
 	shared.update('wide', original, Symbol('first'));
 	const first = shared.flush();
 	await Promise.resolve();
 	scope.stop();
 	const secondScope = effectScope();
-	const reopened = secondScope.run(() => createWorkspaceLayoutState(ctx))!;
-	expect(reopened).toBe(shared);
-	reopened.update('wide', layout(400), Symbol('same'));
-	reopened.update('wide', layout(600), Symbol('second'));
-	const second = reopened.flush();
+	secondScope.run(() => onScopeDispose(shared.saveInBackground));
+	shared.update('wide', layout(400), Symbol('same'));
+	shared.update('wide', layout(600), Symbol('second'));
+	const second = shared.flush();
 	expect(request).toHaveBeenCalledTimes(1);
 	request.mockResolvedValue(null);
 	release();
@@ -126,16 +129,16 @@ it('reads back an ambiguous save without overwriting a later edit queued for the
 it('evicts an unconfirmed failed layout so reopening can fetch the backend state', async () => {
 	vi.useFakeTimers();
 	request.mockRejectedValueOnce(new Error('save failed')).mockRejectedValueOnce(new Error('read failed'));
-	const { shared, scope, ctx } = setup();
+	const { shared, scope } = setup();
 	shared.update('wide', layout(400), Symbol('first'));
 	await shared.flush();
 	expect(shared.values.has('wide')).toBe(false);
 	scope.stop();
 	request.mockResolvedValue({ layout: layout(700) });
 	const reopenedScope = effectScope();
-	const reopened = reopenedScope.run(() => createWorkspaceLayoutState(ctx))!;
-	await reopened.load('wide');
-	expect(reopened.values.get('wide')?.value.dock.grid.width).toBe(700);
+	reopenedScope.run(() => onScopeDispose(shared.saveInBackground));
+	await shared.load('wide');
+	expect(shared.values.get('wide')?.value.dock.grid.width).toBe(700);
 	reopenedScope.stop();
 });
 
@@ -162,4 +165,24 @@ it('persists size-only edits for new sessions without bumping shared structure r
 	await shared.flush();
 	expect(request).toHaveBeenCalledWith('layouts/wide', 'PUT', expect.objectContaining({ version: 4 }));
 	scope.stop();
+});
+
+it('drops the rest of a captured save batch when the plugin is revoked', async () => {
+	const held = Promise.withResolvers<unknown>();
+	request.mockReturnValue(held.promise);
+	const { shared, scope, controller } = setup();
+	const owner = Symbol('owner');
+	try {
+		shared.update('compact', layout(400), owner);
+		shared.update('wide', layout(1000), owner);
+		const saving = shared.flush();
+		await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+		controller.abort();
+		held.resolve(null);
+		await saving;
+		expect(request).toHaveBeenCalledTimes(1);
+	} finally {
+		held.resolve(null);
+		scope.stop();
+	}
 });

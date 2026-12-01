@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { createTerminalLocalEcho, terminalTextWidth } from '../src/browser/terminal/terminal-local-echo';
+import { TerminalLocalEcho, terminalTextWidth } from '../src/browser/terminal/terminal-local-echo';
 import type { LocalEchoMode } from '../src/shared/workspace-catalog-types';
 
 function fixture(mode: LocalEchoMode = 'on') {
 	let time = 0;
-	const echo = createTerminalLocalEcho(
+	const echo = new TerminalLocalEcho(
 		() => mode,
 		() => time,
 	);

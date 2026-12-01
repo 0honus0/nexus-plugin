@@ -1,23 +1,26 @@
+import { attachPluginStylesheet } from '../../../../shared/browser/plugin-stylesheet.mjs';
 import { ShieldCheck } from '@lucide/vue';
 import type { PluginModuleApi } from 'nexus-terminal/browser';
 import { defineAsyncComponent } from 'vue';
+import OidcTile from './OidcTile.vue';
 import { messages, notices } from './messages.js';
 import { finishOidcBinding, reportOidcFailure, signInWithOidc } from './oidc-client-api.js';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
-	context.onDispose(context.app.log.registerMessages(notices));
-	const stylesheet = document.createElement('link');
-	stylesheet.rel = 'stylesheet';
-	stylesheet.href = new URL(/* @vite-ignore */ 'index.css', import.meta.url).href;
-	document.head.append(stylesheet);
-	context.onDispose(() => stylesheet.remove());
+	context.app.log.registerMessages(notices);
+	attachPluginStylesheet(context, import.meta.url);
+
+	const preload = () => import('./OidcApp.vue');
+
 	context.contribute({
 		applications: [
 			{
 				id: 'main',
 				icon: ShieldCheck,
 				label: messages.en.title,
-				component: defineAsyncComponent(() => import('./OidcApp.vue')),
+				tile: { component: OidcTile, showAtIconSize: true },
+				component: defineAsyncComponent(preload),
+				preload,
 				defaultWindowSize: { width: 840, height: 700 },
 				scrollMode: 'window',
 			},

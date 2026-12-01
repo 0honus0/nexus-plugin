@@ -140,7 +140,6 @@ test(
 			await expect(tile.locator('.connections-tile')).toHaveAttribute('data-shape', 'tall');
 			const groups = tile.locator('.connections-tile__group');
 			await expect(groups).toHaveCount(3);
-			await expect(tile.locator('.connections-tile__bar')).toHaveCount(0);
 			const heights = await groups.evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
 			expect(Math.max(...heights) - Math.min(...heights)).toBeLessThan(0.1);
 			tallRowHeights.push(heights[0]);
@@ -156,6 +155,7 @@ test(
 		await expect(tile.locator('.connections-tile')).toHaveAttribute('data-shape', 'compact');
 		await expect(tile.locator('.connections-tile__groups')).toHaveCount(0);
 		await expect(tile.locator('.connections-tile__total strong')).toHaveText('3');
+		await expect(tile.locator('.connections-tile__total').getByText('Saved', { exact: true })).toBeVisible();
 		await tile.getByRole('button', { name: 'Connections', exact: true }).click();
 		const app = page.getByRole('region', { name: 'Connections', exact: true }).first();
 		await expect(app.getByText('SSH fixture')).toBeVisible();
@@ -186,11 +186,17 @@ test(
 		await expect(app.getByText('user@example.test:22', { exact: true })).toBeVisible();
 		await expect(app.getByText('RDP fixture', { exact: true })).toHaveCount(0);
 		await expect(app.getByText('VNC fixture', { exact: true })).toHaveCount(0);
+		await search.fill('user@example.test:22');
+		await expect(cards).toHaveCount(1);
+		await expect(cards.first()).toContainText('SSH fixture');
 		await search.clear();
 		await expect(app.getByText('RDP fixture', { exact: true })).toBeVisible();
 		expect(catalogRequests).toBe(1);
 
-		await app.getByRole('button', { name: 'Add connection', exact: true }).click();
+		const addConnection = app.getByRole('button', { name: 'Add connection', exact: true });
+		await expect(addConnection).toHaveAttribute('title', 'Add connection');
+		await expect(addConnection).toHaveText('');
+		await addConnection.click();
 		const dialog = page.getByRole('dialog', { name: 'Add connection' });
 		await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).not.toHaveCSS(
 			'border-top-color',
@@ -202,8 +208,17 @@ test(
 			.click();
 		await expect(dialog.getByRole('combobox', { name: 'Tags', exact: true })).toBeFocused();
 		await expectFormFields(dialog);
+		const hostInput = dialog.getByRole('textbox', { name: 'Host', exact: true });
+		const portInput = dialog.getByRole('spinbutton', { name: 'Port', exact: true });
+		await hostInput.fill('ssh -p 0 browser.example.test');
+		await hostInput.blur();
+		await expect(hostInput).toHaveValue('ssh -p 0 browser.example.test');
+		await expect(portInput).toHaveValue('22');
+		await hostInput.fill('ssh -p 2222 browser.example.test');
+		await hostInput.blur();
+		await expect(hostInput).toHaveValue('browser.example.test');
+		await expect(portInput).toHaveValue('2222');
 		await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Browser connection');
-		await dialog.getByRole('textbox', { name: 'Host', exact: true }).fill('browser.example.test');
 		await dialog.getByRole('button', { name: 'Use existing', exact: true }).click();
 		await dialog.getByRole('button', { name: 'Manage', exact: true }).click();
 		const manager = page.getByRole('region', { name: 'Credentials', exact: true });
@@ -279,6 +294,8 @@ test(
 			.parse(await host.json(backupPath + '/preview', { password, file }));
 		assert.ok(preview.tables.some(({ table, rows }) => table === 'credential_references' && rows === 1));
 		assert.ok(preview.tables.some(({ table, rows }) => table === 'connections' && rows === 3));
+		const beforeRestore = ConnectionCatalogSchema.parse(await host.json(base + '/catalog'));
+		assert.ok(!beforeRestore.connections.some(({ id }) => id === ssh.id));
 		const { id: restoreId } = z
 			.object({ id: z.uuid() })
 			.parse(await host.json(backupPath + '/restore', { password, file, token: preview.token }, 'POST', 202));
@@ -292,6 +309,12 @@ test(
 		const restored = ConnectionSchema.parse(await host.json(connections + '/' + ssh.id));
 		assert.equal(restored.credentialId, linked);
 		assert.deepEqual(restored.tags, ssh.tags);
+		const restoredCatalog = ConnectionCatalogSchema.parse(await host.json(base + '/catalog'));
+		assert.deepEqual(
+			restoredCatalog.connections.find(({ id }) => id === ssh.id),
+			restored,
+		);
+		await expect(tile.locator('.connections-tile__total strong')).toHaveText('3');
 		const patched = CredentialSchema.parse(
 			await host.json(
 				credentials + '/' + linked,
@@ -303,6 +326,78 @@ test(
 		);
 		assert.equal(patched.id, linked);
 		await host.json(credentials + '/' + linked, undefined, 'DELETE', 409);
+
+		const proxyCredential = await credential('Proxy auth');
+		const routedInput = {
+			name: 'Routed fixture',
+			host: 'example.test',
+			type: 'ssh',
+			port: 22,
+			credentialId: linked,
+			route: {
+				kind: 'proxy',
+				protocol: 'http-connect',
+				host: 'proxy.example.test',
+				port: 8080,
+				credentialId: proxyCredential,
+			},
+		};
+		const routed = ConnectionSchema.parse(await host.json(connections, { connection: routedInput }, 'POST', 201));
+		assert.deepEqual(routed.route, routedInput.route);
+		const { route: _route, ...withoutRoute } = routedInput;
+		await host.json(credentials + '/' + proxyCredential, undefined, 'DELETE', 409);
+		await host.json(
+			connections,
+			{ connection: { ...withoutRoute, route: { kind: 'jump', connectionIds: [routed.id] } } },
+			'POST',
+			409,
+		);
+
+		const updated = ConnectionSchema.parse(
+			await host.json(connections + '/' + routed.id, { connection: withoutRoute }, 'PUT'),
+		);
+		assert.equal(updated.route, undefined);
+		assert.equal((await host.request(credentials + '/' + proxyCredential, { method: 'DELETE' })).status, 204);
+
+		const jumpRoute = { kind: 'jump', connectionIds: [ssh.id] };
+		await host.json(connections + '/' + routed.id, { connection: { ...withoutRoute, route: jumpRoute } }, 'PUT');
+		const inUse = await host.json(connections + '/' + ssh.id, undefined, 'DELETE', 409);
+		assert.deepEqual(inUse, { type: 'about:blank', status: 409, code: 'CONNECTIONS_JUMP_IN_USE' });
+		await host.json(connections + '/' + ssh.id, { connection: { ...input, type: 'rdp' } }, 'PUT', 409);
+		await host.json(
+			connections + '/' + ssh.id,
+			{
+				connection: { ...input, route: { ...routedInput.route, credentialId: null } },
+			},
+			'PUT',
+			409,
+		);
+		const direct = ConnectionSchema.parse(
+			await host.json(
+				connections + '/' + routed.id,
+				{ connection: { ...withoutRoute, route: { kind: 'direct' } } },
+				'PUT',
+			),
+		);
+		assert.equal(direct.route, undefined);
+		const testWithoutCredential = await host.json(connections + '/test', {
+			connection: { ...withoutRoute, credentialId: null },
+		});
+		assert.deepEqual(testWithoutCredential, {
+			result: {
+				ok: false,
+				issue: {
+					stage: 'target',
+					code: 'CONNECTIONS_CREDENTIAL_REQUIRED',
+					host: 'example.test',
+					port: 22,
+				},
+			},
+		});
+		const anonymousTest = await fetch(host.origin + connections + '/test', { method: 'POST' });
+		assert.equal(anonymousTest.status, 401);
+		await anonymousTest.body?.cancel();
+
 		await setEnabled(host, pluginId, false);
 		await expect(tile.locator('.connections-tile')).toHaveCount(0);
 		expect(browserErrors).toEqual([]);

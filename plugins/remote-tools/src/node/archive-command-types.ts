@@ -14,16 +14,6 @@ export type NativeArchiveFailureReason =
 
 export type NativeCommandOutcome = { status: 'completed' } | { status: 'nonzero'; exitCode: number };
 
-export interface ArchiveCommandRunner {
-	executeLines(
-		command: string,
-		signal: AbortSignal,
-		timeoutMs: number,
-		onLine: (line: string) => void,
-		beforeWriteMarker?: string,
-	): Promise<NativeCommandOutcome>;
-}
-
 export interface NativeArchiveMember {
 	name: string;
 	kind: 'file' | 'directory' | 'symlink' | 'hardlink' | 'special';
@@ -75,61 +65,3 @@ export interface NativeArchiveExtractionPlan {
 	excludedMembers: readonly string[];
 	hasContent: boolean;
 }
-
-export interface ArchiveCommands {
-	requireTools(tools: readonly InstallableTool[], remaining: () => number, signal: AbortSignal): Promise<void>;
-
-	list(
-		archive: string,
-		format: NativeArchiveFormat,
-		remaining: () => number,
-		signal: AbortSignal,
-	): Promise<NativeArchiveMembers>;
-
-	compress(
-		workingDirectory: string,
-		paths: readonly string[],
-		temporary: string,
-		excluded: readonly string[],
-		format: NativeArchiveFormat,
-		remaining: () => number,
-		signal: AbortSignal,
-		onProgress: (count: number, totalFiles?: number, processedBytes?: number) => void,
-		password?: string,
-	): Promise<NativeArchiveCompression>;
-
-	extract(
-		plan: NativeArchiveExtractionPlan,
-		remaining: () => number,
-		signal: AbortSignal,
-		onProgress: (processedBytes: number) => void,
-		password?: string,
-	): Promise<NativeArchiveExtraction>;
-
-	readZipLinkTarget(
-		snapshot: string,
-		name: string,
-		remaining: () => number,
-		signal: AbortSignal,
-		password?: string,
-	): Promise<string>;
-
-	createHardlink(
-		stage: string,
-		target: string,
-		name: string,
-		remaining: () => number,
-		signal: AbortSignal,
-	): Promise<NativeArchiveOperationOutcome>;
-
-	verifyZip(temporary: string, remaining: () => number, signal: AbortSignal): Promise<boolean>;
-
-	copySnapshot(
-		source: string,
-		snapshot: string,
-		remaining: () => number,
-		signal: AbortSignal,
-	): Promise<NativeArchiveOperationOutcome>;
-}
-
-export type ArchiveCommandsFactory = (runner: ArchiveCommandRunner) => ArchiveCommands;

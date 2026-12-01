@@ -39,13 +39,22 @@ export function mountTestSftp(session: Session, root: string, beforeRead?: (path
 		};
 
 		stream.on('REALPATH', (id, path) => {
-			stream.name(id, [
-				{
-					filename: posix.resolve('/', path),
-					longname: '',
-					attrs: { mode: 0o40755, uid: 0, gid: 0, size: 0, atime: 0, mtime: 0 },
+			void fs.realpath(local(path)).then(
+				(resolved) => {
+					if (resolved !== root && !resolved.startsWith(root + sep)) {
+						stream.status(id, 3);
+						return;
+					}
+					stream.name(id, [
+						{
+							filename: resolved.slice(root.length).split(sep).join('/') || '/',
+							longname: '',
+							attrs: { mode: 0o40755, uid: 0, gid: 0, size: 0, atime: 0, mtime: 0 },
+						},
+					]);
 				},
-			]);
+				(cause) => fail(id, cause),
+			);
 		});
 		for (const event of ['STAT', 'LSTAT'] as const)
 			stream.on(event, (id: number, path: string) => {

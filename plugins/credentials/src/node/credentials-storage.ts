@@ -1,3 +1,4 @@
+import type { CredentialReference } from './credentials-contract.js';
 import { randomUUID } from 'node:crypto';
 import type { BackupDeclaration, PluginDatabaseApi, PluginModuleApi } from 'nexus-terminal/node';
 import type { Credential } from '../shared/credentials-types.js';
@@ -132,12 +133,12 @@ export class CredentialsStorage {
 		return row && this.#readMetadata(row);
 	}
 
-	getMaterial(id: string): Promise<Pick<CredentialRow, 'material' | 'name' | 'username'> | undefined> {
+	getMaterial(id: string): Promise<Pick<CredentialRow, 'material' | 'name' | 'username' | 'type'> | undefined> {
 		return this.#database.withClient((db) =>
 			db
 				.$extendTables<CredentialTables>()
 				.selectFrom(table)
-				.select(['material', 'name', 'username'])
+				.select(['material', 'name', 'username', 'type'])
 				.where('id', '=', id)
 				.executeTakeFirst(),
 		);
@@ -162,12 +163,19 @@ export class CredentialsStorage {
 		return this.#readMetadata(row);
 	}
 
-	async update(id: string, { hasPassphrase, ...value }: StoredCredential): Promise<Credential> {
+	async update(
+		id: string,
+		{ hasPassphrase, ...value }: Pick<StoredCredential, 'name' | 'username'> & Partial<StoredCredential>,
+	): Promise<Credential> {
 		const row = await this.#database.withClient((db) =>
 			db
 				.$extendTables<CredentialTables>()
 				.updateTable(table)
-				.set({ ...value, has_passphrase: Number(hasPassphrase), updated_at: Date.now() })
+				.set({
+					...value,
+					...(hasPassphrase !== undefined && { has_passphrase: Number(hasPassphrase) }),
+					updated_at: Date.now(),
+				})
 				.where('id', '=', id)
 				.returning(metadata)
 				.executeTakeFirstOrThrow(),
@@ -185,6 +193,7 @@ export class CredentialsStorage {
 						.selectFrom(references)
 						.select('key')
 						.where('credential_id', '=', id)
+						.limit(1)
 						.executeTakeFirst();
 					if (link) return 'in-use';
 					signal.throwIfAborted();
@@ -194,40 +203,63 @@ export class CredentialsStorage {
 		);
 	}
 
-	addReference(owner: string, key: string, id: string): Promise<boolean> {
-		return this.#database.withClient(async (db) => {
-			const result = await db
-				.$extendTables<CredentialTables>()
-				.insertInto(references)
-				.values({ owner, key, credential_id: id })
-				.onConflict((conflict) => conflict.columns(['owner', 'key', 'credential_id']).doNothing())
-				.returning('key')
-				.executeTakeFirst();
-			return result !== undefined;
-		});
-	}
-
-	async removeReference(owner: string, key: string, id: string): Promise<void> {
-		await this.#database.withClient((db) =>
+	addReferences(owner: string, entries: readonly CredentialReference[], signal: AbortSignal) {
+		return this.#database.withClient((db) =>
 			db
 				.$extendTables<CredentialTables>()
-				.deleteFrom(references)
-				.where('owner', '=', owner)
-				.where('key', '=', key)
-				.where('credential_id', '=', id)
-				.execute(),
+				.transaction()
+				.execute(async (transaction) => {
+					const inserted: CredentialReference[] = [];
+					for (const entry of entries) {
+						const { credentialId } = entry;
+						if (!credentialId) continue;
+						const credential = await transaction
+							.selectFrom(table)
+							.select('id')
+							.where('id', '=', credentialId)
+							.executeTakeFirst();
+						if (!credential) return undefined;
+					}
+					for (const entry of entries) {
+						const { key, credentialId } = entry;
+						if (!credentialId) continue;
+						signal.throwIfAborted();
+						const result = await transaction
+							.insertInto(references)
+							.values({ owner, key, credential_id: credentialId })
+							.onConflict((conflict) => conflict.columns(['owner', 'key', 'credential_id']).doNothing())
+							.returning('key')
+							.executeTakeFirst();
+						if (result) inserted.push(entry);
+					}
+					signal.throwIfAborted();
+					return inserted;
+				}),
 		);
 	}
 
-	async pruneReferences(owner: string, key: string, id: string | null): Promise<void> {
-		await this.#database.withClient((db) => {
-			const stale = db
+	async reconcileReferences(
+		owner: string,
+		entries: readonly CredentialReference[],
+		committed: boolean,
+	): Promise<void> {
+		if (!entries.length) return;
+		await this.#database.withClient((db) =>
+			db
 				.$extendTables<CredentialTables>()
-				.deleteFrom(references)
-				.where('owner', '=', owner)
-				.where('key', '=', key);
-			return (id ? stale.where('credential_id', '!=', id) : stale).execute();
-		});
+				.transaction()
+				.execute(async (transaction) => {
+					for (const { key, credentialId } of entries) {
+						const entry = transaction
+							.deleteFrom(references)
+							.where('owner', '=', owner)
+							.where('key', '=', key);
+						await (
+							credentialId ? entry.where('credential_id', committed ? '!=' : '=', credentialId) : entry
+						).execute();
+					}
+				}),
+		);
 	}
 
 	#readMetadata({ hasPassphrase, ...row }: CredentialProjection): Credential {

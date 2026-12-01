@@ -1,14 +1,14 @@
-import { computed, onScopeDispose, ref, watch, type Ref } from 'vue';
+import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue';
 import { useTimeoutFn } from '@vueuse/core';
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import { FileSearchResultSchema, type FileSearchEntry } from '../../shared/workspace-file-types';
-import { createWorkspaceClient } from '../workspace-client';
+import { WorkspaceClient } from '../workspace-client';
 
 export function useFileSearch(ctx: PluginContextApi, sessionId: string, path: Ref<string>, signal: AbortSignal) {
 	const query = ref(''),
 		searching = ref(false),
 		truncated = ref(false);
-	const entries = ref<FileSearchEntry[]>();
+	const entries = shallowRef<FileSearchEntry[]>();
 	let controller: AbortController | undefined;
 	let revision = 0;
 
@@ -28,7 +28,7 @@ export function useFileSearch(ctx: PluginContextApi, sessionId: string, path: Re
 		const current = revision;
 		controller = new AbortController();
 		const requestSignal = AbortSignal.any([signal, ctx.signal, controller.signal]);
-		const client = createWorkspaceClient(ctx, requestSignal);
+		const client = new WorkspaceClient(ctx, requestSignal);
 		searching.value = true;
 		try {
 			const params = new URLSearchParams({ path: path.value, query: text });

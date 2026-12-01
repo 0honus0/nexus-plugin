@@ -1,19 +1,20 @@
 import { useWorkspaceTransfers } from '../transfers/workspace-transfers';
-import { computed, watch, onScopeDispose } from 'vue';
+import { computed, ref, watch, onScopeDispose } from 'vue';
+import { useMediaQuery } from '@vueuse/core';
 import {
 	FolderOpen,
 	Keyboard,
 	Zap,
 	Server,
 	Palette,
-	PanelsTopLeft,
+	Settings2,
 	GripHorizontal,
 	Check,
 	Square,
 	SquareCheck,
 	RotateCcw,
 } from '@lucide/vue';
-import type { PresentationContext } from './presentation-registry';
+import type { PresentationContext } from './presentation-types';
 import type { WindowAction } from 'nexus-terminal/browser';
 import type { NavigationItem, WorkspaceTool } from './presentation-types';
 import { useWorkspaceLayout } from './use-workspace-layout';
@@ -42,6 +43,13 @@ export function usePresentation(context: () => PresentationContext) {
 		},
 	});
 	const { config, toolOpen, panelVisibility, locked, loaded } = layout;
+	const coarsePointer = useMediaQuery('(pointer: coarse)');
+	const touched = ref(false);
+	const wideKeyboard = computed(() => layout.profile.value === 'wide' && (coarsePointer.value || touched.value));
+	const keyboardAvailable = computed(() => layout.profile.value === 'compact' || wideKeyboard.value);
+	const keyboardDisabled = computed(
+		() => !loaded.value || (!toolOpen.keyboard && context().transport.terminalClosed.value),
+	);
 	const transfers = useWorkspaceTransfers();
 	watch(
 		() => transfers?.open.value,
@@ -52,7 +60,12 @@ export function usePresentation(context: () => PresentationContext) {
 		},
 	);
 
+	function notePointer(event: PointerEvent) {
+		if (event.pointerType === 'touch') touched.value = true;
+	}
+
 	function visible(id: WorkspaceTool) {
+		if (id === 'keyboard') return keyboardAvailable.value && !!toolOpen.keyboard;
 		return !!panelVisibility[id as WorkspacePane] || (!!config.value.tools[id] && !!toolOpen[id]);
 	}
 
@@ -68,27 +81,35 @@ export function usePresentation(context: () => PresentationContext) {
 		} else if (config.value.regions.includes(id as WorkspacePane)) layout.togglePane(id as WorkspacePane);
 	}
 
+	function toggleKeyboard() {
+		if (keyboardAvailable.value && !keyboardDisabled.value) toggle('keyboard');
+	}
+
 	const actions = computed<WindowAction[]>(() => {
 		const c = context(),
 			t = c.i18n.t;
 		if (!c.active) return [];
 		return [
+			...(wideKeyboard.value
+				? [
+						{
+							id: 'keyboard',
+							label: t(visible('keyboard') ? 'hideKeyboard' : 'showKeyboard'),
+							icon: Keyboard,
+							disabled: keyboardDisabled.value,
+						},
+					]
+				: []),
 			{
-				id: 'themes',
-				label: t('themes'),
-				icon: Palette,
-				active: !!toolOpen.themes,
-				disabled: !loaded.value,
-			},
-			{
-				id: 'layout',
-				label: t('layout'),
-				icon: PanelsTopLeft,
-				active: !locked.value,
+				id: 'session-options',
+				label: t('sessionOptions'),
+				icon: Settings2,
 				disabled: !loaded.value,
 				items: [
+					{ id: 'themes', label: t('themes'), icon: Palette },
 					{
 						id: 'edit',
+						separatorBefore: true,
 						label: t(locked.value ? 'editLayout' : 'lockLayout'),
 						icon: locked.value ? GripHorizontal : Check,
 					},
@@ -99,7 +120,7 @@ export function usePresentation(context: () => PresentationContext) {
 							label: t(id),
 							icon: panelVisibility[id] ? SquareCheck : Square,
 						})),
-					{ id: 'reset', label: t('resetLayout'), icon: RotateCcw },
+					{ id: 'reset', label: t('resetLayout'), icon: RotateCcw, separatorBefore: true },
 				],
 			},
 		];
@@ -110,7 +131,11 @@ export function usePresentation(context: () => PresentationContext) {
 
 			onSelect: (action, id) => {
 				if (!context().active || !loaded.value) return;
-				if (action === 'themes') {
+				if (action === 'keyboard') {
+					toggleKeyboard();
+					return;
+				}
+				if (id === 'themes') {
 					toggle('themes');
 					return;
 				}
@@ -165,12 +190,12 @@ export function usePresentation(context: () => PresentationContext) {
 				label: t('keyboard'),
 				icon: Keyboard,
 				active: visible('keyboard'),
-				disabled: !loaded.value || c.transport.terminalClosed.value,
+				disabled: keyboardDisabled.value,
 
-				run: () => toggle('keyboard'),
+				run: toggleKeyboard,
 			},
 		};
 		return config.value.navigation.items.flatMap((id) => (definitions[id] ? [definitions[id]] : []));
 	});
-	return { ...layout, visible, navigation };
+	return { ...layout, visible, navigation, keyboardAvailable, notePointer };
 }

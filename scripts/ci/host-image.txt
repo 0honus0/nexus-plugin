@@ -1,1 +1,1 @@
-ghcr.io/0honus0/nexus-terminal:sha-ce90cc0598248700552c231d7739efb0bcd52031
+ghcr.io/0honus0/nexus-terminal:latest

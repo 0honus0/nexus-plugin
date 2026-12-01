@@ -1,11 +1,13 @@
 <script setup lang="ts">
 	import type { CredentialInput } from '@nexus-terminal/credentials/credentials-client-api';
 	import { useI18n } from 'vue-i18n';
-	import { computed, nextTick, ref, useId, watch } from 'vue';
+	import { computed, nextTick, ref, toRaw, useId, watch } from 'vue';
 	import type { PluginWindowApi } from 'nexus-terminal/browser';
 	import { UiDialog, UiButton, UiInput, UiSelect, UiField } from 'nexus-terminal/browser/ui';
-	import { Save, Upload } from '@lucide/vue';
+	import { Activity, Save, Upload } from '@lucide/vue';
+	import type { ConnectionTestInput } from '../shared/connection-http-types.js';
 	import {
+		canUseAsSshJumpHost,
 		ConnectionInputSchema,
 		ConnectionTypeSchema,
 		connectionDefaults,
@@ -13,9 +15,13 @@
 		type ConnectionType,
 		type ConnectionEditorRequest,
 	} from '../shared/connection-types';
-	import { parseQuickAddress } from './connection-presentation.js';
+	import { TestCredentialSchema, type SshRoute } from '../shared/ssh-route-types.js';
+	import { parseQuickAddress } from '../../../../shared/browser/ssh-address.mjs';
+	import { connectionEndpoint } from './connection-presentation.js';
 	import { useConnections } from './connections-view.js';
 	import TagPicker from './TagPicker.vue';
+	import ConnectionRouteFields from './ConnectionRouteFields.vue';
+	import ConnectionTestDialog from './ConnectionTestDialog.vue';
 
 	const PRIVATE_KEY_LIMIT = 64 * 1024;
 
@@ -42,6 +48,8 @@
 		tags: [...(defaults?.tags ?? [])],
 	});
 	const port = ref(String(defaults?.port ?? 22));
+	const route = ref<SshRoute>(structuredClone(toRaw(defaults?.route ?? { kind: 'direct' })));
+	const testing = ref<ConnectionTestInput>();
 	const saving = ref(false);
 	const managing = ref(false);
 	let credentialsBeforeManage = new Set<string>();
@@ -109,6 +117,17 @@
 			label: c.name + ' · ' + c.username,
 		})),
 	]);
+	const proxyCredentials = computed(() => [
+		{ value: 'none', label: t('route.noProxyCredential') },
+		...(credentials.value?.items.value ?? [])
+			.filter(({ type }) => type === 'password')
+			.map(({ id, name, username }) => ({ value: id, label: name + ' · ' + username })),
+	]);
+	const jumpOptions = computed(() =>
+		catalog.value.connections
+			.filter((item) => canUseAsSshJumpHost(item) && (props.duplicate || item.id !== defaults?.id))
+			.map((item) => ({ value: item.id, label: item.name + ' · ' + connectionEndpoint(item) })),
+	);
 	const credentialId = computed({
 		get: () => draft.value.credentialId ?? 'none',
 
@@ -120,7 +139,8 @@
 	watch(
 		credentials,
 		(api) => {
-			void api?.refresh(props.signal).catch((cause) => client.report(cause, props.signal));
+			if (api && !api.loaded.value)
+				void api.refresh(props.signal).catch((cause) => client.report(cause, props.signal));
 		},
 		{ immediate: true },
 	);
@@ -217,13 +237,13 @@
 		},
 	);
 
-	async function save() {
-		if (saving.value || props.signal.aborted) return;
+	function prepare() {
 		applyQuickAddress(draft.value.host);
 		const resolvedName = draft.value.name.trim() || draft.value.host.trim();
 		const useInlineCredential = credentialMode.value === 'create' && canInlineCreate.value;
 		const baseCheck = ConnectionInputSchema.safeParse({
 			...draft.value,
+			route: draft.value.type === 'ssh' ? route.value : { kind: 'direct' },
 			name: resolvedName,
 			port: Number(port.value),
 			...(useInlineCredential ? { credentialId: null, username: '' } : {}),
@@ -262,10 +282,33 @@
 				};
 			}
 		}
+		return { connection: baseCheck.data, credInput };
+	}
 
+	function testConnection() {
+		const prepared = prepare();
+		if (!prepared) return;
+		const { connection, credInput } = prepared;
+		const credential = credInput && TestCredentialSchema.safeParse(credInput);
+		if (credential && !credential.success) {
+			client.report(new Error('CREDENTIALS_INVALID_REQUEST'), props.signal);
+			return;
+		}
+		testing.value = {
+			connection,
+			connectionId: props.duplicate ? undefined : defaults?.id,
+			credential: credential?.data,
+		};
+	}
+
+	async function save() {
+		if (saving.value || props.signal.aborted) return;
+		const prepared = prepare();
+		if (!prepared) return;
+		const { connection, credInput } = prepared;
 		saving.value = true;
 		try {
-			let linkedCredentialId = baseCheck.data.credentialId;
+			let linkedCredentialId = connection.credentialId;
 			if (credInput && credentials.value?.create) {
 				const created = await credentials.value.create(credInput, {
 					view: props.view,
@@ -283,9 +326,9 @@
 				inlineCredential.value.passphrase = '';
 			}
 			const finalParsed = ConnectionInputSchema.safeParse({
-				...baseCheck.data,
+				...connection,
 				credentialId: linkedCredentialId,
-				username: linkedCredentialId ? '' : baseCheck.data.username,
+				username: linkedCredentialId ? '' : connection.username,
 			});
 			if (!finalParsed.success) {
 				client.report(new Error('CONNECTIONS_INVALID_REQUEST'), props.signal);
@@ -309,7 +352,7 @@
 <template>
 	<UiDialog
 		:open="!managing"
-		class="connections-editor-dialog"
+		class="plugin-catalog-editor"
 		:description="reason === 'credential-required' ? t('credentialRequiredHint') : undefined"
 		:title="t(defaults && !duplicate ? 'edit' : 'add')"
 		:close-label="t('close')"
@@ -496,6 +539,20 @@
 					</UiField>
 				</div>
 			</div>
+			<section v-if="draft.type === 'ssh'" class="connections-ssh-route" :aria-label="t('route.title')">
+				<div class="connections-ssh-route__heading">
+					<h3>{{ t('route.title') }}</h3>
+					<UiButton appearance="ghost" density="compact" :disabled="saving" @click="testConnection">
+						<template #leading><Activity :size="15" /></template>{{ t('test.actionShort') }}
+					</UiButton>
+				</div>
+				<ConnectionRouteFields
+					v-model="route"
+					:jump-options="jumpOptions"
+					:proxy-credentials="proxyCredentials"
+					:disabled="saving"
+				/>
+			</section>
 			<UiField v-if="connectionDefaults[draft.type].domain" :label="t('domain')" v-slot="field"
 				><UiInput v-model="draft.domain" :id="field.id" maxlength="120" :disabled="saving"
 			/></UiField>
@@ -535,4 +592,5 @@
 			></template
 		>
 	</UiDialog>
+	<ConnectionTestDialog v-if="testing" :request="testing" :view="view" @close="testing = undefined" />
 </template>

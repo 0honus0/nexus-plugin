@@ -1,60 +1,45 @@
 import { randomUUID } from 'node:crypto';
 import type { CredentialsApi } from '@nexus-terminal/credentials/credentials-api';
+import type { SshApi } from '@nexus-terminal/ssh/ssh-api';
 import type { PluginDatabaseApi } from 'nexus-terminal/node';
+import { WriteQueue } from '../../../../shared/node/write-queue.mjs';
+import type { ConnectionTestInput } from '../shared/connection-http-types.js';
 import {
 	ConnectionInputSchema,
 	type Connection,
 	type ConnectionCatalog,
 	type ConnectionInput,
 } from '../shared/connection-types.js';
+import type { ConnectionTestResult } from '../shared/ssh-route-types.js';
+import { ConnectionDialError, ConnectionError } from './connections-errors.js';
 import { ConnectionsStorage } from './connections-storage.js';
+import { fingerprint, SshRouting } from './ssh-routing.js';
 
-export type { Connection, ConnectionCatalog, ConnectionInput } from '../shared/connection-types.js';
-
-export type ConnectionErrorCode = 'CONNECTIONS_NOT_FOUND' | 'CONNECTIONS_TAG_NOT_FOUND' | 'CONNECTIONS_INVALID_REQUEST';
-
-export class ConnectionError extends Error {
-	override readonly name = 'ConnectionError';
-
-	constructor(readonly code: ConnectionErrorCode) {
-		super(code);
-	}
-}
-
-/** 只管理连接配置。会话由使用这些配置的插件创建。 */
-export interface ConnectionsApi {
-	list(): Promise<ConnectionCatalog>;
-	get(id: string): Promise<Connection | undefined>;
-	create(input: ConnectionInput, signal?: AbortSignal): Promise<Connection>;
-	update(id: string, input: ConnectionInput, signal?: AbortSignal): Promise<Connection>;
-	remove(id: string, signal?: AbortSignal): Promise<void>;
-	removeTag(id: string, signal?: AbortSignal): Promise<void>;
-}
-
-declare module 'nexus-terminal/node' {
-	interface PluginServicesApi {
-		readonly '@nexus-terminal/connections': { readonly connections: ConnectionsApi };
-	}
-}
+import type { ConnectionsApi, ConnectionSshDialOptions, ConnectionSshDialResult } from './connections-contract.js';
 
 export class Connections implements ConnectionsApi {
 	#revision = 0;
+	#catalogRead: Promise<ConnectionCatalog> | undefined;
+	readonly #writes = new WriteQueue();
 
 	readonly #storage: ConnectionsStorage;
 	readonly #credentials: CredentialsApi;
 	readonly #signal: AbortSignal;
 	readonly #publish: (revision: number) => void;
+	readonly #routing: SshRouting;
 
 	constructor(
 		database: PluginDatabaseApi,
 		credentials: CredentialsApi,
 		signal: AbortSignal,
 		publish: (revision: number) => void,
+		ssh: SshApi,
 	) {
 		this.#storage = new ConnectionsStorage(database);
 		this.#credentials = credentials;
 		this.#signal = signal;
 		this.#publish = publish;
+		this.#routing = new SshRouting(ssh, credentials, this.#storage, signal);
 	}
 
 	async list(): Promise<ConnectionCatalog> {
@@ -65,8 +50,16 @@ export class Connections implements ConnectionsApi {
 	}
 
 	async listWithRevision() {
+		this.#signal.throwIfAborted();
 		const revision = this.#revision;
-		return { ...(await this.list()), revision };
+		const read = (this.#catalogRead ??= this.list());
+		try {
+			const catalog = await read;
+			this.#signal.throwIfAborted();
+			return { ...catalog, revision };
+		} finally {
+			if (this.#catalogRead === read) this.#catalogRead = undefined;
+		}
 	}
 
 	async get(id: string): Promise<Connection | undefined> {
@@ -74,6 +67,60 @@ export class Connections implements ConnectionsApi {
 		const value = await this.#storage.get(id);
 		this.#signal.throwIfAborted();
 		return value;
+	}
+
+	dialSsh(connection: Connection, options: ConnectionSshDialOptions): Promise<ConnectionSshDialResult> {
+		return this.#routing.dial(connection, options);
+	}
+
+	async testSsh(input: ConnectionTestInput, signal: AbortSignal): Promise<ConnectionTestResult> {
+		const {
+			connection,
+			connectionId: id,
+			credential,
+			targetFingerprint,
+			jumpHostFingerprints,
+			rememberJumpHosts,
+		} = input;
+		const start = performance.now();
+		let observed: string | undefined;
+		try {
+			const opened = await this.#routing.dial(
+				{ ...connection, id },
+				{
+					signal,
+					jumpHostFingerprints,
+
+					hostVerifier(key) {
+						observed = fingerprint(key);
+						return observed === targetFingerprint;
+					},
+				},
+				{ credential, rememberJumpHosts },
+			);
+			const durationMs = Math.round(performance.now() - start);
+			await opened.connection.close();
+			signal.throwIfAborted();
+			return { ok: true, durationMs };
+		} catch (cause) {
+			signal.throwIfAborted();
+			this.#signal.throwIfAborted();
+			if (!(cause instanceof ConnectionDialError)) throw cause;
+			if (cause.stage === 'target' && cause.code === 'SSH_HOST_KEY_REJECTED' && observed) {
+				return {
+					ok: false,
+					issue: {
+						...cause.issue,
+						code: targetFingerprint
+							? 'CONNECTIONS_TARGET_HOST_KEY_CHANGED'
+							: 'CONNECTIONS_TARGET_HOST_KEY_CONFIRM',
+						fingerprint: observed,
+						previousFingerprint: targetFingerprint,
+					},
+				};
+			}
+			return { ok: false, issue: cause.issue };
+		}
 	}
 
 	create(input: ConnectionInput, signal?: AbortSignal): Promise<Connection> {
@@ -84,13 +131,19 @@ export class Connections implements ConnectionsApi {
 		return this.#save(id, input, true, signal);
 	}
 
-	async remove(id: string, signal?: AbortSignal): Promise<void> {
-		this.#assertActive(signal);
+	remove(id: string, signal?: AbortSignal): Promise<void> {
 		const lifetime = signal ? AbortSignal.any([this.#signal, signal]) : this.#signal;
-		await this.#credentials.withReference('@nexus-terminal/connections', id, null, async () => {
-			if (!(await this.#storage.remove(id, lifetime))) throw new ConnectionError('CONNECTIONS_NOT_FOUND');
+		return this.#write(lifetime, async () => {
+			await this.#withReferences(
+				id,
+				null,
+				null,
+				async () => {
+					if (!(await this.#storage.remove(id, lifetime))) throw new ConnectionError('CONNECTIONS_NOT_FOUND');
+				},
+				lifetime,
+			);
 		});
-		this.#changed();
 	}
 
 	async removeTag(id: string, signal?: AbortSignal): Promise<void> {
@@ -100,24 +153,67 @@ export class Connections implements ConnectionsApi {
 		this.#changed();
 	}
 
-	async #save(id: string, input: ConnectionInput, updating: boolean, signal?: AbortSignal): Promise<Connection> {
-		this.#assertActive(signal);
-		const parsed = ConnectionInputSchema.safeParse(input);
-		if (!parsed.success) throw new ConnectionError('CONNECTIONS_INVALID_REQUEST');
+	#save(id: string, input: ConnectionInput, updating: boolean, signal?: AbortSignal): Promise<Connection> {
 		const lifetime = signal ? AbortSignal.any([this.#signal, signal]) : this.#signal;
-		const saved = await this.#credentials.withReference(
-			'@nexus-terminal/connections',
-			id,
-			parsed.data.credentialId,
-			async () => {
-				const result = await this.#storage.save(id, parsed.data, updating, lifetime);
-				if (!result) throw new ConnectionError('CONNECTIONS_NOT_FOUND');
-				return result;
-			},
-			lifetime,
-		);
-		this.#changed();
-		return saved;
+		return this.#write(lifetime, async () => {
+			if (updating && !(await this.#storage.exists(id))) throw new ConnectionError('CONNECTIONS_NOT_FOUND');
+			const parsed = ConnectionInputSchema.safeParse(input);
+			if (!parsed.success) throw new ConnectionError('CONNECTIONS_INVALID_REQUEST');
+			const route = parsed.data.route;
+			const proxyId = route?.kind === 'proxy' ? route.credentialId : null;
+			return this.#withReferences(
+				id,
+				parsed.data.credentialId,
+				proxyId,
+				async () => {
+					if (proxyId && (await this.#credentials.get(proxyId))?.type !== 'password')
+						throw new ConnectionError('CONNECTIONS_PROXY_CREDENTIAL_INVALID');
+					const result = await this.#storage.save(id, parsed.data, updating, lifetime);
+					if (!result) throw new ConnectionError('CONNECTIONS_NOT_FOUND');
+					return result;
+				},
+				lifetime,
+			);
+		});
+	}
+
+	async #withReferences<Result>(
+		id: string,
+		credentialId: string | null,
+		proxyId: string | null,
+		save: () => Promise<Result>,
+		signal: AbortSignal,
+	): Promise<Result> {
+		let committed = false;
+		try {
+			return await this.#credentials.withReferences(
+				'@nexus-terminal/connections',
+				[
+					{ key: id, credentialId },
+					{ key: id + '/proxy', credentialId: proxyId },
+				],
+				async () => {
+					const result = await save();
+					committed = true;
+					return result;
+				},
+				signal,
+			);
+		} finally {
+			// The connection transaction can commit before the credential store finishes pruning references.
+			if (committed) this.#changed();
+		}
+	}
+
+	#write<Result>(signal: AbortSignal, operation: () => Promise<Result>): Promise<Result> {
+		try {
+			signal.throwIfAborted();
+			// A reference callback must fail before joining our queue, which may be waiting for credentials.
+			this.#credentials.assertWriteAllowed();
+		} catch (cause) {
+			return Promise.reject(cause);
+		}
+		return this.#writes.run(signal, operation);
 	}
 
 	#assertActive(signal?: AbortSignal): void {
@@ -126,6 +222,7 @@ export class Connections implements ConnectionsApi {
 	}
 
 	#changed(): void {
+		this.#catalogRead = undefined;
 		const revision = ++this.#revision;
 		if (!this.#signal.aborted) this.#publish(revision);
 	}

@@ -10,16 +10,11 @@ import {
 	randomNonce,
 	randomPKCECodeVerifier,
 	randomState,
+	type ClientAuth,
 	type Configuration,
 } from 'openid-client';
 import { HttpFailure } from 'nexus-terminal/node';
 import { OidcHttpsUrlSchema, OidcSubjectSchema, type OidcBindingInput } from '../shared/oidc-http-types.js';
-
-const authentication = {
-	client_secret_basic: ClientSecretBasic,
-	client_secret_post: ClientSecretPost,
-	none: None,
-};
 
 export interface OidcAuthorization {
 	readonly state: string;
@@ -29,10 +24,23 @@ export interface OidcAuthorization {
 	readonly redirectUri: string;
 }
 
-export async function discoverOidc(config: OidcBindingInput, secret?: string): Promise<Configuration> {
+export async function discoverOidc(
+	config: OidcBindingInput,
+	readSecret: () => Promise<string>,
+): Promise<Configuration> {
 	try {
 		const issuer = new URL(config.issuer);
-		const client = await discovery(issuer, config.clientId, undefined, authentication[config.authMethod](secret), {
+		const method = config.authMethod;
+		const auth: ClientAuth =
+			method === 'none'
+				? None()
+				: async (...args) => {
+						const secret = await readSecret();
+						const authenticate =
+							method === 'client_secret_basic' ? ClientSecretBasic(secret) : ClientSecretPost(secret);
+						return authenticate(...args);
+					};
+		const client = await discovery(issuer, config.clientId, undefined, auth, {
 			timeout: 10,
 			execute: [enableNonRepudiationChecks],
 		});

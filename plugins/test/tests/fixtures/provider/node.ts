@@ -1,4 +1,4 @@
-import { HttpFailure, type AuthMethodRoute, type PluginModuleApi } from 'nexus-terminal/node';
+import { HttpFailure, type AuthMethodRoute, type PluginModuleApi, type PluginServicesApi } from 'nexus-terminal/node';
 import { z } from 'zod';
 import { EmptySchema } from '../../../src/sdk-fixture-types.js';
 
@@ -8,7 +8,7 @@ const finishOutput = z.strictObject({ ok: z.literal(true) });
 export const activate: PluginModuleApi['activate'] = (context) => {
 	context.provide('fixture', {
 		read: () => 'node-provider',
-	});
+	} satisfies PluginServicesApi['@nexus-terminal/test-provider']['fixture']);
 
 	const token = process.env.NEXUS_SDK_FIXTURE_TOKEN;
 	if (token && context.authMethods) {

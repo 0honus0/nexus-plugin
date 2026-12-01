@@ -12,22 +12,52 @@ const imageTypes = new Map([
 	['avif', 'image/avif'],
 ]);
 const languages: Readonly<Record<string, string>> = {
+	bat: 'bat',
+	c: 'cpp',
+	cc: 'cpp',
+	cxx: 'cpp',
+	cmd: 'bat',
+	conf: 'ini',
+	cpp: 'cpp',
+	cs: 'csharp',
 	css: 'css',
+	dockerfile: 'dockerfile',
+	go: 'go',
+	h: 'cpp',
+	hpp: 'cpp',
 	html: 'html',
 	htm: 'html',
+	ini: 'ini',
+	java: 'java',
 	js: 'javascript',
 	mjs: 'javascript',
 	cjs: 'javascript',
+	jsx: 'javascript',
 	json: 'json',
+	less: 'less',
+	php: 'php',
 	py: 'python',
+	rb: 'ruby',
+	rs: 'rust',
+	scss: 'scss',
+	sh: 'shell',
+	bash: 'shell',
+	zsh: 'shell',
+	sql: 'sql',
 	ts: 'typescript',
 	mts: 'typescript',
+	tsx: 'typescript',
+	xml: 'xml',
+	yaml: 'yaml',
+	yml: 'yaml',
 };
 const gbExtensions = new Set(['gbk', 'gb2312', 'gb18030']);
 
 export type PreviewFormat =
 	| { kind: 'text' | 'markdown' | 'csv'; maxBytes: number; language: string; encodingHint?: TextEncoding }
-	| { kind: 'image' | 'pdf'; maxBytes: number; mime: string };
+	| { kind: 'image' | 'pdf'; maxBytes: number; mime: string }
+	| { kind: 'docx'; maxBytes: number }
+	| { kind: 'spreadsheet'; maxBytes: number; extension: 'xls' | 'xlsx' };
 
 export function previewFormat(name: string): PreviewFormat {
 	const normalized = name.toLowerCase();
@@ -36,6 +66,8 @@ export function previewFormat(name: string): PreviewFormat {
 	const mime = imageTypes.get(extension);
 	if (mime) return { kind: 'image', maxBytes: 16 * MiB, mime };
 	if (extension === 'pdf') return { kind: 'pdf', maxBytes: 20 * MiB, mime: 'application/pdf' };
+	if (extension === 'docx') return { kind: 'docx', maxBytes: 20 * MiB };
+	if (extension === 'xls' || extension === 'xlsx') return { kind: 'spreadsheet', maxBytes: 10 * MiB, extension };
 	if (extension === 'md' || extension === 'markdown')
 		return { kind: 'markdown', maxBytes: 2 * MiB, language: 'markdown' };
 	if (extension === 'csv' || extension === 'tsv') return { kind: 'csv', maxBytes: 2 * MiB, language: 'text' };
@@ -49,6 +81,11 @@ export function previewFormat(name: string): PreviewFormat {
 	return {
 		kind: 'text',
 		maxBytes: 2 * MiB,
-		language: Object.hasOwn(languages, extension) ? languages[extension] : 'text',
+		language:
+			normalized === 'dockerfile'
+				? 'dockerfile'
+				: Object.hasOwn(languages, extension)
+					? languages[extension]
+					: 'text',
 	};
 }

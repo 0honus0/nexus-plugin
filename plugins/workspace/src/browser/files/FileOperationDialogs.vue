@@ -1,9 +1,12 @@
 <script setup lang="ts">
-	import { computed } from 'vue';
+	import { computed, nextTick, useTemplateRef } from 'vue';
 	import { Folder, ChevronUp, Search } from '@lucide/vue';
 	import { UiButton, UiDialog, UiInput, UiField, UiSelect } from 'nexus-terminal/browser/ui';
+	import { ListboxContent, ListboxItem, ListboxRoot, ListboxVirtualizer } from 'reka-ui';
 	import type { WorkspaceI18n } from '../workspace-i18n';
 	import type { FileOperations } from './use-file-operations';
+	import SendTargetPicker from './SendTargetPicker.vue';
+	import { SendMethodSchema } from '../../shared/workspace-transfer-types';
 	const props = defineProps<{
 		operations: FileOperations;
 		busy: boolean;
@@ -22,19 +25,52 @@
 				: 'filesMenu.' + (s.kind ?? 'permissions'),
 		),
 	);
+	const description = computed(() => {
+		if (s.kind === 'remove') return t('filesMenu.removeHint', { count: s.entries.length });
+		if (s.kind === 'permissions' && s.entries.some((entry) => entry.kind === 'link'))
+			return t('filesMenu.linkPermissionsHint');
+	});
 	const rows = ['owner', 'group', 'others'] as const,
 		columns = ['read', 'write', 'execute'] as const;
 	const mode = computed(() => parseInt(s.mode, 8) || 0);
+	const directoryList = useTemplateRef<HTMLElement>('directoryList');
+	const directoryRowHeight = 42;
+	const sendMethods = computed(() =>
+		SendMethodSchema.options.map((value) => ({
+			value,
+			label: value === 'auto' ? t('filesMenu.automaticMethod') : value === 'sftp' ? 'SFTP' : value,
+		})),
+	);
+
+	function setSendMethod(value: string | undefined) {
+		const result = SendMethodSchema.safeParse(value);
+		if (result.success) s.method = result.data;
+	}
 
 	function toggle(bit: number) {
 		s.mode = (mode.value ^ bit).toString(8).padStart(3, '0');
+	}
+
+	async function browse(destination = s.destination) {
+		if (props.busy || s.reading) return;
+		const origin = document.activeElement;
+		const previous = s.directories;
+		await props.operations.browse(destination);
+		await nextTick();
+		// A new path remounts the list. Restore focus unless the user moved it during the request.
+		if (
+			s.browsing &&
+			s.directories !== previous &&
+			(document.activeElement === origin || document.activeElement === document.body)
+		)
+			directoryList.value?.focus({ preventScroll: true });
 	}
 </script>
 <template>
 	<UiDialog
 		:open="!!s.kind && !s.overwrite && !connectingDestination"
 		:title="title"
-		:description="s.kind === 'remove' ? t('filesMenu.removeHint', { count: s.entries.length }) : undefined"
+		:description="description"
 		:close-label="t('close')"
 		:show-close="!busy"
 		:close-on-escape="!busy"
@@ -86,20 +122,29 @@
 					></template>
 				</div>
 			</template>
-			<UiField v-if="s.kind === 'send'" :label="t('filesMenu.server')" v-slot="field"
-				><UiSelect
-					v-model="s.server"
-					:id="field.id"
-					:options="operations.servers.value"
-					:disabled="busy"
-					@update:model-value="s.browsing = false"
-			/></UiField>
+			<SendTargetPicker
+				v-if="s.kind === 'send'"
+				v-model="s.targets"
+				:targets="operations.servers.value"
+				:busy="busy"
+				:i18n="i18n"
+			/>
 			<UiButton
-				v-if="s.kind === 'send' && s.server && !operations.destinationSession.value"
+				v-if="s.kind === 'send' && s.targets.length === 1 && !operations.destinationSession.value"
+				appearance="ghost"
 				:disabled="busy"
 				@click="operations.connect()"
-				>{{ t('filesMenu.connect') }}</UiButton
+				>{{ t('filesMenu.connectToBrowse') }}</UiButton
 			>
+			<UiField v-if="s.kind === 'send'" :label="t('filesMenu.sendMethod')" v-slot="field">
+				<UiSelect
+					:id="field.id"
+					:model-value="s.method"
+					:options="sendMethods"
+					:disabled="busy"
+					@update:model-value="setSendMethod"
+				/>
+			</UiField>
 			<template v-if="s.kind === 'extract' || s.kind === 'send'">
 				<UiField :label="t('filesMenu.destination')" v-slot="field"
 					><div class="workspace-directory-input">
@@ -107,24 +152,51 @@
 							:aria-label="t('filesMenu.browse')"
 							:loading="s.reading"
 							:disabled="busy || (s.kind === 'send' && !operations.destinationSession.value)"
-							@click="operations.browse()"
+							@click="browse()"
 							><Search :size="16"
 						/></UiButton></div
 				></UiField>
 				<div v-if="s.browsing" class="workspace-directory-picker">
 					<UiButton
 						appearance="ghost"
+						:aria-label="t('filesMenu.parentFolder')"
+						:title="t('filesMenu.parentFolder')"
 						:disabled="busy || s.reading || s.destination === '/'"
-						@click="operations.browse(s.destination.replace(/\/[^/]+\/?$/, '') || '/')"
-						><ChevronUp :size="16" />..</UiButton
-					><UiButton
-						v-for="entry in s.directories"
-						:key="entry.path"
-						appearance="ghost"
-						:disabled="busy || s.reading"
-						@click="operations.browse(entry.path)"
-						><Folder :size="16" />{{ entry.name }}</UiButton
+						@click="browse(s.destination.replace(/\/[^/]+\/?$/, '') || '/')"
 					>
+						<ChevronUp :size="16" aria-hidden="true" />..
+					</UiButton>
+					<ListboxRoot :key="s.destination" :disabled="busy || s.reading">
+						<ListboxContent as-child :aria-label="t('filesMenu.subfolders')" :aria-busy="s.reading">
+							<div
+								ref="directoryList"
+								class="workspace-directory-list"
+								:style="{ '--workspace-directory-row-height': directoryRowHeight + 'px' }"
+							>
+								<ListboxVirtualizer
+									v-if="s.directories.length"
+									:options="s.directories"
+									:estimate-size="directoryRowHeight"
+									:overscan="5"
+									:text-content="(entry) => entry.name"
+									v-slot="{ option }"
+								>
+									<ListboxItem
+										class="workspace-directory-option"
+										:value="option.path"
+										:title="option.name"
+										@select.prevent="browse(option.path)"
+									>
+										<Folder :size="16" aria-hidden="true" />
+										<span>{{ option.name }}</span>
+									</ListboxItem>
+								</ListboxVirtualizer>
+								<ListboxItem v-else value="" disabled class="workspace-directory-option">
+									{{ t('filesMenu.noSubfolders') }}
+								</ListboxItem>
+							</div>
+						</ListboxContent>
+					</ListboxRoot>
 				</div>
 			</template>
 			<UiField
@@ -145,7 +217,7 @@
 				:loading="busy"
 				:disabled="!operations.valid.value"
 				@click="operations.save()"
-				>{{ t(s.kind === 'remove' ? 'remove' : 'save') }}</UiButton
+				>{{ t(s.kind === 'remove' ? 'remove' : s.kind === 'send' ? 'filesMenu.sendAction' : 'save') }}</UiButton
 			></template
 		>
 	</UiDialog>
@@ -203,13 +275,50 @@
 	.workspace-directory-picker {
 		display: flex;
 		flex-direction: column;
-		max-height: 220px;
-		overflow: auto;
 		border: 1px solid var(--ui-border);
 		border-radius: 10px;
 		padding: 4px;
 	}
 	.workspace-directory-picker .ui-button {
 		justify-content: flex-start;
+	}
+	.workspace-directory-list {
+		max-block-size: 176px;
+		min-inline-size: 0;
+		overflow: auto;
+		overscroll-behavior: contain;
+	}
+	.workspace-directory-option {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		box-sizing: border-box;
+		width: 100%;
+		height: var(--workspace-directory-row-height);
+		padding-inline: 10px;
+		border-radius: var(--ui-radius, 8px);
+		color: var(--ui-text);
+		font-size: 13px;
+		cursor: pointer;
+	}
+	.workspace-directory-option svg {
+		flex: none;
+	}
+	.workspace-directory-option span {
+		min-inline-size: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.workspace-directory-option:not([data-disabled]):is(:hover, [data-highlighted]) {
+		background: color-mix(in srgb, var(--ui-primary) 13%, transparent);
+	}
+	.workspace-directory-option:focus-visible {
+		outline: 2px solid var(--ui-primary);
+		outline-offset: -2px;
+	}
+	.workspace-directory-option[data-disabled] {
+		color: var(--ui-muted);
+		cursor: default;
 	}
 </style>

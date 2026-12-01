@@ -109,15 +109,18 @@ it('binds an account before configuration and accepts only a valid signature for
 
 	const startUrl = host.origin + path + '/binding/start';
 	const finishUrl = host.origin + path + '/binding/finish';
-	const started = await page.request.post(startUrl, {
-		data: {
-			issuer: provider.issuer,
-			clientId: provider.clientId,
-			clientSecret: provider.secret,
-			origin: host.origin,
-			authMethod: 'client_secret_basic',
-		},
+	const config = {
+		issuer: provider.issuer,
+		clientId: provider.clientId,
+		clientSecret: provider.secret,
+		origin: host.origin,
+		authMethod: 'client_secret_basic',
+	};
+	const unverified = await page.request.put(host.origin + path + '/configuration', {
+		data: { ...config, subject: provider.ownerSubject },
 	});
+	expect(unverified.status()).toBe(404);
+	const started = await page.request.post(startUrl, { data: config });
 	const { transaction } = OidcBindingAuthorizationSchema.parse(await started.json());
 	const wrongState = await page.request.post(finishUrl, { data: { transaction, query: '?state=wrong&code=unused' } });
 	expect(wrongState.status()).toBe(400);
@@ -138,6 +141,7 @@ it('binds an account before configuration and accepts only a valid signature for
 	const saved = await host.json(path + '/configuration');
 	expect(saved).not.toHaveProperty('config.clientSecret');
 	expect(OidcStatusSchema.parse(saved).config?.subject).toBe(provider.ownerSubject);
+	const discoveriesBeforeReload = provider.discoveries;
 	await reload(host, id);
 
 	expect((await page.request.post(host.origin + '/api/auth/logout', { data: {} })).ok()).toBe(true);
@@ -171,5 +175,6 @@ it('binds an account before configuration and accepts only a valid signature for
 	const replay = await page.request.get(acceptedResponse.url(), { maxRedirects: 0 });
 	expect(replay.headers().location).toBe('/login?oidc=failed');
 	expect(provider.tokensIssued).toBe(4);
+	expect(provider.discoveries - discoveriesBeforeReload).toBe(1);
 	expect(errors).toEqual([]);
 }, 60_000);

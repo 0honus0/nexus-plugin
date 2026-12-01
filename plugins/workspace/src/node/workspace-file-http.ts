@@ -10,12 +10,14 @@ import {
 	FilePermissionsSchema,
 	FileRemoveSchema,
 	FileTransferSchema,
+	SendFilesSchema,
 	TerminalDirectorySchema,
 } from '../shared/workspace-file-operation-types';
-import { DirectorySchema, FileSearchResultSchema } from '../shared/workspace-file-types';
+import { DirectorySchema, FileEntrySchema, FileSearchResultSchema } from '../shared/workspace-file-types';
 import { FileDownloadQuerySchema, FileUploadHeadersSchema } from '../shared/workspace-transfer-http-types';
 import { TransferTaskSchema } from '../shared/workspace-transfer-types';
 import { selectDownloadRange } from './workspace-download-range';
+import { registerWorkspaceTreeHttp } from './workspace-tree-http';
 import { WorkspaceError } from './workspace-error';
 import type { WorkspaceService } from './workspace-service';
 
@@ -29,6 +31,8 @@ const getSessionsIdTerminalDirectoryInput = z.object({ id: z.uuid() });
 const postSessionsIdTerminalDirectoryInput = TerminalDirectorySchema.safeExtend({ id: z.uuid() });
 
 const postSessionsIdFilesTransferInput = FileTransferSchema.safeExtend({ id: z.uuid() });
+
+const postSessionsIdFilesSendInput = SendFilesSchema.safeExtend({ id: z.uuid() });
 
 const postSessionsIdFilesPermissionsInput = FilePermissionsSchema.safeExtend({ id: z.uuid() });
 
@@ -50,6 +54,7 @@ export function registerWorkspaceFilesHttp(
 	log: PluginLogApi,
 	lifetime: PluginScopeApi,
 ): void {
+	registerWorkspaceTreeHttp(http, service, log, lifetime);
 	http.register([
 		{
 			method: 'get',
@@ -61,7 +66,7 @@ export function registerWorkspaceFilesHttp(
 
 			handler: (input: z.output<typeof getSessionsIdTerminalDirectoryInput>, signal: AbortSignal) =>
 				workspaceHttp(log, signal, async () => {
-					return service.sessionFiles(input.id).directory.read(signal);
+					return service.terminalDirectory(input.id).read(signal);
 				}),
 		},
 		{
@@ -75,7 +80,7 @@ export function registerWorkspaceFilesHttp(
 			handler: (input: z.output<typeof postSessionsIdTerminalDirectoryInput>, signal: AbortSignal) =>
 				workspaceHttp(log, signal, async () => {
 					const { path } = input;
-					return service.sessionFiles(input.id).directory.change(path, signal);
+					return service.terminalDirectory(input.id).change(path, signal);
 				}),
 		},
 		{
@@ -88,8 +93,21 @@ export function registerWorkspaceFilesHttp(
 
 			handler: (input: z.output<typeof postSessionsIdFilesTransferInput>, signal: AbortSignal) =>
 				workspaceHttp(log, signal, async () => {
-					return service.startFileTransfer(input.id, input);
+					return service.startFileTransfer(input.id, input, signal);
 				}),
+		},
+		{
+			method: 'post',
+			path: '/sessions/:id/files/send',
+			input: postSessionsIdFilesSendInput,
+			output: z.object({ tasks: z.array(TransferTaskSchema) }),
+			status: 202,
+			lifetime,
+
+			handler: ({ id, ...input }: z.output<typeof postSessionsIdFilesSendInput>, signal: AbortSignal) =>
+				workspaceHttp(log, signal, async () => ({
+					tasks: await service.startSavedFileTransfer(id, input, signal),
+				})),
 		},
 		{
 			method: 'post',
@@ -134,8 +152,14 @@ export function registerWorkspaceFilesHttp(
 					const { id, ...body } = input;
 					const session = service.sessionFiles(id);
 					if (!input.overwrite) {
-						const parent = await session.files.list(posix.dirname(input.destination), signal);
-						if (parent.entries.some((entry) => entry.name === posix.basename(input.destination)))
+						const name = posix.basename(input.destination);
+						if (
+							await session.files.hasDirectoryMatch(
+								posix.dirname(input.destination),
+								(entry) => entry === name,
+								signal,
+							)
+						)
 							throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
 					}
 					const task = service.transfers.start(
@@ -207,6 +231,17 @@ export function registerWorkspaceFilesHttp(
 					const files = service.files(input.id);
 					return files.list(input.path, signal);
 				}),
+		},
+		{
+			method: 'get',
+			path: '/sessions/:id/files/resolve',
+			input: getSessionsIdDirectoryInput,
+			output: FileEntrySchema,
+			status: 200,
+			lifetime,
+
+			handler: (input: z.output<typeof getSessionsIdDirectoryInput>, signal: AbortSignal) =>
+				workspaceHttp(log, signal, () => service.files(input.id).resolveEntry(input.path, signal)),
 		},
 		{
 			method: 'get',
@@ -318,7 +353,7 @@ export function registerWorkspaceFilesHttp(
 
 			handler: (input: z.output<typeof getSessionsIdFileInput>, context: HttpStreamContext) =>
 				workspaceHttp(log, context.signal, async () => {
-					const { id, path, taskId, batchId, size, overwrite, expectedHash } = input;
+					const { id, path, taskId, batchId, size, overwrite, expectedHash, conflict } = input;
 					const session = service.sessionFiles(id);
 					if (!context.body) throw new WorkspaceError('WORKSPACE_INVALID_REQUEST', 415);
 					const headers = FileUploadHeadersSchema.safeParse(context.headers);
@@ -328,6 +363,11 @@ export function registerWorkspaceFilesHttp(
 						throw new WorkspaceError('WORKSPACE_INVALID_REQUEST', 400);
 					if (size !== undefined && declared !== size)
 						throw new WorkspaceError('WORKSPACE_TRANSFER_SIZE_MISMATCH', 400);
+					if (
+						conflict &&
+						(!taskId || !batchId || expectedHash || (overwrite === 'true' && conflict === 'skip'))
+					)
+						throw new WorkspaceError('WORKSPACE_INVALID_REQUEST', 400);
 					const body = context.body;
 					const task = service.transfers.start(
 						{
@@ -351,8 +391,13 @@ export function registerWorkspaceFilesHttp(
 								declared,
 								overwrite === 'true',
 								expectedHash,
+								conflict === 'skip',
 							),
-						{ signal: context.signal },
+						{
+							signal: context.signal,
+							resumeUpload: !!conflict,
+							awaitConflict: conflict === 'prompt' && overwrite !== 'true',
+						},
 					);
 					await task.done;
 					await context.reply({ status: 204 });

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { expect } from '@playwright/test';
+import { extendPluginActivation } from '../../test/tests/browser-checks.js';
 import { startBrowser } from '../../test/tests/browser-session.js';
 import { manager as packageManager, pluginFixture, startHost } from '../../test/tests/host.js';
 import { ConnectionSchema } from '../../connections/src/shared/connection-types.js';
@@ -31,6 +32,25 @@ test('packaged desktop registers a launcher and opens the saved VNC profile', { 
 
 	const browser = await startBrowser(resources, host.origin, { locale: 'en-US' });
 	const { page, origin: url } = browser;
+	await extendPluginActivation(
+		page,
+		pluginId,
+		`
+			const cancel = context.use({ connections: ['@nexus-terminal/connections', 'connections'] }, ({ plugin, onDispose }) => {
+				const probe = (id) => { document.documentElement.dataset.desktopProbe = id; };
+				const first = plugin.connections.registerDesktopOpener(probe);
+				const last = plugin.connections.registerDesktopOpener(probe);
+				first();
+				first();
+				document.documentElement.dataset.desktopProbe = 'ready';
+				onDispose(() => {
+					last();
+					delete document.documentElement.dataset.desktopProbe;
+				});
+			});
+			window.addEventListener('cancel-desktop-probe', cancel, { once: true, signal: context.signal });
+		`,
+	);
 	const viewFailures: string[] = [];
 	page.on('console', (message) => {
 		if (message.text().includes('PLUGIN_VIEW_FAILED')) viewFailures.push(message.text());
@@ -41,9 +61,16 @@ test('packaged desktop registers a launcher and opens the saved VNC profile', { 
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 	await page.getByRole('button', { name: 'Connections', exact: true }).last().click();
 	const manager = page.getByRole('region', { name: 'Connections', exact: true }).first();
+	const launch = manager.getByRole('button', { name: 'Open remote desktop · ' + profile.name, exact: true });
+	const html = page.locator('html');
+	await expect(html).toHaveAttribute('data-desktop-probe', 'ready');
+	await launch.click();
+	await expect(html).toHaveAttribute('data-desktop-probe', profile.id);
+	await page.evaluate(() => window.dispatchEvent(new Event('cancel-desktop-probe')));
+	await expect(html).not.toHaveAttribute('data-desktop-probe');
 	await page.clock.install();
 	await page.route('**' + base + '/sessions', () => undefined);
-	await manager.getByRole('button', { name: 'Open remote desktop · ' + profile.name, exact: true }).click();
+	await launch.click();
 	const desktop = page.getByRole('region', { name: 'Remote Desktop', exact: true });
 	await expect(desktop.getByRole('combobox', { name: 'Saved desktop' })).toContainText(profile.name);
 	await expect(desktop.getByRole('status')).toHaveText('Connecting…');
@@ -62,5 +89,8 @@ test('packaged desktop registers a launcher and opens the saved VNC profile', { 
 	};
 	await host.operation(packageManager + '/reload', { pluginId, impactRevision: impact.revision });
 	await expect(desktop).toHaveCount(0);
+	await expect(html).toHaveAttribute('data-desktop-probe', 'ready');
+	await launch.click();
+	await expect(html).toHaveAttribute('data-desktop-probe', profile.id);
 	assert.deepEqual(viewFailures, []);
 });

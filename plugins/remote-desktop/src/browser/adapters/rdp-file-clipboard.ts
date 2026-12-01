@@ -24,242 +24,252 @@ function isFileInfo(value: unknown): value is FileInfo {
 	);
 }
 
-export function createRdpFileClipboard(options: { onFailure(cause: unknown): void; paste(): void }) {
-	let closed = false;
-	let revision = 0;
-	let localFiles = false;
-	let pasteOnAccept = false;
-	let uploadAwaited = false;
-	let uploadFileCount = 0;
-	const uploadFailures: unknown[] = [];
-	const completedUploads = new Set<number>();
-	let upload: RemoteDesktopFileClipboardState['upload'] = null;
-	const files = new Map<string, { info: FileInfo; index: number }>();
-	const downloads = new Map<string, RemoteDesktopClipboardProgress>();
-	const downloadIds = new Map<number, string>();
-	const uploaded = new Map<number, number>();
-	const tasks = new Set<Promise<unknown>>();
-	const listeners = new Set<(state: RemoteDesktopFileClipboardState) => void>();
-	// No persistent browser files: the upstream provider owns and releases in-memory chunks.
-	const provider = new RdpFileTransferProvider({ storageBackend: 'blob' });
+export class RdpFileClipboard implements RemoteDesktopFileClipboard {
+	private closed = false;
+	private revision = 0;
+	private localFiles = false;
+	private pasteOnAccept = false;
+	private uploadAwaited = false;
+	private uploadFileCount = 0;
+	private readonly uploadFailures: unknown[] = [];
+	private readonly completedUploads = new Set<number>();
+	private uploadProgress: RemoteDesktopFileClipboardState['upload'] = null;
+	private readonly files = new Map<string, { info: FileInfo; index: number }>();
+	private readonly downloads = new Map<string, RemoteDesktopClipboardProgress>();
+	private readonly downloadIds = new Map<number, string>();
+	private readonly uploaded = new Map<number, number>();
+	private readonly tasks = new Set<Promise<unknown>>();
+	private readonly listeners = new Set<(state: RemoteDesktopFileClipboardState) => void>();
+	private readonly provider = new RdpFileTransferProvider({ storageBackend: 'blob' });
 
-	const publish = () => {
-		if (closed) return;
-		for (const listener of listeners) {
+	constructor(private readonly options: { onFailure(cause: unknown): void; paste(): void }) {
+		this.provider.on('files-available', (incoming) => {
+			if (this.closed) return;
+			this.clearRemoteFiles();
+			if (!incoming.every(isFileInfo)) {
+				this.options.onFailure(new RemoteDesktopFailure('protocol_failure', 'confirmed'));
+				return;
+			}
+			incoming.forEach((info, index) => {
+				this.files.set(`${this.revision}:${index}`, {
+					index,
+					info: {
+						name: info.name,
+						size: info.size,
+						lastModified: info.lastModified,
+						path: info.path,
+						isDirectory: info.isDirectory,
+					},
+				});
+			});
+			this.publish();
+		});
+		this.provider.on('upload-progress', (progress) => {
+			if (this.closed || !this.uploadProgress) return;
+			this.uploaded.set(progress.fileIndex, progress.bytesTransferred);
+			this.uploadProgress.transferred = Array.from(this.uploaded.values()).reduce((sum, bytes) => sum + bytes, 0);
+			this.uploadProgress.waiting = false;
+			this.publish();
+		});
+		this.provider.on('upload-batch-started', (_, selected) => {
+			if (this.closed) return;
+			this.uploaded.clear();
+			this.uploadFailures.length = 0;
+			this.completedUploads.clear();
+			this.uploadFileCount = selected.filter((file) => !file.isDirectory).length;
+			this.localFiles = true;
+			this.uploadProgress = {
+				transferred: 0,
+				total: selected.reduce((sum, file) => sum + file.size, 0),
+				waiting: true,
+			};
+			this.publish();
+		});
+		this.provider.on('upload-complete', (_, index) => {
+			if (this.closed) return;
+			this.completedUploads.add(index);
+			if (!this.uploadAwaited && this.completedUploads.size >= this.uploadFileCount) this.uploadProgress = null;
+			this.publish();
+		});
+		this.provider.on('error', (failure) => {
+			if (this.closed || failure.direction !== 'upload') return;
+			this.uploadFailures.push(failure);
+			this.localFiles = false;
+			if (failure.fileIndex !== undefined) this.completedUploads.add(failure.fileIndex);
+			if (!this.uploadAwaited) {
+				if (failure.fileIndex === undefined || this.completedUploads.size >= this.uploadFileCount)
+					this.uploadProgress = null;
+				this.options.onFailure(new RemoteDesktopFailure('input_failed', 'unknown', { cause: failure }));
+			}
+			this.publish();
+		});
+		this.provider.on('download-progress', (progress) => {
+			const id = this.downloadIds.get(progress.transferId);
+			if (this.closed || !id || !this.downloads.has(id)) return;
+			this.downloads.set(id, { transferred: progress.bytesTransferred, total: progress.totalBytes });
+			this.publish();
+		});
+		this.provider.on('format-list-response', (accepted) => {
+			if (this.closed || !this.pasteOnAccept) return;
+			this.pasteOnAccept = false;
+			if (accepted) this.options.paste();
+		});
+	}
+
+	private publish() {
+		if (this.closed) return;
+		for (const listener of this.listeners) {
 			listener({
-				canUpload: !uploadAwaited,
-				files: Array.from(files, ([id, { info }]) => ({
+				canUpload: !this.uploadAwaited,
+				files: Array.from(this.files, ([id, { info }]) => ({
 					id,
 					name: info.name,
 					path: info.path ?? '',
 					size: info.size,
 					isDirectory: info.isDirectory === true,
 				})),
-				upload: upload
-					? { transferred: upload.transferred, total: upload.total, waiting: upload.waiting }
+				upload: this.uploadProgress
+					? {
+							transferred: this.uploadProgress.transferred,
+							total: this.uploadProgress.total,
+							waiting: this.uploadProgress.waiting,
+						}
 					: null,
-				downloads: Array.from(downloads, ([id, progress]) => ({
+				downloads: Array.from(this.downloads, ([id, progress]) => ({
 					id,
 					transferred: progress.transferred,
 					total: progress.total,
 				})),
 			});
 		}
-	};
+	}
 
-	const track = async <T>(task: Promise<T>): Promise<T> => {
-		tasks.add(task);
+	private async track<T>(task: Promise<T>): Promise<T> {
+		this.tasks.add(task);
 		try {
 			return await task;
 		} finally {
-			tasks.delete(task);
+			this.tasks.delete(task);
 		}
-	};
+	}
 
-	const clearRemoteFiles = () => {
-		revision += 1;
-		files.clear();
-		localFiles = false;
-		publish();
-	};
+	clearRemoteFiles() {
+		this.revision += 1;
+		this.files.clear();
+		this.localFiles = false;
+		this.publish();
+	}
 
-	provider.on('files-available', (incoming) => {
-		if (closed) return;
-		clearRemoteFiles();
-		if (!incoming.every(isFileInfo)) {
-			options.onFailure(new RemoteDesktopFailure('protocol_failure', 'confirmed'));
-			return;
-		}
-		incoming.forEach((info, index) => {
-			files.set(`${revision}:${index}`, {
-				index,
-				info: {
-					name: info.name,
-					size: info.size,
-					lastModified: info.lastModified,
-					path: info.path,
-					isDirectory: info.isDirectory,
-				},
-			});
-		});
-		publish();
-	});
-	provider.on('upload-progress', (progress) => {
-		if (closed || !upload) return;
-		uploaded.set(progress.fileIndex, progress.bytesTransferred);
-		upload.transferred = Array.from(uploaded.values()).reduce((sum, bytes) => sum + bytes, 0);
-		upload.waiting = false;
-		publish();
-	});
-	provider.on('upload-batch-started', (_, selected) => {
-		if (closed) return;
-		uploaded.clear();
-		uploadFailures.length = 0;
-		completedUploads.clear();
-		uploadFileCount = selected.filter((file) => !file.isDirectory).length;
-		localFiles = true;
-		upload = { transferred: 0, total: selected.reduce((sum, file) => sum + file.size, 0), waiting: true };
-		publish();
-	});
-	provider.on('upload-complete', (_, index) => {
-		if (closed) return;
-		completedUploads.add(index);
-		if (!uploadAwaited && completedUploads.size >= uploadFileCount) upload = null;
-		publish();
-	});
-	provider.on('error', (failure) => {
-		if (closed || failure.direction !== 'upload') return;
-		uploadFailures.push(failure);
-		localFiles = false;
-		if (failure.fileIndex !== undefined) completedUploads.add(failure.fileIndex);
-		if (!uploadAwaited) {
-			if (failure.fileIndex === undefined || completedUploads.size >= uploadFileCount) upload = null;
-			options.onFailure(new RemoteDesktopFailure('input_failed', 'unknown', { cause: failure }));
-		}
-		publish();
-	});
-	provider.on('download-progress', (progress) => {
-		const id = downloadIds.get(progress.transferId);
-		if (closed || !id || !downloads.has(id)) return;
-		downloads.set(id, { transferred: progress.bytesTransferred, total: progress.totalBytes });
-		publish();
-	});
-	provider.on('format-list-response', (accepted) => {
-		if (closed || !pasteOnAccept) return;
-		pasteOnAccept = false;
-		if (accepted) options.paste();
-	});
-
-	const uploadFiles = async (selected: File[], paste = false): Promise<void> => {
-		if (closed || uploadAwaited || selected.length === 0) {
+	async upload(selected: File[], paste = false): Promise<void> {
+		if (this.closed || this.uploadAwaited || selected.length === 0) {
 			throw new RemoteDesktopFailure('input_failed', 'not_dispatched');
 		}
-		clearRemoteFiles();
-		localFiles = true;
-		pasteOnAccept = paste;
-		uploadAwaited = true;
-		uploaded.clear();
-		uploadFailures.length = 0;
-		upload = { transferred: 0, total: selected.reduce((sum, file) => sum + file.size, 0), waiting: true };
-		publish();
+		this.clearRemoteFiles();
+		this.localFiles = true;
+		this.pasteOnAccept = paste;
+		this.uploadAwaited = true;
+		this.uploaded.clear();
+		this.uploadFailures.length = 0;
+		this.uploadProgress = {
+			transferred: 0,
+			total: selected.reduce((sum, file) => sum + file.size, 0),
+			waiting: true,
+		};
+		this.publish();
 		try {
-			await track(provider.uploadFiles(selected).completion);
+			await this.track(this.provider.uploadFiles(selected).completion);
 			// The upstream completion also resolves batches containing failed files; event failures remain authoritative.
-			if (uploadFailures.length) throw new AggregateError(uploadFailures, 'RDP file upload failed');
+			if (this.uploadFailures.length) throw new AggregateError(this.uploadFailures, 'RDP file upload failed');
 		} catch (cause) {
-			localFiles = false;
+			this.localFiles = false;
 			throw new RemoteDesktopFailure('input_failed', 'unknown', { cause });
 		} finally {
-			uploadAwaited = false;
-			pasteOnAccept = false;
-			upload = null;
-			publish();
+			this.uploadAwaited = false;
+			this.pasteOnAccept = false;
+			this.uploadProgress = null;
+			this.publish();
 		}
-	};
+	}
 
-	const capability: RemoteDesktopFileClipboard = {
-		subscribe(listener) {
-			if (!closed) {
-				listeners.add(listener);
-				publish();
+	subscribe(listener: (state: RemoteDesktopFileClipboardState) => void) {
+		if (!this.closed) {
+			this.listeners.add(listener);
+			this.publish();
+		}
+		return () => this.listeners.delete(listener);
+	}
+
+	async download(id: string): Promise<Blob> {
+		const original = this.files.get(id);
+		if (this.closed || !original || original.info.isDirectory || this.downloads.has(id)) {
+			throw new RemoteDesktopFailure('input_failed', 'not_dispatched');
+		}
+		this.downloads.set(id, { transferred: 0, total: original.info.size });
+		this.publish();
+		let transferId: number | null = null;
+		try {
+			const transfer = this.provider.downloadFile(original.info, original.index);
+			transferId = transfer.transferId;
+			this.downloadIds.set(transferId, id);
+			const blob = await this.track(transfer.completion);
+			if (this.closed || this.files.get(id) !== original) {
+				throw new RemoteDesktopFailure('cancelled', 'confirmed');
 			}
-			return () => listeners.delete(listener);
-		},
-
-		upload: (selected) => uploadFiles(selected),
-
-		async download(id) {
-			const original = files.get(id);
-			if (closed || !original || original.info.isDirectory || downloads.has(id)) {
-				throw new RemoteDesktopFailure('input_failed', 'not_dispatched');
+			const expectedSize = this.downloads.get(id)?.total ?? original.info.size;
+			if (expectedSize > 0 && blob.size !== expectedSize) {
+				throw new RemoteDesktopFailure('protocol_failure', 'confirmed');
 			}
-			downloads.set(id, { transferred: 0, total: original.info.size });
-			publish();
-			let transferId: number | null = null;
-			try {
-				const transfer = provider.downloadFile(original.info, original.index);
-				transferId = transfer.transferId;
-				downloadIds.set(transferId, id);
-				const blob = await track(transfer.completion);
-				if (closed || files.get(id) !== original) {
-					throw new RemoteDesktopFailure('cancelled', 'confirmed');
+			return blob;
+		} catch (cause) {
+			if (cause instanceof RemoteDesktopFailure) throw cause;
+			throw new RemoteDesktopFailure('input_failed', 'unknown', { cause });
+		} finally {
+			if (transferId !== null) this.downloadIds.delete(transferId);
+			this.downloads.delete(id);
+			this.publish();
+		}
+	}
+
+	hasFiles(): boolean {
+		return this.localFiles || this.files.size > 0 || this.provider.isUploadInProgress();
+	}
+
+	isUploading(): boolean {
+		return this.provider.isUploadInProgress();
+	}
+
+	getBuilderExtensions() {
+		return this.provider.getBuilderExtensions();
+	}
+
+	setSession(session: Parameters<RdpFileTransferProvider['setSession']>[0]): void {
+		this.provider.setSession({
+			invokeExtension: (extension) => {
+				if (this.closed) {
+					extension.free();
+					// The provider can finish an async write after dispose. Drain it without calling a freed WASM session.
+					return undefined;
 				}
-				const expectedSize = downloads.get(id)?.total ?? original.info.size;
-				if (expectedSize > 0 && blob.size !== expectedSize) {
-					throw new RemoteDesktopFailure('protocol_failure', 'confirmed');
-				}
-				return blob;
-			} catch (cause) {
-				if (cause instanceof RemoteDesktopFailure) throw cause;
-				throw new RemoteDesktopFailure('input_failed', 'unknown', { cause });
-			} finally {
-				if (transferId !== null) downloadIds.delete(transferId);
-				downloads.delete(id);
-				publish();
-			}
-		},
-	};
+				return session.invokeExtension(extension);
+			},
+		});
+	}
 
-	return {
-		capability,
-		upload: uploadFiles,
-		clearRemoteFiles,
+	async settled(): Promise<void> {
+		await Promise.allSettled([...this.tasks]);
+	}
 
-		hasFiles: () => localFiles || files.size > 0 || provider.isUploadInProgress(),
-
-		isUploading: () => provider.isUploadInProgress(),
-
-		getBuilderExtensions: () => provider.getBuilderExtensions(),
-
-		setSession(session: Parameters<RdpFileTransferProvider['setSession']>[0]): void {
-			provider.setSession({
-				invokeExtension(extension) {
-					if (closed) {
-						extension.free();
-						// The provider can finish an async write after dispose. Drain it without calling a freed WASM session.
-						return undefined;
-					}
-					return session.invokeExtension(extension);
-				},
-			});
-		},
-
-		async settled(): Promise<void> {
-			await Promise.allSettled([...tasks]);
-		},
-
-		close(): void {
-			if (closed) return;
-			closed = true;
-			pasteOnAccept = false;
-			listeners.clear();
-			files.clear();
-			downloads.clear();
-			downloadIds.clear();
-			uploaded.clear();
-			completedUploads.clear();
-			uploadFailures.length = 0;
-			provider.dispose();
-		},
-	};
+	close(): void {
+		if (this.closed) return;
+		this.closed = true;
+		this.pasteOnAccept = false;
+		this.listeners.clear();
+		this.files.clear();
+		this.downloads.clear();
+		this.downloadIds.clear();
+		this.uploaded.clear();
+		this.completedUploads.clear();
+		this.uploadFailures.length = 0;
+		this.provider.dispose();
+	}
 }

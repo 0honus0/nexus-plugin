@@ -8,17 +8,20 @@ import {
 	SessionCreateResultSchema,
 	SessionSchema,
 	WorkspaceSessionsTopic,
+	type HostConfirmation,
 	type SessionInfo,
 } from '../shared/workspace-types';
-import { createWorkspaceClient } from './workspace-client';
+import { acceptWorkspaceHost, type WorkspaceHostTrust } from './workspace-host-trust';
+import { WorkspaceClient } from './workspace-client';
 import type { WorkspaceSessionPresentation } from '../shared/workspace-layout-types';
 
 /** View navigation never releases a session. Only close, suspend or view disposal changes ownership. */
 export function useWorkspaceSessions(props: {
 	ctx: PluginContextApi;
 	view: PluginWindowApi;
+	filesOnly?: boolean;
 	hasTransfers?: (id?: string) => boolean;
-	prepareSuspend?: (id: string) => Promise<WorkspaceSessionPresentation | undefined>;
+	prepareSuspend?: (id: string) => WorkspaceSessionPresentation | undefined;
 }) {
 	const connections = shallowRef<ConnectionsClientApi>(),
 		credentials = shallowRef<CredentialsClientApi>(),
@@ -30,14 +33,19 @@ export function useWorkspaceSessions(props: {
 		suspending = ref<string>(),
 		marking = ref<string>(),
 		closingWindow = ref(false),
-		host = ref<{ fingerprint: string; previousFingerprint?: string }>();
+		host = shallowRef<HostConfirmation>();
+	let trust: WorkspaceHostTrust = {};
 	const controller = new AbortController(),
 		signal = AbortSignal.any([controller.signal, props.view.signal, props.ctx.signal]);
-	const { request, report } = createWorkspaceClient(props.ctx, signal);
+	const client = new WorkspaceClient(props.ctx, signal);
+	const { request, report } = client;
+	const mode = props.filesOnly ? 'files' : 'terminal';
 
 	const busySessions = ref<Record<string, boolean>>({});
-	const connectionsLoaded = computed(() => readConnectionsState(false, (client) => client.loaded.value));
-	const desktopAvailable = computed(() => readConnectionsState(false, (client) => client.desktopAvailable.value));
+	const tabIds = computed(() => new Set(tabs.value.map(({ id }) => id)));
+	const sessionsById = computed(() => new Map(sessions.value.map((session) => [session.id, session])));
+	const connectionsLoaded = computed(() => connections.value?.loaded.value ?? false);
+	const desktopAvailable = computed(() => connections.value?.desktopAvailable.value ?? false);
 	const connectionsReadFailed = ref(false);
 	let readConnections: (() => Promise<void>) | undefined;
 	const confirmOpen = ref(false);
@@ -46,25 +54,13 @@ export function useWorkspaceSessions(props: {
 	let resolveConfirmation: ((value: boolean) => void) | undefined;
 	let activateConnection = true;
 
-	function readConnectionsState<Value>(fallback: Value, read: (client: ConnectionsClientApi) => Value): Value {
-		const client = connections.value;
-		if (!client) return fallback;
-		try {
-			return read(client);
-		} catch (cause) {
-			// The proxy can expire before the dependency binding is disposed.
-			if (cause instanceof Error && 'code' in cause && cause.code === 'PLUGIN_SERVICE_EXPIRED') return fallback;
-			throw cause;
-		}
-	}
-
 	function hasTransfers(id?: string): boolean {
 		const owned = id ? [id] : tabs.value.map((tab) => tab.id);
 		return owned.some(
 			(sessionId) =>
 				props.hasTransfers?.(sessionId) ||
 				busySessions.value[sessionId] ||
-				sessions.value.some((session) => session.id === sessionId && session.transfers > 0),
+				(sessionsById.value.get(sessionId)?.transfers ?? 0) > 0,
 		);
 	}
 
@@ -83,6 +79,30 @@ export function useWorkspaceSessions(props: {
 		resolveConfirmation = undefined;
 	}
 
+	let releasingWindow = false;
+	let deferredSnapshot: SessionInfo[] | undefined;
+	let foregroundId: string | undefined;
+
+	function rememberForeground() {
+		foregroundId =
+			tabIds.value.has(active.value) && !suspending.value && !closingWindow.value ? active.value : undefined;
+	}
+
+	function visibilityChanged() {
+		if (document.hidden) rememberForeground();
+	}
+
+	if (mode === 'terminal' && typeof document !== 'undefined') {
+		document.addEventListener('visibilitychange', visibilityChanged);
+		window.addEventListener('pagehide', rememberForeground);
+		onScopeDispose(() => {
+			document.removeEventListener('visibilitychange', visibilityChanged);
+			window.removeEventListener('pagehide', rememberForeground);
+		});
+		watch(active, (id) => {
+			if (id !== foregroundId) foregroundId = undefined;
+		});
+	}
 	const stopCloseCheck = props.view.onBeforeClose(async (event) => {
 		if (
 			suspending.value ||
@@ -101,12 +121,21 @@ export function useWorkspaceSessions(props: {
 				event.preventDefault();
 				return;
 			}
-			// Acknowledge release before disposing the terminal or its presentation.
-			for (const tab of [...tabs.value]) await releaseTab(tab.id);
+			releasingWindow = true;
+			const ids = tabs.value.map((tab) => tab.id);
+			const results = await Promise.allSettled(ids.map(releaseTab));
+			if (signal.aborted) return;
+			const released = new Set(ids.filter((_, index) => results[index].status === 'fulfilled'));
+			removeTabs(released);
+			const failure = results.find((result) => result.status === 'rejected');
+			if (failure) throw failure.reason;
 		} catch (cause) {
 			report(cause);
 			event.preventDefault();
 		} finally {
+			releasingWindow = false;
+			if (deferredSnapshot && !signal.aborted) reconcileSessions(deferredSnapshot);
+			deferredSnapshot = undefined;
 			closingWindow.value = false;
 		}
 	});
@@ -164,27 +193,35 @@ export function useWorkspaceSessions(props: {
 		credentials.value = client;
 	});
 
-	const canCreateConnection = computed(() =>
-		readConnectionsState(false, (client) => typeof client.create === 'function'),
-	);
-
 	function retryConnections(): void {
 		void readConnections?.();
 	}
 
 	function reconcileSessions(items: SessionInfo[]) {
-		sessions.value = items;
+		if (releasingWindow) {
+			deferredSnapshot = items;
+			return;
+		}
+		sessions.value = items.filter(matchesMode);
 		tabs.value = tabs.value.flatMap((tab) => {
-			const current = items.find((session) => session.id === tab.id);
-			// A resume can receive an older suspended snapshot before the terminal
-			// attachment acknowledgement. Retain only locally requested resumes.
-			return current && (current.state !== 'suspended' || tab.state === 'suspended') ? [current] : [];
+			const current = sessionsById.value.get(tab.id);
+			if (!current) return [];
+			if (current.state !== 'suspended') return [current];
+			// Reattach the foreground tab in place after a mobile suspension.
+			const restoring =
+				current.markedForSuspend &&
+				current.terminal === 'running' &&
+				(tab.state === 'suspended' || tab.id === foregroundId);
+			return restoring && suspending.value !== tab.id ? [current] : [];
 		});
-		busySessions.value = Object.fromEntries(
-			Object.entries(busySessions.value).filter(([id]) => tabs.value.some((session) => session.id === id)),
-		);
-		if (active.value !== 'home' && !tabs.value.some((tab) => tab.id === active.value))
-			active.value = tabs.value[0]?.id ?? 'home';
+		for (const id of Object.keys(busySessions.value)) {
+			if (!tabIds.value.has(id)) delete busySessions.value[id];
+		}
+		if (active.value !== 'home' && !tabIds.value.has(active.value)) active.value = tabs.value[0]?.id ?? 'home';
+	}
+
+	function matchesMode(session: SessionInfo): boolean {
+		return session.mode === mode;
 	}
 
 	const stopState = props.ctx.app.state.subscribe(
@@ -209,18 +246,22 @@ export function useWorkspaceSessions(props: {
 		answer(false);
 		controller.abort();
 	});
-	const savedConnections = computed(() =>
-		readConnectionsState<Connection[]>([], (client) =>
-			client.catalog.value.connections.map((connection) => ({ ...connection, tags: [...connection.tags] })),
-		),
+	const savedConnections = computed<Connection[]>(
+		() =>
+			connections.value?.catalog.value.connections.map((connection) => ({
+				...connection,
+				tags: [...connection.tags],
+			})) ?? [],
 	);
+	const markedSessions = computed(() => sessions.value.filter((s) => s.markedForSuspend));
 	const suspended = computed(() =>
-		sessions.value.filter((s) => s.state === 'suspended' && !tabs.value.some((tab) => tab.id === s.id)),
+		markedSessions.value.filter((s) => s.state === 'suspended' && !tabIds.value.has(s.id)),
 	);
 	watch(savedConnections, (items) => {
 		if (selected.value && !items.some((c) => c.id === selected.value)) {
 			selected.value = '';
 			host.value = undefined;
+			trust = {};
 		}
 	});
 
@@ -241,6 +282,7 @@ export function useWorkspaceSessions(props: {
 			return;
 		}
 		selected.value = id;
+		trust = {};
 		activateConnection = activate;
 		void connect();
 	}
@@ -259,12 +301,19 @@ export function useWorkspaceSessions(props: {
 	}
 
 	function add(session: SessionInfo, activate = true) {
-		if (closingWindow.value || suspending.value || removingSuspended.value || suspendedClose.value) return;
+		if (
+			!matchesMode(session) ||
+			closingWindow.value ||
+			suspending.value ||
+			removingSuspended.value ||
+			suspendedClose.value
+		)
+			return;
 		if (!tabs.value.some((s) => s.id === session.id)) tabs.value.push(session);
 		if (activate) active.value = session.id;
 	}
 
-	async function connect(fingerprint?: string) {
+	async function connect() {
 		if (!selected.value || connecting.value || closingWindow.value || suspending.value) return;
 		connecting.value = true;
 		try {
@@ -273,16 +322,18 @@ export function useWorkspaceSessions(props: {
 				'POST',
 				{
 					connectionId: selected.value,
-					...(fingerprint ? { hostKeyFingerprint: fingerprint } : {}),
+					...(mode === 'files' && { mode }),
+					...trust,
 				},
 				SessionCreateResultSchema,
 			);
 			signal.throwIfAborted();
 			if (value.state === 'confirm-host') {
-				host.value = { fingerprint: value.fingerprint, previousFingerprint: value.previousFingerprint };
+				host.value = value;
 				return;
 			}
 			host.value = undefined;
+			trust = {};
 			add(value.session, activateConnection);
 		} catch (cause) {
 			if (cause instanceof PluginHttpError && cause.code === 'WORKSPACE_CREDENTIAL_REQUIRED')
@@ -293,21 +344,27 @@ export function useWorkspaceSessions(props: {
 		}
 	}
 
+	function cancelHost() {
+		host.value = undefined;
+		trust = {};
+	}
+
+	function confirmHost() {
+		if (!host.value || connecting.value) return;
+		trust = acceptWorkspaceHost(trust, host.value);
+		void connect();
+	}
+
 	async function releaseTab(id: string) {
-		const tab = tabs.value.find((item) => item.id === id);
-		if (!tab) return;
-		suspending.value = id;
-		try {
-			const presentation = await props.prepareSuspend?.(id);
-			signal.throwIfAborted();
-			// The backend decides whether to suspend using its confirmed mark.
-			await request('sessions/' + id + '/release', 'POST', { presentation });
-			signal.throwIfAborted();
-			tabs.value = tabs.value.filter((item) => item.id !== id);
-			if (active.value === id) active.value = tabs.value[0]?.id ?? 'home';
-		} finally {
-			suspending.value = undefined;
-		}
+		const presentation = mode === 'terminal' ? props.prepareSuspend?.(id) : undefined;
+		const attachmentId = tabs.value.find((tab) => tab.id === id)?.attachmentId;
+		signal.throwIfAborted();
+		await request('sessions/' + id + '/release', 'POST', { presentation, attachmentId });
+	}
+
+	function removeTabs(ids: Set<string>) {
+		tabs.value = tabs.value.filter((item) => !ids.has(item.id));
+		if (ids.has(active.value)) active.value = tabs.value[0]?.id ?? 'home';
 	}
 
 	async function close(id: string) {
@@ -323,7 +380,14 @@ export function useWorkspaceSessions(props: {
 			return;
 		try {
 			if (suspending.value || marking.value || closingWindow.value || connecting.value) return;
-			await releaseTab(id);
+			if (!tabs.value.some((item) => item.id === id)) return;
+			suspending.value = id;
+			try {
+				await releaseTab(id);
+				if (!signal.aborted) removeTabs(new Set([id]));
+			} finally {
+				suspending.value = undefined;
+			}
 		} catch (cause) {
 			report(cause);
 		}
@@ -340,7 +404,9 @@ export function useWorkspaceSessions(props: {
 		if (!target || removingSuspended.value) return;
 		removingSuspended.value = true;
 		try {
-			await request('sessions/' + target.id + '/suspended', 'DELETE');
+			const path = 'sessions/' + target.id + '/suspended';
+			const query = target.outputLogId ? '?' + new URLSearchParams({ logId: target.outputLogId }) : '';
+			await request(path + query, 'DELETE');
 			suspendedClose.value = undefined;
 		} catch (cause) {
 			report(cause);
@@ -351,6 +417,42 @@ export function useWorkspaceSessions(props: {
 
 	function cancelCloseSuspended() {
 		if (!removingSuspended.value) suspendedClose.value = undefined;
+	}
+
+	async function renameSuspended(target: SessionInfo, name: string) {
+		const confirmed = await request(
+			'sessions/' + target.id + '/suspended',
+			'PATCH',
+			{ name, logId: target.outputLogId },
+			SessionSchema,
+		);
+		signal.throwIfAborted();
+
+		const update = (item: SessionInfo) =>
+			item.id === confirmed.id && item.name === target.name ? { ...item, name: confirmed.name } : item;
+
+		sessions.value = sessions.value.map(update);
+		tabs.value = tabs.value.map(update);
+	}
+
+	async function exportSuspended(target: SessionInfo) {
+		if (!target.outputLogId) return;
+		try {
+			const query = new URLSearchParams({ logId: target.outputLogId });
+			const response = await client.binary('sessions/' + target.id + '/history/export?' + query, {});
+			const file = await response.blob();
+			signal.throwIfAborted();
+			const header = response.headers.get('content-disposition');
+			const filename = header?.match(/filename\*=UTF-8''([^;]+)/iu)?.[1];
+			const anchor = document.createElement('a');
+			anchor.download = filename ? decodeURIComponent(filename) : 'ssh-session.log';
+			const url = URL.createObjectURL(file);
+			anchor.href = url;
+			anchor.click();
+			setTimeout(() => URL.revokeObjectURL(url), 1000);
+		} catch (cause) {
+			report(cause);
+		}
 	}
 
 	async function toggleSuspend(id: string) {
@@ -371,7 +473,7 @@ export function useWorkspaceSessions(props: {
 			const confirmed = await request(
 				'sessions/' + id + '/mark',
 				'PATCH',
-				{ marked: !tab.markedForSuspend },
+				{ marked: !tab.markedForSuspend, attachmentId: tab.attachmentId },
 				SessionSchema,
 			);
 			signal.throwIfAborted();
@@ -381,7 +483,7 @@ export function useWorkspaceSessions(props: {
 			// A newer snapshot which already changed the mark wins.
 			const update = (item: SessionInfo) =>
 				item.id === confirmed.id && item.state === 'attached' && item.markedForSuspend === tab.markedForSuspend
-					? { ...item, markedForSuspend: confirmed.markedForSuspend }
+					? { ...item, markedForSuspend: confirmed.markedForSuspend, outputLogId: confirmed.outputLogId }
 					: item;
 
 			if (confirmed.id === id && confirmed.state === 'attached') {
@@ -398,13 +500,14 @@ export function useWorkspaceSessions(props: {
 	return {
 		connections,
 		credentials,
-		canCreateConnection,
 		connectionsLoaded,
 		desktopAvailable,
 		connectionsReadFailed,
 		retryConnections,
 		savedConnections,
 		suspended,
+		markedSessions,
+		tabIds,
 		tabs,
 		active,
 		selected,
@@ -417,6 +520,8 @@ export function useWorkspaceSessions(props: {
 		requestCloseSuspended,
 		confirmCloseSuspended,
 		cancelCloseSuspended,
+		renameSuspended,
+		exportSuspended,
 		host,
 		busySessions,
 		confirmOpen,
@@ -425,7 +530,8 @@ export function useWorkspaceSessions(props: {
 		report,
 		start,
 		add,
-		connect,
+		confirmHost,
+		cancelHost,
 		close,
 		toggleSuspend,
 	};

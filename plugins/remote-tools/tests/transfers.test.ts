@@ -1,18 +1,70 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import { mkdtemp, writeFile, readFile, mkdir, rm, readdir } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, mkdir, rm } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
+import type { SFTPWrapper } from 'ssh2';
 import { Ssh } from '../../ssh/src/node/ssh-api.js';
-import { RemoteTools, type RemoteToolsSessionApi } from '../src/node/remote-tools-api.js';
-import { RemoteCommandExecutor } from '../src/node/remote-command.js';
+import { RemoteTools } from '../src/node/remote-tools-api.js';
+import type { RemoteToolsSessionApi } from '../src/node/remote-tools-contract.js';
 import { testScope } from './fixtures/scope.js';
 import { RemoteTransfer } from '../src/node/remote-transfer';
 import type { RemoteTransferTarget } from '../src/shared/remote-transfer-types';
+
+it('attempts every authentication file cleanup after a delete fails and preserves the native exit', async () => {
+	const algorithm = 'ssh-ed25519';
+	const hostKey = Buffer.alloc(4 + algorithm.length + 1);
+	hostKey.writeUInt32BE(algorithm.length);
+	hostKey.write(algorithm, 4);
+	const fingerprint = 'SHA256:' + createHash('sha256').update(hostKey).digest('base64').replace(/=+$/, '');
+	const unlink = vi.fn((path: string, done: (cause?: Error) => void) => {
+		const denied =
+			basename(path) === 'key' ? Object.assign(new Error('Permission denied'), { code: 3 }) : undefined;
+		done(denied);
+	});
+	const rmdir = vi.fn((_path: string, done: (cause?: Error) => void) => done(new Error('Directory not empty')));
+	const end = vi.fn();
+	const sftp = {
+		mkdir: (_path: string, _options: unknown, done: () => void) => done(),
+
+		writeFile: (_path: string, _bytes: Buffer, _options: unknown, done: () => void) => done(),
+
+		unlink,
+		rmdir,
+		end,
+	} as unknown as SFTPWrapper;
+	const transfer = new RemoteTransfer(
+		{ sftp: async () => sftp },
+		{
+			script: async () => ({ code: 0, stdout: '', stderr: '' }),
+
+			stream: async () => ({ code: 5 }),
+		},
+		new AbortController().signal,
+	);
+	await expect(
+		transfer.copy({
+			paths: ['/input/file.txt'],
+			destination: '/output/staging',
+			filesOnly: true,
+			target: {
+				host: 'localhost',
+				port: 22,
+				username: 'fixture',
+				hostKey,
+				fingerprint,
+				authentication: { type: 'key', privateKey: 'fixture key', passphrase: 'fixture passphrase' },
+			},
+		}),
+	).rejects.toMatchObject({ level: 'remote-exit', code: 5 });
+	expect(unlink.mock.calls.map(([path]) => basename(path))).toEqual(['key', 'password', 'known_hosts', 'ssh-client']);
+	expect(rmdir).toHaveBeenCalledOnce();
+	expect(end).toHaveBeenCalledOnce();
+});
 
 // Native integration needs an isolated root-owned OpenSSH daemon; unit tests remain portable.
 const nativeAvailable =
@@ -101,26 +153,12 @@ describe.skipIf(!nativeAvailable)('native OpenSSH transfers', () => {
 	it('copies real bytes through native rsync and SCP, including spaces and shell metacharacters', async () => {
 		const source = join(root, 'file $(not-a-command).txt');
 		await writeFile(source, Buffer.alloc(3 * 1024 * 1024, 73));
-		for (const method of ['rsync', 'scp']) {
+		for (const method of ['rsync', 'scp'] as const) {
 			const destination = join(root, 'stage ' + method);
 			await mkdir(destination);
-			const commands = new RemoteCommandExecutor(connection);
-			const transfer = new RemoteTransfer(
-				connection,
-				{
-					script: (script, signal, options) =>
-						script.includes('command -v rsync')
-							? Promise.resolve({ stdout: '', stderr: '', code: 1 })
-							: commands.script(script, signal, options),
-
-					stream: (script, signal, output) => commands.stream(script, signal, output),
-				},
-				lifetime.signal,
-			);
 			const methods: string[] = [];
-			const copy = method === 'rsync' ? session.copyFiles.bind(session) : transfer.copy.bind(transfer);
-			const result = await copy(
-				{ paths: [source], destination, target, filesOnly: true },
+			const result = await session.copyFiles(
+				{ paths: [source], destination, target, filesOnly: true, method },
 				{
 					signal: lifetime.signal,
 

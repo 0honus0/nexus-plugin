@@ -8,7 +8,12 @@ declare module 'guacamole-common-js' {
 	}
 
 	class Tunnel {
+		static readonly State: { CLOSED: number };
+
 		constructor(url: string);
+
+		onerror: (() => void) | null;
+		onstatechange: ((state: number) => void) | null;
 	}
 
 	class Display {
@@ -21,6 +26,8 @@ declare module 'guacamole-common-js' {
 		getHeight(): number;
 
 		scale(ratio: number): void;
+
+		showCursor(shown: boolean): void;
 	}
 
 	class Client {
@@ -30,6 +37,7 @@ declare module 'guacamole-common-js' {
 
 		onerror: (() => void) | null;
 		onstatechange: ((state: number) => void) | null;
+		onclipboard: ((stream: InputStream, mimetype: string) => void) | null;
 
 		getDisplay(): Display;
 
@@ -42,6 +50,31 @@ declare module 'guacamole-common-js' {
 		sendKeyEvent(pressed: 0 | 1, keysym: number): void;
 
 		sendSize(width: number, height: number): void;
+
+		createClipboardStream(mimetype: string): OutputStream;
+	}
+
+	interface InputStream {
+		sendAck(message: string, code: number): void;
+	}
+
+	interface OutputStream {
+		readonly index: number;
+	}
+
+	class ArrayBufferReader {
+		constructor(stream: InputStream);
+
+		ondata: ((data: ArrayBuffer) => void) | null;
+		onend: (() => void) | null;
+	}
+
+	class StringWriter {
+		constructor(stream: OutputStream);
+
+		sendText(text: string): void;
+
+		sendEnd(): void;
 	}
 
 	class Keyboard {
@@ -51,8 +84,6 @@ declare module 'guacamole-common-js' {
 		onkeyup: ((key: number) => void) | null;
 
 		reset(): void;
-
-		type(text: string): void;
 	}
 
 	class Mouse {
@@ -63,9 +94,12 @@ declare module 'guacamole-common-js' {
 
 	const Guacamole: {
 		Client: typeof Client;
+		Tunnel: typeof Tunnel;
 		WebSocketTunnel: typeof Tunnel;
 		Mouse: typeof Mouse;
 		Keyboard: typeof Keyboard;
+		ArrayBufferReader: typeof ArrayBufferReader;
+		StringWriter: typeof StringWriter;
 	};
 	export default Guacamole;
 }

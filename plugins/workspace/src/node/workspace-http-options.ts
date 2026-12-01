@@ -18,6 +18,7 @@ export async function workspaceHttp<Result>(
 			if (error.code === 2) throw new HttpFailure(404, 'WORKSPACE_FILE_NOT_FOUND');
 			if (error.code === 3) throw new HttpFailure(403, 'WORKSPACE_FILE_PERMISSION_DENIED');
 		}
+		if (/^(CONNECTIONS|CREDENTIALS)_[A-Z0-9_]+$/u.test(code)) throw new HttpFailure(409, code);
 		if (/^(SSH|REMOTE_TOOLS)_[A-Z0-9_]+$/u.test(code)) throw new HttpFailure(502, code);
 		log.report({ level: 'error', code: 'WORKSPACE_OPERATION_FAILED', params: { causeCode: code } });
 		throw new HttpFailure(500, 'WORKSPACE_OPERATION_FAILED');

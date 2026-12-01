@@ -2,11 +2,11 @@
 	import { onScopeDispose } from 'vue';
 	import { useI18n } from 'vue-i18n';
 	import * as ui from 'nexus-terminal/browser/ui';
-	import { createWorkspaceI18n } from './workspace-i18n';
+	import { WorkspaceI18n } from './workspace-i18n';
 	// 较早的宿主 SDK 尚未提供加载组件，窗口仍可显示状态。
 	const UiLoadingTiles = Reflect.get(ui, 'UiLoadingTiles') as typeof ui.UiLoadingTiles | undefined;
 	const { locale } = useI18n({ useScope: 'global' });
-	const i18n = createWorkspaceI18n(locale);
+	const i18n = new WorkspaceI18n(locale);
 	onScopeDispose(i18n.dispose);
 </script>
 

@@ -28,20 +28,29 @@
 		{ value: 'password', label: t('tile.password') },
 		{ value: 'privateKey', label: t('tile.privateKey') },
 	]);
-	const entries = computed(() =>
-		items.value.filter(
-			(v) =>
-				(type.value === 'all' || v.type === type.value) &&
-				[v.name, v.username].some((s) => s.toLowerCase().includes(search.value.trim().toLowerCase())),
-		),
+	const searchable = computed(() =>
+		items.value.map((item) => ({
+			item,
+			terms: [item.name.toLowerCase(), item.username.toLowerCase()],
+		})),
 	);
+	const entries = computed(() => {
+		const query = search.value.trim().toLowerCase();
+		return searchable.value.filter(
+			({ item, terms }) =>
+				(type.value === 'all' || item.type === type.value) &&
+				(!query || terms.some((term) => term.includes(query))),
+		);
+	});
 
 	function clearFilters() {
 		search.value = '';
 		type.value = 'all';
 	}
 
-	onMounted(refresh);
+	onMounted(() => {
+		if (!loaded.value) refresh();
+	});
 
 	async function remove() {
 		if (!pending.value || deleting.value || props.view.signal.aborted) return;
@@ -71,20 +80,33 @@
 				</span>
 			</div>
 			<div v-if="!loaded || items.length" class="plugin-catalog__actions">
-				<UiButton tone="primary" appearance="solid" @click="editor = {}"
-					><template #leading><Plus :size="15" /></template>{{ t('add') }}</UiButton
-				>
 				<UiButton
+					class="plugin-catalog__add"
+					tone="primary"
 					appearance="soft"
 					icon-only
-					:loading="loading"
-					loading-animation="icon"
-					:aria-label="t('refresh')"
-					@click="refresh"
-					><RefreshCw :size="16"
-				/></UiButton>
+					:aria-label="t('add')"
+					:title="t('add')"
+					@click="editor = {}"
+				>
+					<Plus :size="20" aria-hidden="true" />
+				</UiButton>
 			</div>
 			<div v-if="!loaded || items.length" class="plugin-catalog__tools">
+				<div class="plugin-catalog__search">
+					<UiInput v-model="search" :placeholder="t('searchShort')" :aria-label="t('search')"
+						><template #leading><Search :size="16" /></template
+					></UiInput>
+					<UiButton
+						appearance="soft"
+						icon-only
+						:loading="loading"
+						loading-animation="icon"
+						:aria-label="t('refresh')"
+						@click="refresh"
+						><RefreshCw :size="16"
+					/></UiButton>
+				</div>
 				<div class="credentials-options" role="group" :aria-label="t('type')">
 					<button
 						v-for="option in typeOptions"
@@ -97,11 +119,6 @@
 						{{ option.label }}
 					</button>
 				</div>
-				<div class="plugin-catalog__search">
-					<UiInput v-model="search" :placeholder="t('searchShort')" :aria-label="t('search')"
-						><template #leading><Search :size="16" /></template
-					></UiInput>
-				</div>
 			</div>
 		</header>
 		<div
@@ -110,7 +127,7 @@
 			:aria-busy="loading"
 		>
 			<UiCard
-				v-for="item in entries"
+				v-for="{ item } in entries"
 				:key="item.id"
 				class="credentials-card plugin-catalog__card"
 				:data-type="item.type"
@@ -159,6 +176,7 @@
 	/>
 	<UiDialog
 		:open="!!pending"
+		size="sm"
 		:close-disabled="deleting"
 		:title="t('deleteTitle')"
 		:description="pending ? t('deleteHint', { name: pending.name }) : ''"

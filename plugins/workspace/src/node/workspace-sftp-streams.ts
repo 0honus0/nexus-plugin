@@ -86,6 +86,7 @@ export async function writeSftpFile(
 		sftp.open(path, 'wx', options.mode ?? 0o600, (cause, handle) => (cause ? reject(cause) : resolve(handle))),
 	);
 	const pending = new Set<Promise<void>>();
+	let wakeWriter: (() => void) | undefined;
 	let position = 0,
 		confirmed = 0,
 		failure: unknown;
@@ -120,9 +121,15 @@ export async function writeSftpFile(
 					})
 					.finally(() => {
 						pending.delete(writing);
+						wakeWriter?.();
+						wakeWriter = undefined;
 					});
 				pending.add(writing);
-				if (pending.size >= CONCURRENCY) await Promise.race(pending);
+				// One producer waits for capacity; slow writes do not accumulate race handlers.
+				if (pending.size >= CONCURRENCY)
+					await new Promise<void>((resolve) => {
+						wakeWriter = resolve;
+					});
 			}
 		}
 		await Promise.all(pending);

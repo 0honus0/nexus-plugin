@@ -2,11 +2,14 @@ import { effectScope, ref } from 'vue';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import { FileEntrySchema } from '../src/shared/workspace-file-types';
+import { workspaceFileBatchLimit } from '../src/shared/workspace-file-operation-types';
 import { useFileOperations } from '../src/browser/files/use-file-operations';
 
-const { request, report, changed, clipboard, consumed } = vi.hoisted(() => ({
+const { request, report, notice, copy, changed, clipboard, consumed } = vi.hoisted(() => ({
 	request: vi.fn(),
 	report: vi.fn(),
+	notice: vi.fn(),
+	copy: vi.fn(),
 	changed: vi.fn(),
 	clipboard: {
 		value: undefined as
@@ -14,7 +17,12 @@ const { request, report, changed, clipboard, consumed } = vi.hoisted(() => ({
 	},
 	consumed: vi.fn(),
 }));
-vi.mock('../src/browser/workspace-client', () => ({ createWorkspaceClient: () => ({ request, report }) }));
+vi.mock('../src/browser/workspace-client', () => ({
+	WorkspaceClient: class {
+		request = request;
+		report = report;
+	},
+}));
 vi.mock('../src/browser/files/workspace-files-state', () => ({
 	useWorkspaceFilesState: () => ({
 		sessions: { value: [] },
@@ -22,6 +30,7 @@ vi.mock('../src/browser/files/workspace-files-state', () => ({
 		connectPending: { value: false },
 		changed,
 		clipboard,
+		copy,
 		consumed,
 	}),
 }));
@@ -40,16 +49,41 @@ const file = FileEntrySchema.parse({
 	mode: 0o644,
 });
 const folder = FileEntrySchema.parse({ ...file, name: 'folder', path: '/folder', kind: 'directory' });
+const batch = Array.from({ length: workspaceFileBatchLimit }, (_, index) => ({
+	...file,
+	name: 'note-' + index,
+	path: '/note-' + index,
+}));
 
 function setup(confirm?: () => boolean) {
 	request.mockResolvedValue(undefined);
 	const scope = effectScope();
-	const files = { path: ref('/'), mutating: ref(false), load: vi.fn() };
+	const files = { path: ref('/'), entries: ref([file]), mutating: ref(false), load: vi.fn() };
 	const operations = scope.run(() =>
-		useFileOperations({} as PluginContextApi, 'session', new AbortController().signal, files, confirm),
+		useFileOperations(
+			{ app: { log: { report: notice } } } as unknown as PluginContextApi,
+			'session',
+			new AbortController().signal,
+			files,
+			confirm,
+		),
 	)!;
 	return { operations, files, scope };
 }
+
+it('keeps create open and reports a duplicate from the complete directory', async () => {
+	const { operations, scope } = setup();
+	try {
+		operations.open('file', []);
+		operations.state.name = file.name;
+		await operations.save();
+		expect(operations.state.kind).toBe('file');
+		expect(report).toHaveBeenCalledWith(expect.objectContaining({ code: 'WORKSPACE_FILE_EXISTS' }));
+		expect(request).not.toHaveBeenCalled();
+	} finally {
+		scope.stop();
+	}
+});
 
 it.each([[file], [folder], [file, folder]])(
 	'requires confirmation by default before deleting %j',
@@ -150,6 +184,61 @@ it('does not delete an empty selection', async () => {
 		await operations.open('remove', []);
 		expect(request).not.toHaveBeenCalled();
 		expect(operations.state.kind).toBeUndefined();
+	} finally {
+		scope.stop();
+	}
+});
+
+it.each(['remove', 'permissions', 'compress', 'send'] as const)(
+	'reports an oversized %s selection before opening a dialog or submitting',
+	async (operation) => {
+		const { operations, scope } = setup(() => false);
+		try {
+			await operations.open(operation, [...batch, folder]);
+			expect(operations.state.kind).toBeUndefined();
+			expect(request).not.toHaveBeenCalled();
+			expect(notice).toHaveBeenCalledExactlyOnceWith({
+				level: 'warn',
+				code: 'WORKSPACE_FILE_BATCH_LIMIT',
+				params: { limit: 256 },
+				userVisible: true,
+			});
+		} finally {
+			scope.stop();
+		}
+	},
+);
+
+it('keeps copy, cut, paste and deletion usable at exactly 256 items', async () => {
+	const { operations, scope } = setup(() => false);
+	const paths = batch.map(({ path }) => path);
+	try {
+		operations.copy([...batch, folder], 'copy');
+		operations.copy([...batch, folder], 'cut');
+		expect(copy).not.toHaveBeenCalled();
+		clipboard.value = {
+			sourceSessionId: 'source',
+			paths: [...paths, folder.path],
+			operation: 'cut',
+			generation: 'clipboard-1',
+		};
+		await operations.paste('/target');
+		expect(request).not.toHaveBeenCalled();
+		expect(consumed).not.toHaveBeenCalled();
+		expect(notice).toHaveBeenCalledTimes(3);
+
+		operations.copy(batch, 'copy');
+		operations.copy(batch, 'cut');
+		expect(copy.mock.calls).toEqual([
+			['session', paths, 'copy'],
+			['session', paths, 'cut'],
+		]);
+		clipboard.value.paths = paths;
+		await operations.paste('/target');
+		await operations.open('remove', batch);
+		expect(request.mock.calls[0]?.[2]).toMatchObject({ paths, move: true });
+		expect(request.mock.calls[1]).toEqual(['sessions/session/files/remove', 'POST', { paths }]);
+		expect(notice).toHaveBeenCalledTimes(3);
 	} finally {
 		scope.stop();
 	}

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { FileEntrySchema } from '../shared/workspace-file-types';
 import { PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
 import { describeWorkspaceError } from './workspace-error.js';
 
@@ -7,21 +8,31 @@ export function isHttpRequestCanceled(cause: unknown): boolean {
 }
 
 /** Host authentication is inherited; callers select a view or plugin lifetime. */
-export function createWorkspaceClient(ctx: PluginContextApi, signal: AbortSignal) {
-	const url = (path: string) => ctx.app.http.url(path);
+export class WorkspaceClient {
+	constructor(
+		private readonly ctx: PluginContextApi,
+		private readonly signal: AbortSignal,
+	) {
+		this.request = this.request.bind(this);
+	}
 
-	function request(path: string, method?: string, data?: unknown): Promise<unknown>;
-	function request<Schema extends z.ZodType>(
+	url(path: string) {
+		return this.ctx.app.http.url(path);
+	}
+
+	request(path: string, method?: string, data?: unknown): Promise<unknown>;
+
+	request<Schema extends z.ZodType>(
 		path: string,
 		method: string | undefined,
 		data: unknown,
 		schema: Schema,
 	): Promise<z.output<Schema>>;
 
-	function request(path: string, method = 'GET', data?: unknown, schema: z.ZodType = z.unknown()) {
-		return ctx.app.http.json(path, schema, {
+	request(path: string, method = 'GET', data?: unknown, schema: z.ZodType = z.unknown()) {
+		return this.ctx.app.http.json(path, schema, {
 			method,
-			signal,
+			signal: this.signal,
 			...(data === undefined
 				? {}
 				: {
@@ -31,8 +42,18 @@ export function createWorkspaceClient(ctx: PluginContextApi, signal: AbortSignal
 		});
 	}
 
-	async function binary(path: string, options: RequestInit): Promise<Response> {
-		const response = await ctx.app.http.request(path, { ...options, signal: options.signal ?? signal });
+	resolveFile(sessionId: string, path: string, signal: AbortSignal) {
+		return this.ctx.app.http.json(
+			'sessions/' + sessionId + '/files/resolve?' + new URLSearchParams({ path }),
+			FileEntrySchema,
+			{
+				signal: AbortSignal.any([this.signal, signal]),
+			},
+		);
+	}
+
+	async binary(path: string, options: RequestInit): Promise<Response> {
+		const response = await this.ctx.app.http.request(path, { ...options, signal: options.signal ?? this.signal });
 		if (!response.ok) {
 			const code = z.object({ code: z.string() }).safeParse(await response.json().catch(() => undefined));
 			throw new PluginHttpError(response.status, code.data?.code ?? 'WORKSPACE_OPERATION_FAILED');
@@ -40,16 +61,10 @@ export function createWorkspaceClient(ctx: PluginContextApi, signal: AbortSignal
 		return response;
 	}
 
-	return {
-		url,
-		request,
-		binary,
-
-		report(cause: unknown) {
-			if (signal.aborted || isHttpRequestCanceled(cause)) return;
-			const error = describeWorkspaceError(cause, 'request', 'WORKSPACE_OPERATION_FAILED');
-			const code = typeof error.code === 'string' ? error.code : 'WORKSPACE_OPERATION_FAILED';
-			ctx.app.log.report({ level: 'error', code, userVisible: true });
-		},
+	readonly report = (cause: unknown) => {
+		if (this.signal.aborted || isHttpRequestCanceled(cause)) return;
+		const error = describeWorkspaceError(cause, 'request', 'WORKSPACE_OPERATION_FAILED');
+		const code = typeof error.code === 'string' ? error.code : 'WORKSPACE_OPERATION_FAILED';
+		this.ctx.app.log.report({ level: 'error', code, userVisible: true });
 	};
 }

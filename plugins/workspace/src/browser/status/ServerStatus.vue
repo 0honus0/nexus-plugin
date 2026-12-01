@@ -162,7 +162,7 @@
 		cpu: 'var(--ui-app-blue)',
 		memory: 'var(--ui-success)',
 		swap: 'var(--ui-app-violet)',
-		disk: 'var(--ui-warning)',
+		disk: 'var(--ui-app-slate)',
 		network: 'var(--ui-app-cyan)',
 	} as const;
 	const metrics = computed<

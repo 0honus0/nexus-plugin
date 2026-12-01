@@ -1,39 +1,59 @@
-import type { Terminal } from '@xterm/xterm';
+import type { IDisposable, Terminal } from '@xterm/xterm';
 import type { LocalEchoMode } from '../../shared/workspace-catalog-types';
-import { createTerminalLocalEcho, terminalTextWidth } from './terminal-local-echo';
+import { TerminalLocalEcho, terminalTextWidth } from './terminal-local-echo';
 
 /** Visual prediction only: remote bytes always go to xterm unchanged, once, in order.
  * Keeping predictions outside its parser avoids rollback corruption with CJK/wrapping/ANSI.
  * This layer is intentionally neither selectable nor part of serialize/scrollback.
  */
-export function createTerminalEchoLayer(terminal: Terminal, mode: () => LocalEchoMode) {
-	const echo = createTerminalLocalEcho(mode);
-	const decoder = new TextDecoder();
-	const screen = terminal.element!.querySelector<HTMLElement>('.xterm-screen')!;
-	const layer = document.createElement('span');
-	layer.className = 'workspace-terminal-echo';
-	layer.setAttribute('aria-hidden', 'true');
-	screen.append(layer);
-	let frame = 0,
-		writes = 0,
-		composing = false,
-		skipInput = false,
-		disposed = false,
-		epoch = 0,
-		restoration = 0;
-	let expiry: ReturnType<typeof setTimeout> | undefined;
+export class TerminalEchoLayer {
+	readonly #echo: TerminalLocalEcho;
+	readonly #decoder = new TextDecoder();
+	readonly #element: HTMLElement;
+	readonly #screen: HTMLElement;
+	readonly #layer = document.createElement('span');
+	readonly #subscriptions: IDisposable[];
+	#frame = 0;
+	#writes = 0;
+	#composing = false;
+	#skipInput = false;
+	#disposed = false;
+	#epoch = 0;
+	#restoration = 0;
+	#expiry: ReturnType<typeof setTimeout> | undefined;
 
-	function eligible() {
-		const buffer = terminal.buffer.active;
+	constructor(
+		private readonly terminal: Terminal,
+		private readonly mode: () => LocalEchoMode,
+	) {
+		this.#echo = new TerminalLocalEcho(mode);
+		this.#element = terminal.element!;
+		this.#screen = this.#element.querySelector<HTMLElement>('.xterm-screen')!;
+		this.#layer.className = 'workspace-terminal-echo';
+		this.#layer.setAttribute('aria-hidden', 'true');
+		this.#screen.append(this.#layer);
+		this.#element.addEventListener('paste', this.ignoreInput, true);
+		this.#element.addEventListener('compositionstart', this.#compositionStart, true);
+		this.#element.addEventListener('compositionend', this.#compositionEnd, true);
+		this.#subscriptions = [
+			terminal.onRender(this.#schedule),
+			terminal.onScroll(this.reset),
+			terminal.onSelectionChange(this.reset),
+		];
+		this.#hide();
+	}
+
+	#eligible() {
+		const buffer = this.terminal.buffer.active;
 		return (
-			!composing &&
+			!this.#composing &&
 			buffer.type === 'normal' &&
 			buffer.viewportY === buffer.baseY &&
-			!terminal.modes.applicationCursorKeysMode &&
-			!terminal.modes.applicationKeypadMode &&
-			!terminal.modes.insertMode &&
-			terminal.modes.mouseTrackingMode === 'none' &&
-			!terminal.hasSelection() &&
+			!this.terminal.modes.applicationCursorKeysMode &&
+			!this.terminal.modes.applicationKeypadMode &&
+			!this.terminal.modes.insertMode &&
+			this.terminal.modes.mouseTrackingMode === 'none' &&
+			!this.terminal.hasSelection() &&
 			!buffer
 				.getLine(buffer.baseY + buffer.cursorY)
 				?.translateToString(true, buffer.cursorX)
@@ -41,132 +61,128 @@ export function createTerminalEchoLayer(terminal: Terminal, mode: () => LocalEch
 		);
 	}
 
-	function hide() {
-		layer.hidden = true;
-		layer.replaceChildren();
-		terminal.element?.classList.remove('workspace-terminal-echo-active');
+	#hide() {
+		this.#layer.hidden = true;
+		this.#layer.replaceChildren();
+		this.terminal.element?.classList.remove('workspace-terminal-echo-active');
 	}
 
-	function render() {
-		frame = 0;
-		if (disposed) return;
-		const text = echo.text(),
-			buffer = terminal.buffer.active;
+	readonly #render = () => {
+		this.#frame = 0;
+		if (this.#disposed) return;
+		const text = this.#echo.text(),
+			buffer = this.terminal.buffer.active;
 		const width = terminalTextWidth(text);
-		if (!text || writes || mode() === 'off' || !eligible() || buffer.cursorX + width >= terminal.cols) {
-			hide();
+		if (
+			!text ||
+			this.#writes ||
+			this.mode() === 'off' ||
+			!this.#eligible() ||
+			buffer.cursorX + width >= this.terminal.cols
+		) {
+			this.#hide();
 			return;
 		}
-		const box = screen.getBoundingClientRect(),
-			cellWidth = box.width / terminal.cols,
-			cellHeight = box.height / terminal.rows;
-		Object.assign(layer.style, {
+		const box = this.#screen.getBoundingClientRect(),
+			cellWidth = box.width / this.terminal.cols,
+			cellHeight = box.height / this.terminal.rows;
+		Object.assign(this.#layer.style, {
 			left: `${buffer.cursorX * cellWidth}px`,
 			top: `${buffer.cursorY * cellHeight}px`,
-			fontFamily: terminal.options.fontFamily,
-			fontSize: `${terminal.options.fontSize}px`,
-			fontWeight: String(terminal.options.fontWeight),
+			fontFamily: this.terminal.options.fontFamily,
+			fontSize: `${this.terminal.options.fontSize}px`,
+			fontWeight: String(this.terminal.options.fontWeight),
 			lineHeight: `${cellHeight}px`,
 			height: `${cellHeight}px`,
-			color: terminal.options.theme?.foreground ?? '#ffffff',
+			color: this.terminal.options.theme?.foreground ?? '#ffffff',
 		});
-		layer.replaceChildren();
+		this.#layer.replaceChildren();
 		for (const char of text) {
 			const span = document.createElement('span');
 			span.textContent = char;
 			span.style.width = `${terminalTextWidth(char) * cellWidth}px`;
-			layer.append(span);
+			this.#layer.append(span);
 		}
 		const cursor = document.createElement('span');
 		cursor.style.width = `${cellWidth}px`;
-		cursor.style.background = terminal.options.theme?.cursor ?? terminal.options.theme?.foreground ?? '#ffffff';
-		layer.append(cursor);
-		layer.hidden = false;
-		terminal.element!.classList.add('workspace-terminal-echo-active');
-	}
-
-	function schedule() {
-		if (!disposed && !frame) frame = requestAnimationFrame(render);
-	}
-
-	function reset() {
-		epoch++;
-		echo.reset();
-		decoder.decode();
-		clearTimeout(expiry);
-		hide();
-	}
-
-	function ignoreInput() {
-		reset();
-		skipInput = true;
-	}
-
-	function compositionStart() {
-		composing = true;
-		reset();
-	}
-
-	function compositionEnd() {
-		composing = false;
-	}
-
-	const element = terminal.element!;
-	element.addEventListener('paste', ignoreInput, true);
-	element.addEventListener('compositionstart', compositionStart, true);
-	element.addEventListener('compositionend', compositionEnd, true);
-	const subscriptions = [terminal.onRender(schedule), terminal.onScroll(reset), terminal.onSelectionChange(reset)];
-	hide();
-	return {
-		reset,
-		ignoreInput,
-
-		snapshot(data: string, cols: number, rows: number, onReady: () => void) {
-			const generation = ++restoration;
-			reset();
-			terminal.resize(cols, rows);
-			writes++;
-			// RIS resets in parser order. terminal.reset() would leave queued old output
-			// to paint after the reset and duplicate parts of the restored snapshot.
-			terminal.write('\x1bc' + data, () => {
-				writes--;
-				if (disposed || generation !== restoration) return;
-				onReady();
-				schedule();
-			});
-		},
-
-		input(data: string, predict: boolean) {
-			echo.input(data, predict && !skipInput && !writes && eligible());
-			skipInput = false;
-			clearTimeout(expiry);
-			expiry = setTimeout(reset, 2000);
-			schedule();
-		},
-
-		write(data: Uint8Array) {
-			// Decode in the caller's frame order, never asynchronously through Blob.text().
-			const generation = epoch;
-			writes++;
-			hide();
-			const text = decoder.decode(data, { stream: true });
-			terminal.write(data, () => {
-				writes--;
-				if (disposed) return;
-				if (generation === epoch) echo.output(text);
-				schedule();
-			});
-		},
-
-		dispose() {
-			disposed = true;
-			reset();
-			cancelAnimationFrame(frame);
-			subscriptions.forEach((item) => item.dispose());
-			element.removeEventListener('paste', ignoreInput, true);
-			element.removeEventListener('compositionstart', compositionStart, true);
-			element.removeEventListener('compositionend', compositionEnd, true);
-			layer.remove();
-		},
+		cursor.style.background =
+			this.terminal.options.theme?.cursor ?? this.terminal.options.theme?.foreground ?? '#ffffff';
+		this.#layer.append(cursor);
+		this.#layer.hidden = false;
+		this.terminal.element!.classList.add('workspace-terminal-echo-active');
 	};
+
+	readonly #schedule = () => {
+		if (!this.#disposed && !this.#frame) this.#frame = requestAnimationFrame(this.#render);
+	};
+
+	readonly reset = () => {
+		this.#epoch++;
+		this.#echo.reset();
+		this.#decoder.decode();
+		clearTimeout(this.#expiry);
+		this.#hide();
+	};
+
+	readonly ignoreInput = () => {
+		this.reset();
+		this.#skipInput = true;
+	};
+
+	readonly #compositionStart = () => {
+		this.#composing = true;
+		this.reset();
+	};
+
+	readonly #compositionEnd = () => {
+		this.#composing = false;
+	};
+
+	snapshot(data: string, cols: number, rows: number, onReady: () => void) {
+		const generation = ++this.#restoration;
+		this.reset();
+		this.terminal.resize(cols, rows);
+		this.#writes++;
+		// RIS resets in parser order. terminal.reset() would leave queued old output
+		// to paint after the reset and duplicate parts of the restored snapshot.
+		this.terminal.write('\x1bc' + data, () => {
+			this.#writes--;
+			if (this.#disposed || generation !== this.#restoration) return;
+			onReady();
+			this.#schedule();
+		});
+	}
+
+	input(data: string, predict: boolean) {
+		this.#echo.input(data, predict && !this.#skipInput && !this.#writes && this.#eligible());
+		this.#skipInput = false;
+		clearTimeout(this.#expiry);
+		this.#expiry = setTimeout(this.reset, 2000);
+		this.#schedule();
+	}
+
+	write(data: Uint8Array) {
+		// Decode in the caller's frame order, never asynchronously through Blob.text().
+		const generation = this.#epoch;
+		this.#writes++;
+		this.#hide();
+		const text = this.#decoder.decode(data, { stream: true });
+		this.terminal.write(data, () => {
+			this.#writes--;
+			if (this.#disposed) return;
+			if (generation === this.#epoch) this.#echo.output(text);
+			this.#schedule();
+		});
+	}
+
+	dispose() {
+		this.#disposed = true;
+		this.reset();
+		cancelAnimationFrame(this.#frame);
+		this.#subscriptions.forEach((item) => item.dispose());
+		this.#element.removeEventListener('paste', this.ignoreInput, true);
+		this.#element.removeEventListener('compositionstart', this.#compositionStart, true);
+		this.#element.removeEventListener('compositionend', this.#compositionEnd, true);
+		this.#layer.remove();
+	}
 }

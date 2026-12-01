@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type { DesktopDisplay, NativeSessionSchema } from '../shared/desktop-session';
+import type { DesktopClipboard } from './adapters/desktop-clipboard';
 
 export type RemoteDesktopDisplay = DesktopDisplay;
 
@@ -8,6 +9,11 @@ export type RemoteDesktopSession = z.infer<typeof NativeSessionSchema> & { socke
 export type RemoteDesktopState = 'idle' | 'connecting' | 'connected' | 'disconnecting' | 'disconnected' | 'error';
 
 export type RemoteTouchMode = 'direct' | 'touchpad';
+
+export interface RemoteDesktopKey {
+	readonly key: string;
+	readonly code: string;
+}
 
 export class RemoteDesktopFailure extends Error {
 	constructor(
@@ -23,15 +29,19 @@ export class RemoteDesktopFailure extends Error {
 
 export interface RemoteDesktopPeer {
 	readonly element: HTMLElement;
+	readonly textClipboard: DesktopClipboard;
 	readonly fileClipboard?: RemoteDesktopFileClipboard;
-	connect(session: RemoteDesktopSession, display: RemoteDesktopDisplay): void;
 	resize(display: RemoteDesktopDisplay): void;
 	focus(): void;
 	setTouchMode(mode: RemoteTouchMode): void;
-	setTextInputActive(active: boolean): void;
-	syncClipboard(): Promise<void>;
 	sendText(text: string): void;
+	sendKey(key: RemoteDesktopKey, down: boolean): boolean;
 	close(): void;
+}
+
+export interface NativeRemoteDesktopPeer extends RemoteDesktopPeer {
+	connect(session: RemoteDesktopSession, display: RemoteDesktopDisplay): void;
+	setTextInputActive(active: boolean): void;
 }
 
 export interface RemoteDesktopClipboardFile {
@@ -65,9 +75,10 @@ export interface RemoteDesktopPeerOptions {
 	fillViewport?: boolean;
 	touchMode: RemoteTouchMode;
 	mobileInput: HTMLTextAreaElement | null;
+	onClipboard(text: string): void;
+	ownsSystemClipboard(): boolean;
+	sendModifiedText(text: string): boolean;
 	onState(state: RemoteDesktopState): void;
 	onFailure(failure: RemoteDesktopFailure): void;
 	onDiagnostic?(code: 'DESKTOP_CLEANUP_FAILED'): void;
 }
-
-export type RemoteDesktopPeerFactory = (options: RemoteDesktopPeerOptions) => RemoteDesktopPeer;

@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest';
-import { createOptimisticDocument } from '../src/browser/optimistic-document';
+import { watch } from 'vue';
+import { OptimisticDocument } from '../src/browser/optimistic-document';
 import { mergeTerminalDisplay } from '../src/browser/appearance/terminal-display';
-import { TerminalDisplaySchema } from '../src/shared/workspace-terminal-types';
+import { createDefaultWorkspacePreferences } from '../src/shared/workspace-catalog-types';
 import { taskOwner } from './fixtures/task-owner';
 
 function deferred<T>() {
@@ -14,14 +15,14 @@ function deferred<T>() {
 	return { promise, resolve, reject };
 }
 
-const initial = () => ({ version: 0, display: TerminalDisplaySchema.parse({}), resources: [] as string[] });
+const initial = () => ({ version: 0, display: createDefaultWorkspacePreferences().display, resources: [] as string[] });
 
 type Snapshot = ReturnType<typeof initial>;
 
 it('settles accepted reads if the plugin is revoked before its task starts', async () => {
 	const { ctx, controller } = taskOwner();
 	const read = vi.fn(async () => initial());
-	const document = createOptimisticDocument(initial(), {
+	const document = new OptimisticDocument(initial(), {
 		read,
 		write: vi.fn(),
 		report: vi.fn(),
@@ -41,7 +42,7 @@ async function setup() {
 	const write = vi.fn(async (value: Snapshot) => (saved = { ...value, version: value.version + 1 }));
 	const report = vi.fn();
 	const controller = new AbortController();
-	const document = createOptimisticDocument(saved, { read, write, report, signal: controller.signal });
+	const document = new OptimisticDocument(saved, { read, write, report, signal: controller.signal });
 	await document.refresh();
 	return { document, write, read, report, controller };
 }
@@ -167,7 +168,7 @@ it('flush waits for writes queued during an in-flight request; abort drops unsen
 
 it('does not turn a pending initial read into a save barrier', async () => {
 	const read = deferred<Snapshot>();
-	const document = createOptimisticDocument(initial(), {
+	const document = new OptimisticDocument(initial(), {
 		read: () => read.promise,
 
 		write: vi.fn(),
@@ -179,4 +180,42 @@ it('does not turn a pending initial read into a save barrier', async () => {
 	expect(document.loaded.value).toBe(false);
 	read.resolve(initial());
 	await expect(loading).resolves.toBe(true);
+});
+
+it('settles writes before a later unrelated refresh completes', async () => {
+	const { document, write, read } = await setup();
+	const saving = deferred<Snapshot>();
+	const reading = deferred<Snapshot>();
+	write.mockImplementationOnce(() => saving.promise);
+	read.mockImplementationOnce(() => reading.promise);
+	const changed = document.change((value) => ({ ...value, resources: ['saved'] }));
+	await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+	const refresh = document.refresh();
+	const flushed = document.flush();
+	const saved = { ...initial(), version: 1, resources: ['saved'] };
+	saving.resolve(saved);
+	await expect(flushed).resolves.toBeUndefined();
+	await expect(changed).resolves.toBe(true);
+	expect(document.busy.value).toBe(true);
+	reading.resolve(saved);
+	await expect(refresh).resolves.toBe(true);
+});
+
+it('continues a changed write submitted by a synchronous idle observer', async () => {
+	const { document, write } = await setup();
+	let next: Promise<boolean> | undefined;
+	const stop = watch(
+		document.busy,
+		(busy) => {
+			if (!busy && !next) next = document.change((value) => ({ ...value, resources: ['next'] }));
+		},
+		{ flush: 'sync' },
+	);
+	try {
+		await document.change((value) => ({ ...value, resources: ['first'] }));
+		await expect(next).resolves.toBe(true);
+		expect(write.mock.calls.map(([snapshot]) => snapshot.resources)).toEqual([['first'], ['next']]);
+	} finally {
+		stop();
+	}
 });

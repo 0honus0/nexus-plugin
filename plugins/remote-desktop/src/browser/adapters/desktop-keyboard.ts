@@ -104,3 +104,51 @@ export const DESKTOP_SCANCODES: Readonly<Record<string, number>> = {
 	MetaRight: 0xe05c,
 	ContextMenu: 0xe05d,
 };
+
+const keysyms: Readonly<Record<string, number>> = {
+	Backspace: 0xff08,
+	Tab: 0xff09,
+	Enter: 0xff0d,
+	Pause: 0xff13,
+	ScrollLock: 0xff14,
+	Escape: 0xff1b,
+	Home: 0xff50,
+	ArrowLeft: 0xff51,
+	ArrowUp: 0xff52,
+	ArrowRight: 0xff53,
+	ArrowDown: 0xff54,
+	PageUp: 0xff55,
+	PageDown: 0xff56,
+	End: 0xff57,
+	PrintScreen: 0xff61,
+	Insert: 0xff63,
+	ContextMenu: 0xff67,
+	NumLock: 0xff7f,
+	ShiftLeft: 0xffe1,
+	ShiftRight: 0xffe2,
+	ControlLeft: 0xffe3,
+	ControlRight: 0xffe4,
+	CapsLock: 0xffe5,
+	AltLeft: 0xffe9,
+	AltRight: 0xffea,
+	MetaLeft: 0xffeb,
+	MetaRight: 0xffec,
+	AltGraph: 0xfe03,
+	Delete: 0xffff,
+};
+
+export function textKeysym(character: string): number {
+	if (character === '\n' || character === '\r') return keysyms.Enter;
+	if (character === '\t') return keysyms.Tab;
+	const point = character.codePointAt(0) ?? 0;
+	return point <= 0xff ? point : 0x01000000 | point;
+}
+
+export function desktopKeysym(key: string, code: string): number {
+	if (key === 'AltGraph') return keysyms.AltGraph;
+	if (Object.hasOwn(keysyms, code)) return keysyms[code];
+	if (Object.hasOwn(keysyms, key)) return keysyms[key];
+	if (/^F(?:[1-9]|[12]\d|3[0-5])$/u.test(key)) return 0xffbd + Number(key.slice(1));
+	if (/^Key[A-Z]$/u.test(code) && key.length === 1 && key.charCodeAt(0) < 32) return code.toLowerCase().charCodeAt(3);
+	return [...key].length === 1 ? textKeysym(key) : 0;
+}

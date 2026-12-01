@@ -4,7 +4,8 @@ import { useInputScale } from '../input/input-scale-api.js';
 import { useInputGestures } from '../input/input-gesture-api.js';
 import type { Terminal } from '@xterm/xterm';
 import { defaultTerminalFontSize } from '../../shared/workspace-terminal-types';
-import { createTerminalSelection } from './terminal-selection';
+import { TerminalSelection } from './terminal-selection';
+import { isTerminalFindShortcut } from './terminal-search';
 type Point = { x: number; y: number };
 
 export function useTerminalInteractions(options: {
@@ -17,12 +18,13 @@ export function useTerminalInteractions(options: {
 	onFontSizeChange?(size: number): void;
 	resize(): void;
 	onPaste?(): void;
+	onFind(): void;
 	report(code: string): void;
 }) {
 	const size = ref(options.fontSize?.() ?? defaultTerminalFontSize),
 		menu = ref<Point>(),
 		selected = ref(false);
-	const selection = createTerminalSelection(options.terminal, () => options.frame.value);
+	const selection = new TerminalSelection(options.terminal, () => options.frame.value);
 	const { copy: writeClipboard } = useClipboard({ legacy: true });
 	let keyboard: { readOnly: boolean; mode: string | null } | undefined;
 	let generation = 0,
@@ -301,6 +303,11 @@ export function useTerminalInteractions(options: {
 		const scrolling = t.onScroll(selection.sync);
 		t.attachCustomKeyEventHandler((event) => {
 			if (event.type !== 'keydown' || event.altKey) return true;
+			if (options.active() && isTerminalFindShortcut(event)) {
+				event.preventDefault();
+				options.onFind();
+				return false;
+			}
 			const key = event.key.toLowerCase(),
 				shortcut = event.metaKey || (event.ctrlKey && event.shiftKey);
 			if (key === 'c' && shortcut) {

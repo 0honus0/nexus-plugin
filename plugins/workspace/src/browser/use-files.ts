@@ -1,11 +1,12 @@
 import { useWorkspaceTransfers } from './transfers/workspace-transfers';
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
-import type { PluginContextApi } from 'nexus-terminal/browser';
+import { PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
 import { TerminalDirectorySchema } from '../shared/workspace-file-operation-types';
-import { DirectorySchema, type FileEntry } from '../shared/workspace-file-types';
-import { createDirectoryCache } from './files/directory-cache';
+import { DirectorySchema, FileEntrySchema, type FileEntry } from '../shared/workspace-file-types';
+import { DirectoryCache } from './files/directory-cache';
+import type { UploadTreeEntry } from './files/transfer-tree';
 import { useWorkspaceFilesState } from './files/workspace-files-state';
-import { createWorkspaceClient } from './workspace-client';
+import { WorkspaceClient } from './workspace-client';
 
 const prefetchDelay = 20;
 
@@ -19,7 +20,7 @@ export function useFiles(
 	const shared = useWorkspaceFilesState();
 	const lifetime = new AbortController();
 	const signal = AbortSignal.any([viewSignal, ctx.signal, lifetime.signal]);
-	const client = createWorkspaceClient(ctx, signal);
+	const client = new WorkspaceClient(ctx, signal);
 	const root = 'sessions/' + sessionId;
 	const path = ref('.'),
 		entries = shallowRef<FileEntry[]>([]),
@@ -43,7 +44,7 @@ export function useFiles(
 			(loadingOrigin.value === 'navigation' || (loadingOrigin.value === 'background' && !loaded.value)),
 	);
 
-	const directoryCache = createDirectoryCache(
+	const directoryCache = new DirectoryCache(
 		(remote, requestSignal) =>
 			ctx.app.http.json(root + '/directory?' + new URLSearchParams({ path: remote }), DirectorySchema, {
 				signal: requestSignal,
@@ -51,7 +52,8 @@ export function useFiles(
 		signal,
 	);
 
-	function cancelPrefetch(): void {
+	function cancelPrefetch(keep?: string): void {
+		if (!loading.value) directoryCache.cancelExcept(keep);
 		prefetchRevision++;
 		clearTimeout(prefetchTimer);
 		prefetchTimer = undefined;
@@ -103,15 +105,38 @@ export function useFiles(
 		loadingOrigin.value = undefined;
 	}
 
-	async function navigate(remote: string, origin: 'navigation' | 'terminal' | 'background' = 'navigation') {
-		cancelPrefetch();
+	async function navigate(
+		remote: string,
+		origin: 'navigation' | 'terminal' | 'background' = 'navigation',
+		recover = false,
+	) {
+		cancelPrefetch(remote);
 		const current = ++revision;
 		requestedPath.value = remote;
 		const cached = directoryCache.get(remote);
 		loadingOrigin.value = origin;
 		loading.value = !cached;
 		try {
-			const value = cached ?? (await directoryCache.read(remote));
+			let candidate = remote;
+			let value;
+			for (;;) {
+				try {
+					value = await directoryCache.read(candidate);
+					break;
+				} catch (cause) {
+					if (
+						!recover ||
+						current !== revision ||
+						signal.aborted ||
+						!candidate.startsWith('/') ||
+						candidate === '/' ||
+						!(cause instanceof PluginHttpError) ||
+						![404, 403].includes(cause.status)
+					)
+						throw cause;
+					candidate = candidate.replace(/\/[^/]+\/?$/, '') || '/';
+				}
+			}
 			if (current !== revision || signal.aborted) return;
 			requestedPath.value = value.path;
 			path.value = value.path;
@@ -134,7 +159,7 @@ export function useFiles(
 	async function load(remote?: string) {
 		if (!enabled() || signal.aborted) return;
 		if (remote === undefined) invalidate();
-		return navigate(remote ?? requestedPath.value);
+		return navigate(remote ?? requestedPath.value, 'navigation', remote === undefined && loaded.value);
 	}
 
 	/** CWD lookup must not supersede a newer directory navigation. */
@@ -166,7 +191,46 @@ export function useFiles(
 	}
 
 	function download(entry: FileEntry) {
-		return transfers?.download(sessionId, entry.path);
+		return transfers?.download(sessionId, entry.path, signal);
+	}
+
+	function uploadTree(entries: readonly UploadTreeEntry[], directory: string) {
+		return transfers?.uploadTree(
+			sessionId,
+			directory,
+			entries,
+			shared.sessions.value.find((item) => item.id === sessionId)?.name,
+		);
+	}
+
+	async function downloadSelection(entries: readonly FileEntry[]) {
+		if (!entries.length) return;
+		try {
+			if (entries.length === 1 && entries[0].kind !== 'directory') {
+				const entry = entries[0];
+				if (entry.kind === 'link') {
+					const resolved = await client.request(
+						root + '/files/resolve?' + new URLSearchParams({ path: entry.path }),
+						'GET',
+						undefined,
+						FileEntrySchema,
+					);
+					if (resolved.kind === 'directory') {
+						await transfers?.downloadArchive(sessionId, [resolved.path], signal);
+						return;
+					}
+				}
+				await download(entry);
+			} else {
+				await transfers?.downloadArchive(
+					sessionId,
+					entries.map((entry) => entry.path),
+					signal,
+				);
+			}
+		} catch (cause) {
+			client.report(cause);
+		}
 	}
 
 	watch(
@@ -175,7 +239,7 @@ export function useFiles(
 			if ((wasOnline && !online) || (previous !== undefined && current !== previous)) invalidate();
 			if (!active) cancelPrefetch();
 			if (active && online && !signal.aborted && appliedRevision !== current && !loading.value)
-				void navigate(requestedPath.value, 'background');
+				void navigate(requestedPath.value, 'background', loaded.value);
 		},
 		{ immediate: true, flush: 'sync' },
 	);
@@ -197,6 +261,8 @@ export function useFiles(
 		prefetch,
 		cancelPrefetch,
 		upload,
+		uploadTree,
 		download,
+		downloadSelection,
 	};
 }

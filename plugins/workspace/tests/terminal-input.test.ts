@@ -1,21 +1,14 @@
 import { expect, it, vi } from 'vitest';
-import { effectScope, ref } from 'vue';
-import { createCommandTargets } from '../src/browser/commands/command-targets';
-import { createTerminalInput } from '../src/browser/terminal/terminal-input';
+import { ref } from 'vue';
+import { CommandTargets } from '../src/browser/commands/command-targets';
+import { TerminalInput } from '../src/browser/terminal/terminal-input';
 import { encodeTerminalKey } from '../src/browser/terminal/terminal-keys';
 import { presentationProfiles } from '../src/browser/presentation/presentation-defaults';
 import type { SessionTransport } from '../src/browser/use-session-transport';
 it('shares input modifiers, follows cursor mode and never sends after disconnection', () => {
 	const send = vi.fn(() => true),
-		connected = ref(true),
-		scope = effectScope();
-	const input = scope.run(() =>
-		createTerminalInput({
-			send,
-			connected,
-			terminalClosed: ref(false),
-		} as unknown as SessionTransport),
-	)!;
+		connected = ref(true);
+	const input = new TerminalInput({ send, connected, terminalClosed: ref(false) } as unknown as SessionTransport);
 	input.modifiers.toggle('ctrl', 100);
 	input.send('c');
 	expect(send).toHaveBeenLastCalledWith({ type: 'input', data: '\x03' });
@@ -32,7 +25,7 @@ it('shares input modifiers, follows cursor mode and never sends after disconnect
 	const calls = send.mock.calls.length;
 	input.key('f1');
 	expect(send).toHaveBeenCalledTimes(calls);
-	scope.stop();
+	input.dispose();
 	expect(input.modifiers.levels.alt).toBe('off');
 });
 it('keeps narrow tools out of the initial regions without removing their entry points', () => {
@@ -42,19 +35,21 @@ it('keeps narrow tools out of the initial regions without removing their entry p
 		defaultOpen: false,
 	});
 	expect(presentationProfiles.compact.navigation.items).toContain('files');
-	expect(presentationProfiles.wide.tools).not.toHaveProperty('keyboard');
+	expect(presentationProfiles.wide.tools.keyboard).toEqual({ presentation: 'bottom', defaultOpen: false });
+	expect(presentationProfiles.wide.navigation.items).not.toContain('keyboard');
 	expect(presentationProfiles.wide.navigation.placement).toBe('side');
 	expect(presentationProfiles.wide.regions).toEqual(presentationProfiles.compact.regions);
 	expect(encodeTerminalKey('f12', { applicationCursorKeys: false })).toBe('\x1b[24~');
 });
 
 it('notifies prediction only for accepted input and marks commands as non-predictable', () => {
-	const scope = effectScope(),
-		sent = vi.fn(),
+	const sent = vi.fn(),
 		send = vi.fn(() => true);
-	const input = scope.run(() =>
-		createTerminalInput({ send, connected: ref(true), terminalClosed: ref(false) } as unknown as SessionTransport),
-	)!;
+	const input = new TerminalInput({
+		send,
+		connected: ref(true),
+		terminalClosed: ref(false),
+	} as unknown as SessionTransport);
 	const unsubscribe = input.onSent(sent);
 	input.send('中文');
 	expect(sent).toHaveBeenLastCalledWith('中文', true);
@@ -66,17 +61,18 @@ it('notifies prediction only for accepted input and marks commands as non-predic
 	unsubscribe();
 	input.send('not-observed');
 	expect(sent).toHaveBeenCalledTimes(2);
-	scope.stop();
+	input.dispose();
 });
 
 it('counts a quick command only when the transport accepts it', () => {
-	const scope = effectScope();
 	const send = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
-	const input = scope.run(() =>
-		createTerminalInput({ send, connected: ref(true), terminalClosed: ref(false) } as unknown as SessionTransport),
-	)!;
+	const input = new TerminalInput({
+		send,
+		connected: ref(true),
+		terminalClosed: ref(false),
+	} as unknown as SessionTransport);
 	try {
-		const targets = createCommandTargets();
+		const targets = new CommandTargets();
 		targets.register('one', {
 			name: 'One',
 
@@ -87,6 +83,6 @@ it('counts a quick command only when the transport accepts it', () => {
 		expect(targets.send(['one'], 'fixture')).toBe(0);
 		expect(targets.send(['one'], 'fixture')).toBe(1);
 	} finally {
-		scope.stop();
+		input.dispose();
 	}
 });

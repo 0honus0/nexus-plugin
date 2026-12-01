@@ -1,5 +1,5 @@
 .plugin-catalog {
-	--catalog-inset: clamp(14px, 3cqw, 28px);
+	--catalog-inset: clamp(12px, 3cqw, 24px);
 	display: flex;
 	flex-direction: column;
 	height: 100%;
@@ -37,7 +37,7 @@
 .plugin-catalog__identity h2 {
 	margin: 0;
 	font-size: 16px;
-	font-weight: 650;
+	font-weight: 520;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -45,6 +45,9 @@
 
 .plugin-catalog__count {
 	flex: none;
+	padding: 1px 6px;
+	border-radius: 5px;
+	background: color-mix(in srgb, var(--ui-muted) 10%, transparent);
 	color: var(--ui-muted);
 	font-size: 12px;
 	font-variant-numeric: tabular-nums;
@@ -61,12 +64,16 @@
 }
 
 .plugin-catalog__search {
+	display: flex;
+	align-items: center;
+	gap: 6px;
 	flex: 1 1 148px;
 	min-width: 0;
 }
 
 .plugin-catalog__search > [data-ui='input'] {
-	width: 100%;
+	min-width: 0;
+	flex: 1;
 }
 
 .plugin-catalog__list {
@@ -78,7 +85,7 @@
 	display: grid;
 	grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
 	align-content: start;
-	gap: 12px;
+	gap: 10px;
 }
 
 .plugin-catalog__list[data-first] {
@@ -110,9 +117,8 @@
 	--ui-card-padding: 12px 0 12px 12px;
 	--ui-card-radius: 13px;
 	width: 100%;
-	max-width: 520px;
+	min-width: 0;
 	justify-self: start;
-	box-shadow: 0 2px 3px color-mix(in srgb, var(--ui-text) 4%, transparent);
 }
 
 .plugin-catalog__card.ui-card .ui-card__main {
@@ -135,7 +141,8 @@
 	gap: 4px;
 }
 
-.plugin-catalog__card.ui-card .ui-card__body > strong {
+.plugin-catalog__card.ui-card .ui-card__body strong {
+	font-weight: 520;
 	line-height: 20px;
 }
 
@@ -182,4 +189,39 @@
 		flex: 1 1 0;
 		max-width: none;
 	}
+}
+
+@container (width < 430px) {
+	.plugin-catalog__card.ui-card .ui-card__title-line strong {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+}
+
+.plugin-catalog__add {
+	--ui-button-height: 40px;
+	--ui-button-radius: 11px;
+	--ui-button-text: var(--ui-primary);
+	--ui-button-background: color-mix(in srgb, var(--ui-primary) 11%, var(--ui-surface));
+	--ui-button-hover-background: color-mix(in srgb, var(--ui-primary) 19%, var(--ui-surface));
+	--ui-button-active-background: color-mix(in srgb, var(--ui-primary) 25%, var(--ui-surface));
+	--ui-button-border: color-mix(in srgb, var(--ui-primary) 26%, var(--ui-border));
+	--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 46%, var(--ui-border));
+	--ui-button-background-image: none;
+	--ui-button-shadow: none;
+	--ui-button-backdrop-filter: none;
+}
+
+.plugin-catalog-editor .ui-dialog__footer {
+	justify-content: flex-end;
+	padding-block: 12px;
+	border-block-start: 1px solid var(--ui-border);
+}
+
+.plugin-catalog-editor .ui-dialog__footer > button {
+	flex: 0 1 auto;
+	min-inline-size: 88px;
 }

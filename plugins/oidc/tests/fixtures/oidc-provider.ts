@@ -39,6 +39,7 @@ export async function startProvider(resources: AsyncDisposableStack) {
 	const jwk = { ...publicKey.export({ format: 'jwk' }), alg: 'RS256', kid: 'fixture' };
 	const codes = new Map<string, { nonce: string; challenge: string; redirectUri: string }>();
 	let tokensIssued = 0;
+	let discoveries = 0;
 	let subject = ownerSubject;
 	let validSignature = true;
 	let issuer: string;
@@ -53,6 +54,7 @@ export async function startProvider(resources: AsyncDisposableStack) {
 
 			switch (url.pathname) {
 				case '/.well-known/openid-configuration':
+					discoveries++;
 					return json({
 						issuer,
 						authorization_endpoint: issuer + '/authorize',
@@ -162,6 +164,10 @@ export async function startProvider(resources: AsyncDisposableStack) {
 
 		get tokensIssued() {
 			return tokensIssued;
+		},
+
+		get discoveries() {
+			return discoveries;
 		},
 	};
 }

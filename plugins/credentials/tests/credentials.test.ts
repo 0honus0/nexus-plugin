@@ -88,13 +88,24 @@ test(
 		resources.defer(() => browser.close());
 		const page = await browser.newPage({ locale: 'en-US', reducedMotion: 'reduce' });
 		const browserErrors = collectBrowserErrors(page);
+		let catalogRequests = 0;
+		page.on('request', (request) => {
+			if (request.method() === 'GET' && new URL(request.url()).pathname === path) catalogRequests++;
+		});
 		await page.goto(host.origin);
 		await page.getByRole('textbox', { name: 'Username' }).fill('owner');
 		await page.locator('input[type=password]').fill('sdk-fixture-password');
 		await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-		await page.getByRole('button', { name: 'Credentials', exact: true }).click();
+		const tile = page.locator('[data-tile="@nexus-terminal/credentials:applications:main"]');
+		const launch = tile.getByRole('button', { name: 'Credentials', exact: true });
+		await expect(launch).toBeVisible();
+		await expect(launch.getByText('Password', { exact: true })).toBeVisible();
+		await expect(launch.getByText('SSH key', { exact: true })).toBeVisible();
+		assert.equal(catalogRequests, 0);
+		await launch.press('Enter');
 		const app = page.getByRole('region', { name: 'Credentials', exact: true });
 		await expect(app.getByText('Renamed fixture')).toBeVisible();
+		assert.ok(catalogRequests > 0);
 		await expect(app.getByText('SSH key fixture')).toBeVisible();
 		for (const [name, type] of [
 			['Renamed fixture', 'Password'],
@@ -120,7 +131,10 @@ test(
 
 		expect(await badgeColor('password')).not.toBe(await badgeColor('privateKey'));
 
-		await app.getByRole('button', { name: 'Add credential', exact: true }).click();
+		const addCredential = app.getByRole('button', { name: 'Add credential', exact: true });
+		await expect(addCredential).toHaveAttribute('title', 'Add credential');
+		await expect(addCredential).toHaveText('');
+		await addCredential.click();
 		const dialog = page.getByRole('dialog', { name: 'Add credential' });
 		await expectFormFields(dialog);
 		const nameInput = dialog.getByRole('textbox', { name: 'Name', exact: true });

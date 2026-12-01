@@ -1,122 +1,160 @@
 import type { PluginTasksApi } from 'nexus-terminal/browser';
-import { ref, shallowRef, type Ref, type ShallowRef } from 'vue';
+import { ref, shallowRef, type ShallowRef } from 'vue';
 
-/** Serialize writes against confirmed versions and replay only unsaved edits over each response.
- * Adjacent settings edits coalesce; resource mutations share the same queue. A failed/uncertain
- * write is read back, never retried automatically, and cannot discard a later user edit.
- */
-export function createOptimisticDocument<T>(
-	initial: T,
-	options: {
-		read: () => Promise<T>;
-		write: (value: T) => Promise<T>;
-		report: (cause: unknown) => void;
-		signal: AbortSignal;
-		tasks?: PluginTasksApi;
-	},
-): {
-	state: ShallowRef<T>;
-	loaded: Ref<boolean>;
-	busy: Ref<boolean>;
-	refresh: () => Promise<boolean>;
-	mutate: (run: (value: T) => Promise<T>) => Promise<boolean>;
-	change: (apply: (value: T) => T) => Promise<boolean>;
-	flush: () => Promise<void>;
-} {
-	let confirmed = initial;
-	const state: ShallowRef<T> = shallowRef(initial);
-	const loaded = ref(false),
-		busy = ref(false);
-	type Operation = {
-		read?: boolean;
-		apply?: (value: T) => T;
-		run?: (value: T) => Promise<T>;
-		resolve: (ok: boolean) => void;
-	};
-	const pending: Operation[] = [];
-	let worker: Promise<void> | undefined;
+interface DocumentOptions<T> {
+	read(): Promise<T>;
+	write(value: T): Promise<T>;
+	isSame?(previous: T, next: T): boolean;
+	report(cause: unknown): void;
+	readonly signal: AbortSignal;
+	readonly tasks?: PluginTasksApi;
+}
 
-	function publish() {
-		state.value = pending.reduce((value, operation) => operation.apply?.(value) ?? value, confirmed);
+type Edit<T> = { kind: 'read' | 'mutation'; run(value: T): Promise<T> } | { kind: 'change'; apply(value: T): T };
+
+type Operation<T> = Edit<T> & { promise: Promise<boolean>; resolve(ok: boolean): void };
+
+/** Serializes writes against confirmed versions and replays only pending edits over new snapshots. */
+export class OptimisticDocument<T> {
+	readonly state: ShallowRef<T>;
+	readonly loaded = ref(false);
+	readonly busy = ref(false);
+	readonly #options: DocumentOptions<T>;
+	readonly #pending: Operation<T>[] = [];
+	#confirmed: T;
+	#worker?: symbol;
+
+	constructor(initial: T, options: DocumentOptions<T>) {
+		this.#confirmed = initial;
+		this.#options = options;
+		this.state = shallowRef(initial);
 	}
 
-	async function drain() {
-		while (pending.length) {
-			if (options.signal.aborted) {
-				for (const item of pending.splice(0)) item.resolve(false);
-				publish();
-				break;
+	readonly refresh = () =>
+		this.#enqueue({
+			kind: 'read',
+
+			run: () => this.#options.read(),
+		});
+
+	mutate(run: (value: T) => Promise<T>): Promise<boolean> {
+		return this.#enqueue({ kind: 'mutation', run });
+	}
+
+	change(apply: (value: T) => T): Promise<boolean> {
+		return this.#enqueue({ kind: 'change', apply });
+	}
+
+	async flush(): Promise<void> {
+		for (;;) {
+			const writes = this.#pending.filter(({ kind }) => kind !== 'read');
+			if (!writes.length) return;
+			await Promise.all(writes.map(({ promise }) => promise));
+		}
+	}
+
+	#enqueue(edit: Edit<T>): Promise<boolean> {
+		if (this.#options.signal.aborted || (edit.kind !== 'read' && !this.loaded.value)) return Promise.resolve(false);
+		const { promise, resolve } = Promise.withResolvers<boolean>();
+		const operation = { ...edit, promise, resolve };
+		this.#pending.push(operation);
+		try {
+			this.#publish();
+		} catch (cause) {
+			const index = this.#pending.indexOf(operation);
+			if (index !== -1) this.#pending.splice(index, 1);
+			resolve(false);
+			this.#options.report(cause);
+			return promise;
+		}
+		this.#schedule();
+		this.busy.value = true;
+		return promise;
+	}
+
+	#schedule(): void {
+		if (this.#worker) return;
+		const { tasks } = this.#options;
+		const worker = Symbol();
+		this.#worker = worker;
+
+		const run = () => this.#drain(worker);
+
+		void Promise.resolve()
+			.then(() => (tasks ? tasks.run(run) : run()))
+			.catch((cause: unknown) => {
+				// The owner may reject before running or after a newer worker was admitted.
+				if (this.#worker !== worker) return;
+				this.#worker = undefined;
+				this.#settle(this.#pending.splice(0), false);
+				if (!this.#options.signal.aborted) this.#options.report(cause);
+			});
+	}
+
+	async #drain(worker: symbol): Promise<void> {
+		const { signal, read, write, isSame, report } = this.#options;
+		while (this.#worker === worker && this.#pending.length) {
+			if (signal.aborted) {
+				this.#worker = undefined;
+				this.#settle(this.#pending.splice(0), false);
+				return;
 			}
-			const first = pending[0];
-			const count = first.apply ? pending.findIndex((item) => !item.apply) : 1;
-			const batch = pending.slice(0, count < 0 ? pending.length : count);
+			const first = this.#pending[0]!;
+			const end = first.kind === 'change' ? this.#pending.findIndex(({ kind }) => kind !== 'change') : 1;
+			const batch = this.#pending.slice(0, end < 0 ? undefined : end);
 			let ok = false;
 			try {
-				const result = first.run
-					? await first.run(confirmed)
-					: await options.write(batch.reduce((value, item) => item.apply!(value), confirmed));
-				options.signal.throwIfAborted();
-				confirmed = result;
-				loaded.value = true;
+				let result: T;
+				if (first.kind === 'change') {
+					const next = this.#apply(batch);
+					result =
+						next === this.#confirmed || isSame?.(this.#confirmed, next)
+							? this.#confirmed
+							: await write(next);
+				} else result = await first.run(this.#confirmed);
+				signal.throwIfAborted();
+				this.#confirmed = result;
 				ok = true;
 			} catch (cause) {
-				if (!options.signal.aborted) {
-					options.report(cause);
-					try {
-						const recovered = await options.read();
-						options.signal.throwIfAborted();
-						confirmed = recovered;
-						loaded.value = true;
-					} catch (readError) {
-						if (!options.signal.aborted) options.report(readError);
+				if (!signal.aborted) {
+					report(cause);
+					// An uncertain write is read back, never retried. A failed read has no write to reconcile.
+					if (first.kind !== 'read') {
+						try {
+							const recovered = await read();
+							signal.throwIfAborted();
+							this.#confirmed = recovered;
+						} catch (readError) {
+							if (!signal.aborted) report(readError);
+						}
 					}
 				}
 			}
-			pending.splice(0, batch.length);
-			publish();
+			this.#pending.splice(0, batch.length);
+			// An idle watcher or a settled caller can submit a new operation immediately.
+			if (!this.#pending.length) this.#worker = undefined;
+			this.#settle(batch, ok);
+		}
+	}
+
+	#apply(operations: readonly Operation<T>[]): T {
+		return operations.reduce(
+			(value, operation) => (operation.kind === 'change' ? operation.apply(value) : value),
+			this.#confirmed,
+		);
+	}
+
+	#publish(): void {
+		this.state.value = this.#apply(this.#pending);
+	}
+
+	#settle(batch: readonly Operation<T>[], ok: boolean): void {
+		try {
+			this.#publish();
+			if (ok) this.loaded.value = true;
+			if (!this.#pending.length) this.busy.value = false;
+		} finally {
 			for (const item of batch) item.resolve(ok);
 		}
-		busy.value = false;
-		worker = undefined;
 	}
-
-	function enqueue(operation: Omit<Operation, 'resolve'>) {
-		if (options.signal.aborted || (operation.apply && !loaded.value)) return Promise.resolve(false);
-		const result = new Promise<boolean>((resolve) => pending.push({ ...operation, resolve }));
-		publish();
-		busy.value = true;
-		worker ??= options.tasks
-			? options.tasks
-					.run(async () => {
-						await Promise.resolve();
-						await drain();
-					})
-					.catch((cause) => {
-						// The owner can be revoked before the runner invokes drain at all.
-						// Settle accepted callers as well as the worker in that case.
-						for (const item of pending.splice(0)) item.resolve(false);
-						publish();
-						busy.value = false;
-						worker = undefined;
-						if (!options.signal.aborted) options.report(cause);
-					})
-			: Promise.resolve().then(drain);
-		return result;
-	}
-
-	return {
-		state,
-		loaded,
-		busy,
-
-		refresh: () => enqueue({ run: options.read, read: true }),
-
-		mutate: (run: (value: T) => Promise<T>) => (loaded.value ? enqueue({ run }) : Promise.resolve(false)),
-
-		change: (apply: (value: T) => T) => enqueue({ apply }),
-
-		flush: async () => {
-			while (worker && pending.some((operation) => !operation.read)) await worker;
-		},
-	};
 }

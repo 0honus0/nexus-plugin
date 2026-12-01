@@ -8,49 +8,50 @@ const lowWater = 1024 * 1024;
  * Parser work and network pressure hold separate locks: releasing either cannot resume the other.
  * An unattached/suspended session keeps consuming output into its bounded headless scrollback.
  */
-export function createTerminalBackpressure(channel: ClientChannel, socket: () => WebSocket | undefined) {
-	let parsing = 0,
-		congested = false,
-		paused = false,
-		disposed = false;
-	let timer: ReturnType<typeof setInterval> | undefined;
+export class TerminalBackpressure {
+	#parseLocks = 0;
+	#congested = false;
+	#paused = false;
+	#disposed = false;
+	#timer?: ReturnType<typeof setInterval>;
 
-	function apply() {
-		if (disposed) return;
-		const next = parsing > 0 || congested;
-		if (paused === next) return;
-		paused = next;
-		if (next) channel.pause();
-		else channel.resume();
+	constructor(
+		private readonly channel: ClientChannel,
+		private readonly socket: () => WebSocket | undefined,
+	) {}
+
+	#apply() {
+		if (this.#disposed) return;
+		const next = this.#parseLocks > 0 || this.#congested;
+		if (this.#paused === next) return;
+		this.#paused = next;
+		if (next) this.channel.pause();
+		else this.channel.resume();
 	}
 
-	function check() {
-		if (disposed) return;
-		const current = socket();
+	check() {
+		if (this.#disposed) return;
+		const current = this.socket();
 		const bytes = current?.readyState === 1 ? current.bufferedAmount : 0;
-		congested = congested ? bytes > lowWater : bytes >= highWater;
-		if (congested && !timer) {
-			timer = setInterval(check, 50);
-			timer.unref();
-		} else if (!congested) {
-			clearInterval(timer);
-			timer = undefined;
+		this.#congested = this.#congested ? bytes > lowWater : bytes >= highWater;
+		if (this.#congested && !this.#timer) {
+			this.#timer = setInterval(() => this.check(), 50);
+			this.#timer.unref();
+		} else if (!this.#congested) {
+			clearInterval(this.#timer);
+			this.#timer = undefined;
 		}
-		apply();
+		this.#apply();
 	}
 
-	return {
-		check,
+	parsing(value: boolean) {
+		this.#parseLocks = Math.max(0, this.#parseLocks + (value ? 1 : -1));
+		this.check();
+	}
 
-		parsing(value: boolean) {
-			parsing = Math.max(0, parsing + (value ? 1 : -1));
-			check();
-		},
-
-		dispose() {
-			disposed = true;
-			clearInterval(timer);
-			timer = undefined;
-		},
-	};
+	dispose() {
+		this.#disposed = true;
+		clearInterval(this.#timer);
+		this.#timer = undefined;
+	}
 }

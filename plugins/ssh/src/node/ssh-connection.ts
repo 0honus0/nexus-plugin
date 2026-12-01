@@ -3,7 +3,7 @@ import { addAbortListener } from 'node:events';
 import { Socket } from 'node:net';
 import type { PluginLogApi } from 'nexus-terminal/node';
 import ssh2, { type ClientChannel, type ExecOptions, type SFTPWrapper } from 'ssh2';
-import type { SshConnectOptions, SshConnectionApi, SshConnectionState, SshShellOptions } from './ssh-api.js';
+import type { SshConnectOptions, SshConnectionApi, SshConnectionState, SshShellOptions } from './ssh-contract.js';
 import { SshError, type SshErrorCode } from './ssh-error.js';
 
 type Channel = ClientChannel | SFTPWrapper;

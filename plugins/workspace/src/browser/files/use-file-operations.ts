@@ -1,13 +1,18 @@
-import { TransferTaskSchema } from '../../shared/workspace-transfer-types';
+import { TransferTaskSchema, type SendMethod } from '../../shared/workspace-transfer-types';
+import { z } from 'zod';
 import { useWorkspaceTransfers } from '../transfers/workspace-transfers';
-import { computed, reactive, onScopeDispose, watch } from 'vue';
+import { computed, reactive, onScopeDispose, shallowRef, watch } from 'vue';
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import type { FileEntry } from '../../shared/workspace-file-types';
-import { RemoteNameSchema, DirectorySchema } from '../../shared/workspace-file-types';
-import { createWorkspaceClient } from '../workspace-client';
+import { RemoteNameSchema, RemotePathSchema, DirectorySchema } from '../../shared/workspace-file-types';
+import { workspaceFileBatchLimit } from '../../shared/workspace-file-operation-types';
+import { WorkspaceClient } from '../workspace-client';
 import { useWorkspaceFilesState } from './workspace-files-state';
+import { workspaceUuid } from '../workspace-uuid';
 
 export type FileOperation = 'mkdir' | 'file' | 'rename' | 'remove' | 'permissions' | 'compress' | 'extract' | 'send';
+
+const batchOperations = new Set<FileOperation>(['remove', 'permissions', 'compress', 'send']);
 
 /** Dialog state captures a selection. Menu changes never retarget an in-flight operation. */
 export function useFileOperations(
@@ -16,6 +21,7 @@ export function useFileOperations(
 	signal: AbortSignal,
 	files: {
 		path: { value: string };
+		entries: { value: readonly FileEntry[] };
 		mutating: { value: boolean };
 		load(path?: string): Promise<unknown>;
 	},
@@ -25,7 +31,7 @@ export function useFileOperations(
 	signal = AbortSignal.any([signal, lifetime.signal]);
 	onScopeDispose(() => lifetime.abort());
 	const shared = useWorkspaceFilesState(),
-		client = createWorkspaceClient(ctx, signal);
+		client = new WorkspaceClient(ctx, signal);
 	let browseGeneration = 0;
 	const transfers = useWorkspaceTransfers();
 	const pendingCuts = new Map<string, string>();
@@ -53,22 +59,35 @@ export function useFileOperations(
 		encrypted: false,
 		replaceExisting: false,
 		destination: '/',
-		server: '',
+		targets: [] as string[],
+		method: 'auto' as SendMethod,
 		overwrite: false,
 		browsing: false,
-		directories: [] as FileEntry[],
+		directories: shallowRef<FileEntry[]>([]),
 		reading: false,
 	});
 	let retry: ((overwrite: boolean) => Promise<void>) | undefined;
-	const sessions = computed(() => shared.sessions.value.filter((s) => s.id !== sessionId && s.state !== 'suspended'));
-	const destinationSession = computed(() => sessions.value.find((s) => s.connectionId === state.server));
-	const servers = computed(() =>
-		shared.connections.value.filter((c) => c.type === 'ssh').map((c) => ({ value: c.id, label: c.name })),
+	let sendBatchId = workspaceUuid();
+	const sessions = computed(() =>
+		shared.sessions.value.filter((s) => s.id !== sessionId && s.state !== 'suspended' && s.terminal !== 'lost'),
 	);
+	const destinationSession = computed(() =>
+		state.targets.length === 1 ? sessions.value.find((s) => s.connectionId === state.targets[0]) : undefined,
+	);
+	const servers = computed(() => {
+		const source = shared.sessions.value.find((session) => session.id === sessionId)?.connectionId;
+		return shared.connections.value.filter((connection) => connection.type === 'ssh' && connection.id !== source);
+	});
 	const valid = computed(() => {
 		if (state.kind === 'remove') return state.entries.length > 0;
 		if (state.kind === 'permissions') return /^[0-7]{3,4}$/.test(state.mode);
-		if (state.kind === 'send') return !!destinationSession.value && state.destination.startsWith('/');
+		if (state.kind === 'send')
+			return (
+				state.targets.length > 0 &&
+				state.targets.length <= 128 &&
+				RemotePathSchema.safeParse(state.destination).success &&
+				state.targets.every((id) => servers.value.some((connection) => connection.id === id))
+			);
 		if (state.kind === 'extract') return state.destination.startsWith('/');
 		return (
 			RemoteNameSchema.safeParse(state.name).success &&
@@ -85,7 +104,10 @@ export function useFileOperations(
 		state.directories = [];
 	}
 
-	watch([() => state.server, () => state.destination, () => destinationSession.value?.id], invalidateBrowse, {
+	watch([() => state.targets, () => state.destination, () => destinationSession.value?.id], invalidateBrowse, {
+		flush: 'sync',
+	});
+	watch([() => state.targets, () => state.destination, () => state.method], () => (sendBatchId = workspaceUuid()), {
 		flush: 'sync',
 	});
 
@@ -111,6 +133,18 @@ export function useFileOperations(
 		}
 	}
 
+	function allowsBatch(count: number): boolean {
+		if (count <= workspaceFileBatchLimit) return true;
+		if (!signal.aborted)
+			ctx.app.log.report({
+				level: 'warn',
+				code: 'WORKSPACE_FILE_BATCH_LIMIT',
+				params: { limit: workspaceFileBatchLimit },
+				userVisible: true,
+			});
+		return false;
+	}
+
 	function open(
 		kind: FileOperation,
 		entries: FileEntry[],
@@ -119,6 +153,7 @@ export function useFileOperations(
 		encrypted = false,
 	) {
 		if (files.mutating.value || (kind === 'remove' && !entries.length)) return;
+		if (batchOperations.has(kind) && !allowsBatch(entries.length)) return;
 		// All deletion entry points use this policy; direct deletion never opens a transient dialog.
 		if (kind === 'remove' && !confirmDeletion()) return remove(entries);
 		invalidateBrowse();
@@ -138,7 +173,8 @@ export function useFileOperations(
 			encrypted,
 			replaceExisting: false,
 			destination: directory,
-			server: '',
+			targets: [],
+			method: 'auto',
 			overwrite: false,
 			browsing: false,
 		});
@@ -147,21 +183,37 @@ export function useFileOperations(
 	const post = (suffix: string, data: unknown, id = sessionId) =>
 		client.request('sessions/' + id + suffix, 'POST', data).then(() => {});
 
+	function copy(entries: FileEntry[], operation: 'copy' | 'cut'): void {
+		if (entries.length && allowsBatch(entries.length))
+			shared.copy(
+				sessionId,
+				entries.map((entry) => entry.path),
+				operation,
+			);
+	}
+
 	function paste(directory = files.path.value) {
 		const clipboard = shared.clipboard.value;
-		if (!clipboard) return;
+		if (!clipboard || !allowsBatch(clipboard.paths.length)) return;
+		if (
+			clipboard.sourceSessionId === sessionId &&
+			clipboard.paths.some(
+				(path) =>
+					directory === (path.slice(0, path.lastIndexOf('/')) || '/') ||
+					directory === path ||
+					directory.startsWith(path + '/'),
+			)
+		) {
+			client.report({ code: 'WORKSPACE_TRANSFER_SAME_PATH' });
+			return;
+		}
 		return perform(async (overwrite) => {
-			const task = await client.request(
-				'sessions/' + sessionId + '/files/transfer',
-				'POST',
-				{
-					sourceSessionId: clipboard.sourceSessionId,
-					paths: clipboard.paths,
-					destination: directory,
-					move: clipboard.operation === 'cut',
-					overwrite,
-				},
-				TransferTaskSchema,
+			const task = await transfer(
+				clipboard.sourceSessionId,
+				clipboard.paths,
+				directory,
+				clipboard.operation === 'cut',
+				overwrite,
 			);
 			if (transfers && task?.id) {
 				const current = transfers.tasks.value.find((item) => item.id === task.id);
@@ -169,6 +221,28 @@ export function useFileOperations(
 				else if (!current || !['failed', 'canceled', 'unknown'].includes(current.state))
 					pendingCuts.set(task.id, clipboard.generation);
 			} else shared.consumed(clipboard.generation);
+		});
+	}
+
+	function transfer(
+		sourceSessionId: string,
+		paths: readonly string[],
+		destination: string,
+		move: boolean,
+		overwrite: boolean,
+	) {
+		return client.request(
+			'sessions/' + sessionId + '/files/transfer',
+			'POST',
+			{ sourceSessionId, paths, destination, move, overwrite },
+			TransferTaskSchema,
+		);
+	}
+
+	function move(paths: readonly string[], directory: string) {
+		if (!paths.length || !allowsBatch(paths.length)) return;
+		return perform(async (overwrite) => {
+			await transfer(sessionId, paths, directory, true, overwrite);
 		});
 	}
 
@@ -180,10 +254,18 @@ export function useFileOperations(
 	async function save() {
 		if (!valid.value || !state.kind) return;
 		if (state.kind === 'remove') return remove(state.entries);
+		if (
+			(state.kind === 'mkdir' || state.kind === 'file') &&
+			state.directory === files.path.value &&
+			files.entries.value.some((entry) => entry.name === state.name)
+		) {
+			client.report({ code: 'WORKSPACE_FILE_EXISTS' });
+			return;
+		}
 		const value = { ...state, entries: [...state.entries] },
 			paths = value.entries.map((e) => e.path);
 		const target = value.directory.replace(/\/$/, '') + '/' + value.name;
-		const targetId = destinationSession.value?.id;
+		const batchId = sendBatchId;
 		await perform(
 			async (overwrite) => {
 				switch (value.kind) {
@@ -217,23 +299,26 @@ export function useFileOperations(
 							overwrite: overwrite || value.replaceExisting,
 						});
 						break;
-					case 'send':
-						await post(
-							'/files/transfer',
+					case 'send': {
+						const result = await client.request(
+							'sessions/' + sessionId + '/files/send',
+							'POST',
 							{
-								sourceSessionId: sessionId,
+								batchId,
+								targets: [...value.targets],
 								paths,
 								destination: value.destination,
-								move: false,
-								overwrite,
+								method: value.method,
 							},
-							targetId,
+							z.object({ tasks: z.array(TransferTaskSchema) }),
 						);
+						if (result) transfers?.accept(result.tasks);
 						break;
+					}
 				}
 			},
 			false,
-			['compress', 'extract', 'send'].includes(value.kind!),
+			['compress', 'extract'].includes(value.kind!),
 		);
 	}
 
@@ -278,12 +363,16 @@ export function useFileOperations(
 		destinationSession,
 		open,
 		save,
+		copy,
 		paste,
+		move,
 		browse,
 
 		connectPending: shared.connectPending,
 
-		connect: () => shared.connect(state.server),
+		connect: () => {
+			if (state.targets.length === 1) shared.connect(state.targets[0]);
+		},
 
 		close() {
 			if (!files.mutating.value) {

@@ -5,7 +5,7 @@ import { createServer, Socket, type AddressInfo } from 'node:net';
 import { afterEach, beforeEach, it } from 'node:test';
 import type { PluginContextApi, PluginLogInput, PluginModuleApi } from 'nexus-terminal/node';
 import ssh2, { type ClientChannel, type Connection, type Server, type ServerChannel } from 'ssh2';
-import type { SshApi, SshConnectOptions } from '../src/node/ssh-api.js';
+import type { SshApi, SshConnectOptions } from '../src/node/ssh-contract.js';
 
 const { activate }: Pick<PluginModuleApi, 'activate'> = await import(
 	new URL('../dist/node/index.js', import.meta.url).href

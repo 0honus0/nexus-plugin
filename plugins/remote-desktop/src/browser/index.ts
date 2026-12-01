@@ -1,17 +1,15 @@
+import { attachPluginStylesheet } from '../../../../shared/browser/plugin-stylesheet.mjs';
 import { defineAsyncComponent, defineComponent, h, onScopeDispose, shallowRef, type ShallowRef } from 'vue';
 import { Monitor } from '@lucide/vue';
 import type { PluginModuleApi, PluginWindowApi, PluginWindowProps } from 'nexus-terminal/browser';
 import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
+import RemoteDesktopTile from './RemoteDesktopTile.vue';
 import { messages } from './messages';
 import './desktop.css';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
-	context.onDispose(context.app.log.registerMessages({ en: messages.en.notices, zh: messages.zh.notices }));
-	const style = document.createElement('link');
-	style.rel = 'stylesheet';
-	style.href = new URL(/* @vite-ignore */ 'index.css', import.meta.url).href;
-	document.head.append(style);
-	context.onDispose(() => style.remove());
+	context.app.log.registerMessages({ en: messages.en.notices, zh: messages.zh.notices });
+	attachPluginStylesheet(context, import.meta.url);
 
 	type OpenRequest = { id: string };
 	const pending: OpenRequest[] = [];
@@ -53,6 +51,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 
 				icon: Monitor,
 				component,
+				tile: { component: RemoteDesktopTile, showAtIconSize: true },
 				multipleWindows: true,
 				defaultWindowSize: { width: 1080, height: 720 },
 				scrollMode: 'content',

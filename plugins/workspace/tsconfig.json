@@ -11,16 +11,22 @@
     "skipLibCheck": true,
     "noEmit": true,
     "paths": {
-      "@nexus-terminal/ssh/ssh-api": ["../ssh/src/node/ssh-api.ts"],
-      "@nexus-terminal/credentials/credentials-api": ["../credentials/src/node/credentials-api.ts"],
-      "@nexus-terminal/connections/connections-api": ["../connections/src/node/connections-api.ts"],
-      "@nexus-terminal/connections/connections-client-api": ["../connections/src/browser/connections-client-api.ts"],
-      "@nexus-terminal/remote-tools/remote-tools-api": ["../remote-tools/src/node/remote-tools-api.ts"],
+      "@nexus-terminal/workspace/file-manager-api": ["./src/browser/file-manager-api.ts"],
+      "@nexus-terminal/ssh/ssh-api": ["../ssh/src/node/ssh-contract.ts"],
+      "@nexus-terminal/credentials/credentials-api": ["../credentials/src/node/credentials-contract.ts"],
+      "@nexus-terminal/connections/connections-api": ["../connections/src/node/connections-contract.ts"],
+      "@nexus-terminal/connections/connections-client-api": [
+        "../connections/src/browser/connections-client-contract.ts"
+      ],
+      "@nexus-terminal/remote-tools/remote-tools-api": ["../remote-tools/src/node/remote-tools-contract.ts"],
       "@nexus-terminal/remote-tools/remote-tools-types": ["../remote-tools/src/shared/remote-tools-types.ts"],
       "@nexus-terminal/remote-tools/remote-file-types": ["../remote-tools/src/shared/remote-file-types.ts"],
       "@nexus-terminal/remote-tools/remote-transfer-types": ["../remote-tools/src/shared/remote-transfer-types.ts"],
-      "@nexus-terminal/credentials/credentials-client-api": ["../credentials/src/browser/credentials-client-api.ts"]
+      "@nexus-terminal/credentials/credentials-client-api": [
+        "../credentials/src/browser/credentials-client-contract.ts"
+      ]
     }
   },
-  "include": ["src/**/*.ts", "src/**/*.vue", "tests/**/*.ts", "scripts/**/*.ts"]
+  "include": ["src/**/*.ts", "src/**/*.vue", "../../shared/browser/FileList.vue", "tests/**/*.ts", "scripts/**/*.ts"],
+  "exclude": ["tests/fixtures/published-consumer.ts"]
 }

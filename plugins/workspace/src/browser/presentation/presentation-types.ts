@@ -1,7 +1,28 @@
 import type { Component } from 'vue';
+import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
+import type { SessionInfo } from '../../shared/workspace-types';
 import type { WorkspacePane, WorkspaceTool } from '../../shared/workspace-layout-types';
+import type { FileManagerOpenFile } from '../file-manager-api';
+import type { SshRecovery } from '../use-ssh-recovery';
+import type { SessionTransport } from '../use-session-transport';
+import type { TerminalInput } from '../terminal/terminal-input';
+import type { WorkspaceI18n } from '../workspace-i18n';
 
 export type { WorkspaceTool } from '../../shared/workspace-layout-types';
+
+export interface PresentationContext {
+	ctx: PluginContextApi;
+	view: PluginWindowApi;
+	i18n: WorkspaceI18n;
+	session: SessionInfo;
+	host?: string;
+	active: boolean;
+	transport: SessionTransport;
+	recovery: SshRecovery;
+	input: TerminalInput;
+	openFile?: FileManagerOpenFile;
+	busy(value: boolean): void;
+}
 
 export interface PresentationProfile {
 	regions: WorkspacePane[];

@@ -2,7 +2,7 @@
 	import { WorkspaceModuleError } from '../workspace-error';
 
 	import { computed, ref, useId } from 'vue';
-	import { Image, Upload, Trash2, Plus, Check, Pencil, Download, Sparkles } from '@lucide/vue';
+	import { Image, Upload, Trash2, Plus, Check, Pencil, Download, Sparkles, Search } from '@lucide/vue';
 	import {
 		UiButton,
 		UiSwitch,
@@ -21,12 +21,13 @@
 		type BackgroundPreset,
 	} from '../../shared/workspace-background-types';
 	import { terminalBackgroundPresets } from '../../shared/terminal-background-presets';
-	import { useWorkspaceBackground } from './workspace-background';
+	import { useBackgroundView, useWorkspaceBackground } from './workspace-background';
 	import BackgroundPresetPreview from './BackgroundPresetPreview.vue';
 	const props = defineProps<{ i18n: WorkspaceI18n; active: boolean }>();
 	const { t, n } = props.i18n;
 	const background = useWorkspaceBackground();
-	const { settings, state, imageUrl, animated, windowVisible, loaded, busy, overlayPreview } = background;
+	const { state, imageUrl, animated, loaded, busy } = background;
+	const { settings, windowVisible, overlayPreview } = useBackgroundView();
 	const imageInput = ref<HTMLInputElement>(),
 		htmlInput = ref<HTMLInputElement>();
 	const controlsId = useId();
@@ -124,33 +125,49 @@
 			/></label>
 		</div>
 		<div class="workspace-background-image-tools">
-			<span
-				v-if="imageUrl"
-				class="workspace-background-image-thumb"
-				:style="{ backgroundImage: `url(${JSON.stringify(imageUrl)})`, backgroundSize: settings.fit }"
-				aria-hidden="true"
-			/>
-			<UiButton :loading="busy" :disabled="!loaded" @click="imageInput?.click()"
-				><Upload :size="15" />{{ t('background.uploadImage') }}</UiButton
-			>
-			<UiButton
-				appearance="ghost"
-				icon-only
-				:aria-label="t('background.removeImage')"
-				:disabled="busy || !state.image"
-				@click="background.removeImage"
-				><Trash2 :size="16"
-			/></UiButton>
-			<UiSelect
-				:model-value="settings.fit"
-				:aria-label="t('background.fit')"
-				:disabled="!loaded"
-				:options="[
-					{ value: 'cover', label: t('background.cover') },
-					{ value: 'contain', label: t('background.contain') },
-				]"
-				@update:model-value="background.patch({ fit: $event as 'cover' | 'contain' })"
-			/>
+			<div class="workspace-background-image-actions">
+				<span
+					v-if="imageUrl"
+					class="workspace-background-image-thumb"
+					:style="{ backgroundImage: `url(${JSON.stringify(imageUrl)})`, backgroundSize: settings.fit }"
+					aria-hidden="true"
+				/>
+				<UiButton
+					appearance="soft"
+					density="compact"
+					:loading="busy"
+					:disabled="!loaded"
+					@click="imageInput?.click()"
+				>
+					<template #leading><Upload :size="15" /></template>
+					{{ t('background.uploadImage') }}
+				</UiButton>
+				<UiButton
+					appearance="soft"
+					tone="danger"
+					density="compact"
+					icon-only
+					:title="t('background.removeImage')"
+					:aria-label="t('background.removeImage')"
+					:disabled="busy || !state.image"
+					@click="background.removeImage"
+					><Trash2 :size="15"
+				/></UiButton>
+			</div>
+			<div class="workspace-background-fit">
+				<span :id="controlsId + '-fit'">{{ t('background.fit') }}</span>
+				<UiSelect
+					:model-value="settings.fit"
+					:aria-labelledby="controlsId + '-fit'"
+					density="compact"
+					:disabled="!loaded"
+					:options="[
+						{ value: 'cover', label: t('background.cover') },
+						{ value: 'contain', label: t('background.contain') },
+					]"
+					@update:model-value="background.patch({ fit: $event as 'cover' | 'contain' })"
+				/>
+			</div>
 			<input
 				ref="imageInput"
 				:id="controlsId + '-image'"
@@ -184,24 +201,44 @@
 			<h3><Sparkles :size="16" />{{ t('background.library') }}</h3>
 			<UiButton
 				appearance="ghost"
+				density="compact"
 				:disabled="!loaded || !settings.preset"
 				@click="background.patch({ preset: null })"
 				>{{ t('background.clearPreset') }}</UiButton
 			>
 		</div>
 		<div class="workspace-library-toolbar">
-			<UiInput v-model="search" :aria-label="t('background.search')" :placeholder="t('background.search')" />
-			<UiButton
-				appearance="ghost"
-				icon-only
-				:aria-label="t('background.import')"
-				:disabled="!loaded"
-				@click="htmlInput?.click()"
-				><Upload :size="16"
-			/></UiButton>
-			<UiButton appearance="ghost" icon-only :aria-label="t('background.new')" :disabled="!loaded" @click="edit()"
-				><Plus :size="17"
-			/></UiButton>
+			<UiInput
+				v-model="search"
+				density="compact"
+				:aria-label="t('background.search')"
+				:placeholder="t('background.search')"
+			>
+				<template #leading><Search :size="15" /></template>
+			</UiInput>
+			<div class="workspace-library-actions">
+				<UiButton
+					appearance="soft"
+					density="compact"
+					:aria-label="t('background.import')"
+					:disabled="!loaded"
+					@click="htmlInput?.click()"
+				>
+					<template #leading><Upload :size="15" /></template>
+					{{ t('background.importHtml') }}
+				</UiButton>
+				<UiButton
+					appearance="solid"
+					tone="primary"
+					density="compact"
+					:aria-label="t('background.new')"
+					:disabled="!loaded"
+					@click="edit()"
+				>
+					<template #leading><Plus :size="16" /></template>
+					{{ t('background.newShort') }}
+				</UiButton>
+			</div>
 			<input
 				ref="htmlInput"
 				:id="controlsId + '-html'"
@@ -246,10 +283,11 @@
 						<strong :title="item.name">{{ item.name }}</strong>
 						<small>{{ t(item.version ? 'background.custom' : 'background.builtin') }}</small>
 					</div>
-					<div class="workspace-background-preset-actions">
+					<div class="workspace-library-card-actions">
 						<UiButton
 							appearance="ghost"
 							icon-only
+							:title="t(item.version ? 'tools.editNamed' : 'tools.copyNamed', { name: item.name })"
 							:aria-label="t(item.version ? 'tools.editNamed' : 'tools.copyNamed', { name: item.name })"
 							:disabled="busy"
 							@click="edit(item)"
@@ -258,6 +296,7 @@
 						<UiButton
 							appearance="ghost"
 							icon-only
+							:title="t('background.export', { name: item.name })"
 							:aria-label="t('background.export', { name: item.name })"
 							@click="download(item)"
 							><Download :size="14"
@@ -265,7 +304,9 @@
 						<UiButton
 							v-if="item.version"
 							appearance="ghost"
+							tone="danger"
 							icon-only
+							:title="t('tools.removeNamed', { name: item.name })"
 							:aria-label="t('tools.removeNamed', { name: item.name })"
 							:disabled="busy"
 							@click="background.removePreset(item)"

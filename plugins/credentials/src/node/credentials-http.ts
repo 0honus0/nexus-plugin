@@ -6,7 +6,8 @@ import {
 	CredentialUpdateSchema,
 } from '../shared/credentials-http-types.js';
 import { CredentialSchema, CredentialsSnapshotSchema } from '../shared/credentials-types.js';
-import { CredentialError, type CredentialsApi } from './credentials-api.js';
+import { CredentialError } from './credentials-api.js';
+import type { CredentialsApi } from './credentials-contract.js';
 
 const empty = z.strictObject({});
 
@@ -25,7 +26,7 @@ export function registerCredentialsHttp(
 				const status =
 					cause.code === 'CREDENTIALS_NOT_FOUND'
 						? 404
-						: cause.code === 'CREDENTIALS_IN_USE'
+						: cause.code === 'CREDENTIALS_IN_USE' || cause.code === 'CREDENTIALS_REENTRANT_WRITE'
 							? 409
 							: cause.code === 'CREDENTIALS_OPERATION_FAILED'
 								? 500

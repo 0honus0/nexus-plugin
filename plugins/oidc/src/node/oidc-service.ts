@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HttpFailure, type PluginContextApi } from 'nexus-terminal/node';
 import type { Configuration } from 'openid-client';
-import { oidcBindingCallbackPath, type OidcBindingInput, type OidcConfigInput } from '../shared/oidc-http-types.js';
+import { oidcBindingCallbackPath, type OidcBindingInput } from '../shared/oidc-http-types.js';
 import {
 	beginOidcAuthorization,
 	discoverOidc,
@@ -47,16 +47,6 @@ export class OidcService {
 		if (!this.#config) return null;
 		const { encryptedSecret: _secret, ...config } = this.#config;
 		return config;
-	}
-
-	async save({ subject, ...input }: OidcConfigInput, signal: AbortSignal) {
-		this.#beginWrite();
-		try {
-			const { config, client } = await this.#prepare(input, signal);
-			await this.#saveConfig({ ...config, subject }, client, signal);
-		} finally {
-			this.#saving = false;
-		}
 	}
 
 	async startBinding(input: OidcBindingInput, signal: AbortSignal) {
@@ -117,13 +107,11 @@ export class OidcService {
 		const subject = await verifyOidcAuthorization(flow, callback);
 		signal.throwIfAborted();
 		if (subject !== flow.config.subject || flow.config !== this.#config) return;
-		return {
-			origin: flow.config.origin,
+		return { origin: flow.config.origin, revision: this.#revision };
+	}
 
-			assertCurrent: () => {
-				if (flow.config !== this.#config) throw new HttpFailure(503, 'OIDC_CONFIGURATION_CHANGED');
-			},
-		};
+	assertCurrent(revision: number) {
+		if (revision !== this.#revision) throw new HttpFailure(503, 'OIDC_CONFIGURATION_CHANGED');
 	}
 
 	#remember(flow: PendingFlow) {
@@ -146,27 +134,31 @@ export class OidcService {
 
 	async #prepare({ clientSecret, ...config }: OidcBindingInput, signal: AbortSignal) {
 		let encryptedSecret: Uint8Array | null = null;
-		let secret: string | undefined;
 		if (config.authMethod !== 'none') {
 			const previous = this.#config;
 			if (clientSecret) {
-				secret = clientSecret;
-				const result = await this.context.app.crypto.encrypt(new TextEncoder().encode(secret), cryptoOptions);
-				if (result.isErr()) throw new HttpFailure(500, 'OIDC_SECRET_UNAVAILABLE');
-				encryptedSecret = result.value;
+				const clear = new TextEncoder().encode(clientSecret);
+				try {
+					const result = await this.context.app.crypto.encrypt(clear, cryptoOptions);
+					if (result.isErr()) throw new HttpFailure(500, 'OIDC_SECRET_UNAVAILABLE');
+					encryptedSecret = result.value;
+				} finally {
+					clear.fill(0);
+				}
 			} else if (
 				previous?.issuer === config.issuer &&
 				previous.clientId === config.clientId &&
 				previous.encryptedSecret
 			) {
 				encryptedSecret = previous.encryptedSecret;
-				secret = await this.#decrypt(previous);
+				await this.#decrypt(encryptedSecret);
 			} else throw new HttpFailure(400, 'OIDC_SECRET_REQUIRED');
 		}
 		signal.throwIfAborted();
-		const client = await discoverOidc(config, secret);
+		const prepared = { ...config, encryptedSecret };
+		const client = await this.#discover(prepared);
 		signal.throwIfAborted();
-		return { config: { ...config, encryptedSecret }, client };
+		return { config: prepared, client };
 	}
 
 	async #saveConfig(config: StoredOidcConfig, client: Configuration, signal: AbortSignal) {
@@ -192,19 +184,28 @@ export class OidcService {
 		);
 	}
 
-	async #decrypt({ encryptedSecret }: StoredOidcConfig): Promise<string | undefined> {
-		if (!encryptedSecret) return undefined;
+	async #decrypt(encryptedSecret: Uint8Array | null): Promise<string> {
+		this.context.signal.throwIfAborted();
+		if (!encryptedSecret) throw new HttpFailure(500, 'OIDC_SECRET_UNAVAILABLE');
 		const result = await this.context.app.crypto.decrypt(encryptedSecret, cryptoOptions);
 		if (result.isErr()) throw new HttpFailure(500, 'OIDC_SECRET_UNAVAILABLE');
-		return new TextDecoder().decode(result.value);
+		try {
+			this.context.signal.throwIfAborted();
+			return new TextDecoder().decode(result.value);
+		} finally {
+			result.value.fill(0);
+		}
+	}
+
+	#discover({ encryptedSecret, ...config }: Omit<StoredOidcConfig, 'subject'>): Promise<Configuration> {
+		// The cached client reuses provider discovery and decrypts only when it authenticates a token request.
+		return discoverOidc(config, () => this.#decrypt(encryptedSecret));
 	}
 
 	#resolveClient(config: StoredOidcConfig): Promise<Configuration> {
-		return (this.#client ??= this.#decrypt(config)
-			.then((secret) => discoverOidc(config, secret))
-			.catch((cause) => {
-				if (this.#config === config) this.#client = undefined;
-				throw cause;
-			}));
+		return (this.#client ??= this.#discover(config).catch((cause) => {
+			if (this.#config === config) this.#client = undefined;
+			throw cause;
+		}));
 	}
 }

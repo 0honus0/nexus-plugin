@@ -1,22 +1,26 @@
 <script setup lang="ts">
 	import { useWindowSize } from '@vueuse/core';
-	import { Terminal, Home, Fingerprint, Pause, Play, ArrowDownUp, FolderOpen } from '@lucide/vue';
-	import { UiButton, UiDialog } from 'nexus-terminal/browser/ui';
+	import { Terminal, Home, Pause, Play, ArrowDownUp, FolderOpen } from '@lucide/vue';
+	import { UiButton, UiDialog, UiField, UiInput } from 'nexus-terminal/browser/ui';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
 	import type { WorkspaceI18n } from './workspace-i18n';
 	import type { FileManagerOpenFile } from './file-manager-api.js';
-	import { computed, onScopeDispose, provide, defineAsyncComponent, defineComponent, h, ref, watch } from 'vue';
-	import { createWorkspaceFilesState, workspaceFilesStateKey } from './files/workspace-files-state';
-	import { createWorkspaceTransfers, workspaceTransfersKey } from './transfers/workspace-transfers';
+	import { computed, inject, onScopeDispose, provide, defineComponent, h, ref, watch } from 'vue';
+	import { WorkspaceFilesState, workspaceFilesStateKey } from './files/workspace-files-state';
+	import { WorkspaceTransfers, workspaceTransfersKey } from './transfers/workspace-transfers';
 	import TransferCenter from './transfers/TransferCenter.vue';
 	import { LayoutProfiles } from '../shared/layout-types.js';
-	import WorkspaceLoading from './WorkspaceLoading.vue';
+	import { workspaceSessionTabsKey } from './workspace-session-tabs-key';
 	import WorkspaceHome from './WorkspaceHome.vue';
+	import WorkspaceHostTrust from './WorkspaceHostTrust.vue';
 	import WorkspaceConnectionDialog from './WorkspaceConnectionDialog.vue';
+	import WorkspaceSuspendedSessions from './WorkspaceSuspendedSessions.vue';
+	import WorkspaceRetainedOutput from './WorkspaceRetainedOutput.vue';
 	import { useWorkspaceSessions } from './use-workspace-sessions';
 	import { sessionTabStatus, type AttachmentStatus } from './session-tab-status';
-	import { createWorkspaceLayoutState, workspaceLayoutStateKey } from './presentation/workspace-layout-state';
+	import { workspaceLayoutStateKey } from './presentation/workspace-layout-state';
+	import { SessionRenameSchema, type SessionInfo } from '../shared/workspace-types';
 	const props = defineProps<
 		PluginWindowProps & {
 			ctx: PluginContextApi;
@@ -26,43 +30,22 @@
 		}
 	>();
 	const { t } = props.i18n;
-	const layouts = createWorkspaceLayoutState(props.ctx);
-	provide(workspaceLayoutStateKey, layouts);
-	let sessionModule: Promise<typeof import('./WorkspaceSessionTabs.vue')> | undefined;
-
-	function loadSessionTabs() {
-		return (sessionModule ??= import('./WorkspaceSessionTabs.vue').catch((cause: unknown) => {
-			sessionModule = undefined;
-			throw cause;
-		}));
-	}
-
-	const WorkspaceSessionTabs = defineAsyncComponent({
-		loader: loadSessionTabs,
-
-		loadingComponent: WorkspaceLoading,
-		delay: 0,
-	});
-	let filesState: ReturnType<typeof createWorkspaceFilesState> | undefined;
-	const transfers = createWorkspaceTransfers(props.ctx, props.view, () => filesState?.changed());
+	const layouts = inject(workspaceLayoutStateKey)!;
+	onScopeDispose(layouts.saveInBackground);
+	const { component: WorkspaceSessionTabs, preload: preloadTabs } = inject(workspaceSessionTabsKey)!;
+	let filesState: WorkspaceFilesState | undefined;
+	const transfers = new WorkspaceTransfers(props.ctx, props.view.signal, () => filesState?.changed());
 	provide(workspaceTransfersKey, transfers);
+	onScopeDispose(transfers.dispose);
 	const { width: viewportWidth } = useWindowSize();
 	const narrowTransfers = computed(() => viewportWidth.value < LayoutProfiles.wide.minWidth);
+	const suspendedOpen = ref(false);
 	const TransferIcon = defineComponent(
 		() => () =>
 			h('span', { class: 'workspace-transfer-action-icon' }, [
 				h(ArrowDownUp, { size: 16 }),
 				...(transfers.active.value.length ? [h('small', String(transfers.active.value.length))] : []),
 			]),
-	);
-	onScopeDispose(
-		props.view.registerActions({
-			items: computed(() => [{ id: 'transfers', label: t('transferCenter.title'), icon: TransferIcon }]),
-
-			onSelect() {
-				transfers.open.value = !transfers.open.value;
-			},
-		}),
 	);
 	watch(
 		() => props.view.state.value.mode,
@@ -74,13 +57,14 @@
 	const {
 		connections,
 		credentials,
-		canCreateConnection,
 		connectionsLoaded,
 		desktopAvailable,
 		connectionsReadFailed,
 		retryConnections,
 		savedConnections,
 		suspended,
+		markedSessions,
+		tabIds,
 		tabs,
 		active,
 		selected,
@@ -93,6 +77,8 @@
 		requestCloseSuspended,
 		confirmCloseSuspended,
 		cancelCloseSuspended,
+		renameSuspended,
+		exportSuspended,
 		host,
 		busySessions,
 		confirmOpen,
@@ -101,15 +87,73 @@
 		report,
 		start,
 		add,
-		connect,
+		confirmHost,
+		cancelHost,
 		close,
 		toggleSuspend,
 	} = useWorkspaceSessions({ ...props, hasTransfers: transfers.hasPending, prepareSuspend: layouts.prepareSuspend });
 
+	onScopeDispose(
+		props.view.registerActions({
+			items: computed(() => [
+				...(props.filesOnly || !markedSessions.value.length
+					? []
+					: [{ id: 'suspended', label: t('sessions'), icon: Pause }]),
+				{ id: 'transfers', label: t('transferCenter.title'), icon: TransferIcon },
+			]),
+
+			onSelect(id) {
+				if (id === 'suspended') suspendedOpen.value = true;
+				else transfers.open.value = !transfers.open.value;
+			},
+		}),
+	);
+
 	const createOpen = ref(false);
+	const renameTarget = ref<SessionInfo>();
+	const renameName = ref('');
+	const renaming = ref(false);
+	const historyTarget = ref<SessionInfo>();
+	const suspendedCloseTitle = computed(() =>
+		t(suspendedClose.value?.terminal === 'lost' ? 'suspendedSession.removeRecord' : 'closeSession'),
+	);
 	const homeConnections = computed(() =>
 		props.filesOnly ? savedConnections.value.filter((item) => item.type === 'ssh') : savedConnections.value,
 	);
+	const addresses = computed(
+		() =>
+			new Map(
+				savedConnections.value.map(({ id, host, port }) => [
+					id,
+					(host.includes(':') ? '[' + host + ']' : host) + ':' + port,
+				]),
+			),
+	);
+
+	function resumeSuspended(session: SessionInfo) {
+		add(session);
+		if (active.value === session.id) suspendedOpen.value = false;
+	}
+
+	function requestRename(session: SessionInfo) {
+		renameTarget.value = session;
+		renameName.value = session.name;
+	}
+
+	async function saveRename() {
+		const target = renameTarget.value;
+		const parsed = SessionRenameSchema.safeParse({ name: renameName.value });
+		if (!target || !parsed.success || renaming.value) return;
+		renaming.value = true;
+		try {
+			await renameSuspended(target, parsed.data.name);
+			renameTarget.value = undefined;
+		} catch (cause) {
+			report(cause);
+		} finally {
+			renaming.value = false;
+		}
+	}
 
 	function openConnection(id: string): void {
 		if (homeConnections.value.find((item) => item.id === id)?.type === 'ssh') {
@@ -124,8 +168,7 @@
 	}
 
 	function openCreate(): void {
-		if (canCreateConnection.value) createOpen.value = true;
-		else void manage();
+		if (connections.value) createOpen.value = true;
 	}
 
 	function handleCreated(connection: { id: string }, connectNow: boolean): void {
@@ -136,7 +179,7 @@
 	watch(
 		connecting,
 		(pending) => {
-			if (pending) void loadSessionTabs().catch(() => undefined);
+			if (pending) void preloadTabs().catch(() => undefined);
 		},
 		{ flush: 'sync' },
 	);
@@ -149,7 +192,7 @@
 		},
 	);
 
-	filesState = createWorkspaceFilesState(
+	filesState = new WorkspaceFilesState(
 		tabs,
 		savedConnections,
 		(id) => start(id, false),
@@ -158,22 +201,34 @@
 	provide(workspaceFilesStateKey, filesState);
 	const attachment = ref<Record<string, AttachmentStatus>>({});
 	watch(
-		() => tabs.value.map(({ id }) => id),
+		() => new Set(tabs.value.map(({ id }) => id)),
 		(ids) => {
-			attachment.value = Object.fromEntries(Object.entries(attachment.value).filter(([id]) => ids.includes(id)));
+			for (const id of Object.keys(attachment.value)) {
+				if (!ids.has(id)) delete attachment.value[id];
+			}
 		},
 	);
 	let lastSessionId = '';
 	watch(active, (id) => {
 		if (id !== 'home') lastSessionId = id;
 	});
+	const tabLabels = computed(() => {
+		const counts = new Map<string, number>();
+		for (const { connectionId } of tabs.value) counts.set(connectionId, (counts.get(connectionId) ?? 0) + 1);
+		const positions = new Map<string, number>();
+		return tabs.value.map(({ name, connectionId }) => {
+			if (counts.get(connectionId) === 1) return name;
+			const position = (positions.get(connectionId) ?? 0) + 1;
+			positions.set(connectionId, position);
+			return name + ' · ' + position;
+		});
+	});
 	const windowTabs = computed(() => [
-		...tabs.value.map((tab) => {
-			const peers = tabs.value.filter((s) => s.connectionId === tab.connectionId);
+		...tabs.value.map((tab, index) => {
 			const { key, tone, busy } = sessionTabStatus(tab, attachment.value[tab.id], suspending.value === tab.id);
 			return {
 				id: tab.id,
-				label: tab.name + (peers.length > 1 ? ' · ' + (peers.findIndex((s) => s.id === tab.id) + 1) : ''),
+				label: tabLabels.value[index],
 				icon: props.filesOnly ? FolderOpen : Terminal,
 				closable: true,
 				status: { tone, busy, label: t('sessionStatus.' + key) },
@@ -189,8 +244,9 @@
 									!!marking.value ||
 									closingWindow.value ||
 									tab.state !== 'attached' ||
+									!tab.attachmentId ||
 									attachment.value[tab.id] !== 'connected' ||
-									tab.terminal === 'closed',
+									tab.terminal !== 'running',
 							},
 						],
 			};
@@ -237,7 +293,6 @@
 			v-show="active === 'home'"
 			:connections="homeConnections"
 			:files-only="filesOnly"
-			:suspended="filesOnly ? [] : suspended"
 			:connections-available="!!connections"
 			:desktop-available="desktopAvailable"
 			:connections-loaded="connectionsLoaded"
@@ -246,18 +301,32 @@
 			:connecting="connecting"
 			:i18n="i18n"
 			@connect="openConnection"
-			@resume="add"
-			@close="requestCloseSuspended"
 			@create="openCreate"
 			@manage="manage"
 			@retry="retryConnections"
-		/>
+		>
+			<template #suspended>
+				<section v-if="!filesOnly && suspended.length" class="workspace-suspended" :aria-label="t('sessions')">
+					<h3>{{ t('sessions') }}</h3>
+					<WorkspaceSuspendedSessions
+						:sessions="suspended"
+						:addresses="addresses"
+						:owned="tabIds"
+						:i18n="i18n"
+						@resume="resumeSuspended"
+						@close="requestCloseSuspended"
+						@rename="requestRename"
+						@history="historyTarget = $event"
+						@export="exportSuspended"
+					/>
+				</section>
+			</template>
+		</WorkspaceHome>
 		<div v-if="sessionsOpened" v-show="active !== 'home'" class="workspace-sessions">
 			<WorkspaceSessionTabs
 				:tabs="tabs"
 				:active="active"
 				:connections="savedConnections"
-				:files-only="filesOnly"
 				:open-file="openFile"
 				:ctx="ctx"
 				:view="view"
@@ -278,10 +347,60 @@
 		:report="report"
 		@created="handleCreated"
 	/>
+	<UiDialog v-model:open="suspendedOpen" :title="t('sessions')" :close-label="t('cancel')" size="lg">
+		<WorkspaceSuspendedSessions
+			:sessions="markedSessions"
+			:addresses="addresses"
+			:owned="tabIds"
+			:i18n="i18n"
+			@resume="resumeSuspended"
+			@close="requestCloseSuspended"
+			@rename="requestRename"
+			@history="historyTarget = $event"
+			@export="exportSuspended"
+		/>
+	</UiDialog>
+	<UiDialog
+		:open="!!renameTarget"
+		:title="t('suspendedSession.rename')"
+		:close-label="t('cancel')"
+		:close-disabled="renaming"
+		@update:open="(value) => !value && !renaming && (renameTarget = undefined)"
+	>
+		<UiField :label="t('suspendedSession.name')" v-slot="field">
+			<UiInput
+				v-model="renameName"
+				:id="field.id"
+				:maxlength="160"
+				:disabled="renaming"
+				@keydown.enter.prevent="saveRename"
+			/>
+		</UiField>
+		<template #footer>
+			<UiButton :disabled="renaming" @click="renameTarget = undefined">{{ t('cancel') }}</UiButton>
+			<UiButton tone="primary" :disabled="!renameName.trim()" :loading="renaming" @click="saveRename">{{
+				t('save')
+			}}</UiButton>
+		</template>
+	</UiDialog>
+	<WorkspaceRetainedOutput
+		v-if="historyTarget?.outputLogId"
+		:id="historyTarget.id"
+		:log-id="historyTarget.outputLogId"
+		:name="historyTarget.name"
+		:ctx="ctx"
+		:signal="view.signal"
+		:i18n="i18n"
+		@close="historyTarget = undefined"
+	/>
 	<UiDialog
 		:open="!!suspendedClose"
-		:title="t('closeSession')"
-		:description="t('closeSuspendedHint', { name: suspendedClose?.name ?? '' })"
+		:title="suspendedCloseTitle"
+		:description="
+			t(suspendedClose?.terminal === 'lost' ? 'suspendedSession.removeHint' : 'closeSuspendedHint', {
+				name: suspendedClose?.name ?? '',
+			})
+		"
 		:close-label="t('cancel')"
 		:close-disabled="removingSuspended"
 		@update:open="(value) => !value && cancelCloseSuspended()"
@@ -289,7 +408,7 @@
 		<template #footer>
 			<UiButton :disabled="removingSuspended" @click="cancelCloseSuspended">{{ t('cancel') }}</UiButton>
 			<UiButton tone="danger" :loading="removingSuspended" @click="confirmCloseSuspended">{{
-				t('closeSession')
+				suspendedCloseTitle
 			}}</UiButton>
 		</template>
 	</UiDialog>
@@ -310,30 +429,5 @@
 			><UiButton tone="danger" @click="answer(true)">{{ t('continue') }}</UiButton></template
 		>
 	</UiDialog>
-	<UiDialog
-		:open="!!host"
-		:title="t(host?.previousFingerprint ? 'hostChanged' : 'hostTitle')"
-		:description="t('hostHint')"
-		:close-label="t('close')"
-		:close-on-interact-outside="false"
-		@update:open="
-			(v) => {
-				if (!v && !connecting) host = undefined;
-			}
-		"
-		><div class="workspace-fingerprint">
-			<span class="workspace-fingerprint__label"><Fingerprint :size="18" />{{ t('fingerprint') }}</span
-			><code>{{ host?.fingerprint }}</code
-			><template v-if="host?.previousFingerprint"
-				><span>{{ t('previous') }}</span
-				><code>{{ host.previousFingerprint }}</code></template
-			>
-		</div>
-		<template #footer
-			><UiButton :disabled="connecting" @click="host = undefined">{{ t('cancel') }}</UiButton
-			><UiButton tone="primary" :loading="connecting" @click="connect(host?.fingerprint)">{{
-				t('trust')
-			}}</UiButton></template
-		></UiDialog
-	>
+	<WorkspaceHostTrust :host="host" :busy="connecting" :i18n="i18n" @confirm="confirmHost" @cancel="cancelHost" />
 </template>

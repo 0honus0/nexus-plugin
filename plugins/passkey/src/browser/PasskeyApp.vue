@@ -141,11 +141,13 @@
 		</UiList>
 		<UiDialog
 			:open="!!selected"
+			size="sm"
+			:close-disabled="removing"
 			:title="t('removeTitle')"
 			:close-label="t('cancel')"
 			@update:open="!$event && (selected = undefined)"
 		>
-			<p>{{ selected?.name || t('defaultName') }}</p>
+			<p class="passkey-remove-name">{{ selected?.name || t('defaultName') }}</p>
 			<template #footer>
 				<UiButton :disabled="removing" @click="selected = undefined">{{ t('cancel') }}</UiButton>
 				<UiButton tone="danger" :loading="removing" @click="remove">{{ t('remove') }}</UiButton>
@@ -171,5 +173,9 @@
 	.passkey-hint {
 		margin: 0;
 		color: var(--ui-muted);
+	}
+	.passkey-remove-name {
+		margin: 0;
+		overflow-wrap: anywhere;
 	}
 </style>

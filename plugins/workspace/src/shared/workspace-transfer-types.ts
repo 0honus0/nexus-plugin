@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ErrorDetailSchema } from './workspace-diagnostic-types.js';
+import { HostConfirmationSchema } from './workspace-types.js';
 
 export const TransferKindSchema = z.enum(['upload', 'download', 'copy', 'move', 'compress', 'extract']);
 
@@ -9,13 +10,20 @@ export const TransferStateSchema = z.enum([
 	'connecting',
 	'transferring',
 	'committing',
+	'conflict',
+	'canceling',
 	'completed',
+	'skipped',
 	'failed',
 	'canceled',
 	'unknown',
 ]);
 
 export const TransferMethodSchema = z.enum(['http', 'sftp', 'rsync', 'scp', 'local']);
+
+export const SendMethodSchema = z.enum(['auto', 'rsync', 'scp', 'sftp']);
+
+export type SendMethod = z.infer<typeof SendMethodSchema>;
 
 /** Bytes describe confirmed remote writes (uploads/copies) or bytes handed to HTTP (downloads).
  * Download completion does not assert that a browser saved the file to disk.
@@ -24,6 +32,7 @@ export const TransferMethodSchema = z.enum(['http', 'sftp', 'rsync', 'scp', 'loc
 export const TransferTaskSchema = z.object({
 	id: z.uuid(),
 	kind: TransferKindSchema,
+	archive: z.literal(true).optional(),
 	state: TransferStateSchema,
 	label: z.string(),
 	source: z.string(),
@@ -44,6 +53,8 @@ export const TransferTaskSchema = z.object({
 	updatedAt: z.number(),
 	retryable: z.boolean(),
 	error: ErrorDetailSchema.optional(),
+	host: HostConfirmationSchema.optional(),
+	replacedBy: z.uuid().optional(),
 });
 
 export type TransferTask = z.infer<typeof TransferTaskSchema>;
@@ -56,4 +67,7 @@ export const TransferEventSchema = z.discriminatedUnion('type', [
 ]);
 
 export const isTransferFinished = (state: TransferTask['state']) =>
-	['completed', 'failed', 'canceled', 'unknown'].includes(state);
+	['completed', 'skipped', 'failed', 'canceled', 'unknown'].includes(state);
+
+export const canCancelTransfer = (task: TransferTask) =>
+	task.state !== 'committing' && task.state !== 'canceling' && !isTransferFinished(task.state);

@@ -15,7 +15,7 @@ import { RemoteArchives } from './remote-archives.js';
 import { RemoteCommandExecutor } from './remote-command.js';
 import { NativeShellIntegration } from './remote-shell.js';
 import type { RemoteShellOptions } from './remote-shell-types.js';
-import type { RemoteArchiveApi, RemoteShellApi, RemoteToolsSessionApi } from './remote-tools-api.js';
+import type { RemoteShellApi, RemoteToolsSessionApi } from './remote-tools-contract.js';
 import { RemoteCommandError, RemoteToolsError } from './remote-tools-error.js';
 import { RemoteTransfer } from './remote-transfer.js';
 
@@ -23,7 +23,7 @@ const toolsSchema = z.array(RemoteToolNameSchema).max(100);
 
 /** 管理这次绑定的操作和采样。调用方继续持有 SSH 和 PTY。 */
 export class RemoteToolsSession implements RemoteToolsSessionApi {
-	readonly archives: RemoteArchiveApi;
+	readonly archives: RemoteArchives;
 	readonly #controller = new AbortController();
 	readonly #commands: RemoteCommandExecutor;
 	readonly #transfer: RemoteTransfer;
@@ -39,12 +39,7 @@ export class RemoteToolsSession implements RemoteToolsSessionApi {
 	constructor(connection: SshConnectionApi, ownerSignal: AbortSignal) {
 		const signal = this.#controller.signal;
 		this.#commands = new RemoteCommandExecutor(connection);
-		const archives = new RemoteArchives(connection, this.#commands, signal);
-		this.archives = {
-			compress: (input, options) => this.#track(() => archives.compress(input, options)),
-
-			extract: (input, options) => this.#track(() => archives.extract(input, options)),
-		};
+		this.archives = new RemoteArchives(connection, this.#commands, signal);
 		this.#transfer = new RemoteTransfer(connection, this.#commands, signal);
 		this.#abortSubscription = addAbortListener(ownerSignal, () => void this.close());
 		this.#stopObserving = connection.onStateChange(({ state }) => {
@@ -140,7 +135,7 @@ export class RemoteToolsSession implements RemoteToolsSessionApi {
 		if (this.#closing) return this.#closing;
 		// 先保留 Promise，取消通知可能同步重入 close。
 		this.#closing = Promise.resolve().then(async () => {
-			await Promise.allSettled(this.#pending);
+			await Promise.allSettled([...this.#pending, this.archives.settled()]);
 			this.#releaseRegistrations?.();
 		});
 		this.#controller.abort();

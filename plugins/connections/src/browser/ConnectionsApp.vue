@@ -3,13 +3,26 @@
 	import { useI18n } from 'vue-i18n';
 	import { computed, onMounted, ref, watch, watchEffect, type Ref } from 'vue';
 	import { messages } from './messages.js';
-	import { Server, Terminal, Monitor, ScreenShare, Search, Plus, RefreshCw, Copy, Trash2 } from '@lucide/vue';
+	import {
+		Activity,
+		Server,
+		Terminal,
+		Monitor,
+		ScreenShare,
+		Search,
+		Plus,
+		RefreshCw,
+		Copy,
+		Trash2,
+	} from '@lucide/vue';
 	import { UiInput, UiButton, UiCard, UiEmptyState, UiDialog, UiSelect } from 'nexus-terminal/browser/ui';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
 	import { ConnectionTypeSchema, type Connection, type ConnectionEditorRequest } from '../shared/connection-types';
 	import { useConnections } from './connections-view.js';
-	import { connectionAddress as address } from './connection-presentation';
+	import { connectionAddress } from './connection-presentation';
 	import ConnectionEditor from './ConnectionEditor.vue';
+	import ConnectionTestDialog from './ConnectionTestDialog.vue';
+	import type { ConnectionTestInput } from '../shared/connection-http-types.js';
 	const props = defineProps<PluginWindowProps & { label: Ref<string> }>();
 	const { t, n } = useI18n({ useScope: 'local', messages });
 	watchEffect(() => (props.label.value = t('title')));
@@ -43,6 +56,11 @@
 		}>(),
 		pending = ref<Connection>(),
 		deleting = ref(false);
+	const testing = ref<ConnectionTestInput>();
+
+	function testConnection({ id, createdAt: _createdAt, updatedAt: _updatedAt, ...connection }: Connection) {
+		testing.value = { connection, connectionId: id };
+	}
 
 	watch(
 		[client.editorRequest, editor, () => props.view.state.value.focused],
@@ -96,10 +114,6 @@
 				: item.username;
 	}
 
-	function displayAddress(item: Connection): string {
-		return address({ ...item, username: username(item) });
-	}
-
 	watch(
 		credentials,
 		(api) => {
@@ -108,14 +122,21 @@
 		{ immediate: true },
 	);
 
+	const searchable = computed(() =>
+		catalog.value.connections.map((item) => {
+			const user = username(item);
+			const address = connectionAddress({ host: item.host, port: item.port, username: user });
+			return { item, address, terms: [item.name, item.host, user, address].map((term) => term.toLowerCase()) };
+		}),
+	);
 	const entries = computed(() => {
 		const query = search.value.trim().toLowerCase();
 		const name = activeTagName.value;
-		return catalog.value.connections.filter(
-			(item) =>
+		return searchable.value.filter(
+			({ item, terms }) =>
 				(type.value === 'all' || item.type === type.value) &&
 				(!name || item.tags.includes(name)) &&
-				(!query || [item.name, item.host, username(item)].some((value) => value.toLowerCase().includes(query))),
+				(!query || terms.some((term) => term.includes(query))),
 		);
 	});
 
@@ -173,6 +194,15 @@
 					<UiInput v-model="search" :placeholder="t('searchShort')" :aria-label="t('search')"
 						><template #leading><Search :size="16" /></template
 					></UiInput>
+					<UiButton
+						appearance="soft"
+						icon-only
+						:loading="loading"
+						loading-animation="icon"
+						:aria-label="t('refresh')"
+						@click="refreshAll"
+						><RefreshCw :size="16"
+					/></UiButton>
 				</div>
 				<UiSelect
 					v-model="type"
@@ -189,18 +219,17 @@
 				/>
 			</div>
 			<div v-if="!loaded || catalog.connections.length" class="plugin-catalog__actions">
-				<UiButton tone="primary" appearance="solid" @click="editor = {}"
-					><template #leading><Plus :size="15" /></template>{{ t('add') }}</UiButton
-				>
 				<UiButton
+					class="plugin-catalog__add"
+					tone="primary"
 					appearance="soft"
 					icon-only
-					:loading="loading"
-					loading-animation="icon"
-					:aria-label="t('refresh')"
-					@click="refreshAll"
-					><RefreshCw :size="16"
-				/></UiButton>
+					:aria-label="t('add')"
+					:title="t('add')"
+					@click="editor = {}"
+				>
+					<Plus :size="20" aria-hidden="true" />
+				</UiButton>
 			</div>
 		</header>
 		<div
@@ -209,12 +238,12 @@
 			:aria-busy="loading"
 		>
 			<UiCard
-				v-for="item in entries"
+				v-for="{ item, address } in entries"
 				:key="item.id"
 				class="connections-card plugin-catalog__card"
 				:data-type="item.type"
 				:title="item.name"
-				:description="displayAddress(item)"
+				:description="address"
 				:action-label="t('edit') + ' · ' + item.name"
 				:icon="icons[item.type]"
 				:tone="item.type === 'ssh' ? 'primary' : item.type === 'rdp' ? 'success' : 'neutral'"
@@ -223,33 +252,46 @@
 				<template #title-end>
 					<span class="connections-type" :data-type="item.type">{{ t('types.' + item.type) }}</span>
 				</template>
-				<template #actions>
-					<UiButton
-						v-if="item.type !== 'ssh' && client.desktopAvailable.value"
-						appearance="ghost"
-						icon-only
-						:title="t('openDesktop')"
-						:aria-label="t('openDesktop') + ' · ' + item.name"
-						@click="openDesktop(item)"
-						><Monitor :size="16"
-					/></UiButton>
-					<UiButton
-						appearance="ghost"
-						icon-only
-						:title="t('duplicate')"
-						:aria-label="t('duplicate') + ' · ' + item.name"
-						@click="editor = { connection: item, duplicate: true }"
-						><Copy :size="16"
-					/></UiButton>
-					<UiButton
-						appearance="ghost"
-						tone="danger"
-						icon-only
-						:title="t('delete')"
-						:aria-label="t('delete') + ' · ' + item.name"
-						@click="pending = item"
-						><Trash2 :size="16"
-					/></UiButton>
+				<template #footer>
+					<div class="connections-card__toolbar">
+						<UiButton
+							v-if="item.type === 'ssh'"
+							appearance="ghost"
+							:aria-label="t('test.title') + ' · ' + item.name"
+							@click="testConnection(item)"
+						>
+							<template #leading><Activity :size="15" /></template>{{ t('test.title') }}
+						</UiButton>
+						<UiButton
+							v-if="item.type !== 'ssh' && client.desktopAvailable.value"
+							appearance="ghost"
+							:aria-label="t('openDesktop') + ' · ' + item.name"
+							@click="openDesktop(item)"
+						>
+							<template #leading><Monitor :size="15" /></template>{{ t('openDesktop') }}
+						</UiButton>
+						<UiButton
+							appearance="ghost"
+							:icon-only="item.type === 'ssh' || client.desktopAvailable.value"
+							:title="t('duplicate')"
+							:aria-label="t('duplicate') + ' · ' + item.name"
+							@click="editor = { connection: item, duplicate: true }"
+						>
+							<Copy :size="16" />
+							<span v-if="item.type !== 'ssh' && !client.desktopAvailable.value">{{
+								t('duplicate')
+							}}</span>
+						</UiButton>
+						<UiButton
+							appearance="ghost"
+							tone="danger"
+							icon-only
+							:title="t('delete')"
+							:aria-label="t('delete') + ' · ' + item.name"
+							@click="pending = item"
+							><Trash2 :size="16"
+						/></UiButton>
+					</div>
 				</template>
 			</UiCard>
 			<UiEmptyState
@@ -279,6 +321,7 @@
 		@close="editor = undefined"
 		@saved="saved"
 	/>
+	<ConnectionTestDialog v-if="testing" :request="testing" :view="view" @close="testing = undefined" />
 	<UiDialog
 		:open="!!pending"
 		:title="t('deleteTitle')"

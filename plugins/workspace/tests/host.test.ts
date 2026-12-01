@@ -25,10 +25,18 @@ import { SessionCreateResultSchema, SessionListResponseSchema } from '../src/sha
 
 const id = '@nexus-terminal/workspace';
 const base = '/api/plugins/' + encodeURIComponent(id);
+// The full workflow drives hundreds of Playwright actions over the network when using remote CDP.
+const workflowTimeout = process.env.NEXUS_TEST_CDP ? 180_000 : 90_000;
 
 const resource = (name: string) => '/api/plugins/' + encodeURIComponent('@nexus-terminal/' + name);
 
-it('installs and opens Workspace, confirms a host key and streams terminal and file data', async () => {
+it(
+	'installs and opens Workspace, confirms a host key and streams terminal and file data',
+	runWorkspace,
+	workflowTimeout,
+);
+
+async function runWorkspace() {
 	await using resources = new AsyncDisposableStack();
 	const host = await startHost(resources, id, [
 		...['ssh', 'credentials', 'connections', 'remote-tools'].map((name) =>
@@ -45,10 +53,12 @@ it('installs and opens Workspace, confirms a host key and streams terminal and f
 	await writeFile(join(directory, 'prefetch-fixture', 'prefetched.txt'), content);
 	const readStarted = Promise.withResolvers<void>();
 	const releaseRead = Promise.withResolvers<void>();
-	const { fingerprint, channels, peers, port } = await startWorkspaceSsh(resources, directory, async (path) => {
-		if (path !== '/blocked.txt') return;
-		readStarted.resolve();
-		await releaseRead.promise;
+	const { fingerprint, channels, peers, port } = await startWorkspaceSsh(resources, directory, {
+		async beforeRead(path) {
+			if (path !== '/blocked.txt') return;
+			readStarted.resolve();
+			await releaseRead.promise;
+		},
 	});
 	const destination = await mkdtemp(join(tmpdir(), 'nexus-workspace-destination-'));
 	resources.defer(() => rm(destination, { recursive: true, force: true }));
@@ -119,14 +129,21 @@ it('installs and opens Workspace, confirms a host key and streams terminal and f
 	expect(WorkspaceLayoutResponseSchema.parse(await host.json(base + '/layouts/compact')).layout).toEqual(layout);
 	expect(await host.json(base + '/layouts/wide')).toEqual({ layout: null });
 	expect((await host.request(base + '/layouts/medium')).status).toBe(400);
-	expect(
-		await host.json(
-			base + '/catalog/favorites',
-			{ version: 0, value: { name: 'Fixture path', path: '/prefetch-fixture' } },
-			'POST',
-			201,
-		),
-	).toMatchObject({ favorites: [{ name: 'Fixture path', path: '/prefetch-fixture' }] });
+	const favoriteCatalog = await host.json(
+		base + '/catalog/favorites',
+		{ version: 0, value: { name: 'Fixture path', path: '/prefetch-fixture' } },
+		'POST',
+		201,
+	);
+	expect(favoriteCatalog).toMatchObject({
+		favorites: [{ name: 'Fixture path', path: '/prefetch-fixture', lastUsedAt: null }],
+	});
+	const {
+		favorites: [favorite],
+	} = z.object({ favorites: z.array(z.object({ id: z.uuid() })) }).parse(favoriteCatalog);
+	expect(await host.json(base + '/catalog/favorites/' + favorite.id + '/use', undefined, 'POST')).toMatchObject({
+		favorites: [{ id: favorite.id, lastUsedAt: expect.any(Number) }],
+	});
 
 	const png = Buffer.from(
 		'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/1xsAAAAASUVORK5CYII=',
@@ -222,6 +239,23 @@ it('installs and opens Workspace, confirms a host key and streams terminal and f
 	catalogAvailable = true;
 	await workspace.getByRole('button', { name: 'Retry', exact: true }).click();
 	await browserExpect(workspace.getByText('Workspace test SSH', { exact: true })).toBeVisible();
+	await workspace.getByRole('button', { name: 'Add connection', exact: true }).click();
+	const connectionDialog = page.getByRole('dialog', { name: 'Add SSH connection' });
+	await connectionDialog.getByText('Import from SSH command', { exact: true }).click();
+	const commandInput = connectionDialog.getByRole('textbox', { name: 'SSH command or connection address' });
+	const importCommand = connectionDialog.getByRole('button', { name: 'Fill in form', exact: true });
+	const hostInput = connectionDialog.getByRole('textbox', { name: 'Host', exact: true });
+	await commandInput.fill('ssh -p 0 browser.example.test');
+	await importCommand.click();
+	await browserExpect(commandInput).toHaveAttribute('aria-invalid', 'true');
+	await browserExpect(hostInput).toHaveValue('');
+	await commandInput.fill('ssh -p 2222 browser.example.test');
+	await importCommand.click();
+	await browserExpect(hostInput).toHaveValue('browser.example.test');
+	await browserExpect(connectionDialog.getByRole('spinbutton', { name: 'Port', exact: true })).toHaveValue('2222');
+	await connectionDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await browserExpect(connectionDialog).toBeHidden();
+
 	const groupHeading = workspace.locator('.workspace-group-heading');
 	await browserExpect(groupHeading.locator('[data-ui="badge"]')).toHaveText('2');
 	await browserExpect(groupHeading).toHaveAttribute('aria-expanded', 'true');
@@ -229,6 +263,12 @@ it('installs and opens Workspace, confirms a host key and streams terminal and f
 	await browserExpect(groupHeading).toHaveAttribute('aria-expanded', 'false');
 	await browserExpect(workspace.getByRole('button', { name: 'Workspace test SSH', exact: true })).toHaveCount(0);
 	const search = workspace.getByRole('textbox', { name: 'Search name, address or tag' });
+	const addConnection = workspace.getByRole('button', { name: 'Add connection', exact: true });
+	await browserExpect(addConnection).toHaveCount(1);
+	await search.fill('unmatched host');
+	await browserExpect(workspace.getByText('No matching connections', { exact: true })).toBeVisible();
+	await browserExpect(workspace.getByText('No SSH connections yet', { exact: true })).toHaveCount(0);
+	await browserExpect(addConnection).toHaveCount(1);
 	await search.fill('Workspace test SSH');
 	await browserExpect(groupHeading).toHaveAttribute('aria-expanded', 'true');
 	await browserExpect(workspace.getByRole('button', { name: 'Workspace test SSH', exact: true })).toBeVisible();
@@ -402,9 +442,12 @@ it('installs and opens Workspace, confirms a host key and streams terminal and f
 	expect(upload.status).toBe(204);
 	expect(await readFile(join(directory, 'upload.txt'), 'utf8')).toBe('upload');
 
-	const suspended = await host.json(base + '/sessions/' + sessionId + '/suspend', {});
+	const attachmentId = SessionListResponseSchema.parse(await host.json(base + '/sessions')).items.find(
+		(session) => session.id === sessionId,
+	)?.attachmentId;
+	const suspended = await host.json(base + '/sessions/' + sessionId + '/suspend', { attachmentId });
 	expect(suspended).toMatchObject({ state: 'suspended' });
-	const resumed = new WebSocket(terminal.url, { headers: { cookie }, handshakeTimeout: 3000 });
+	const resumed = new WebSocket(terminal.url + '&resume=1', { headers: { cookie }, handshakeTimeout: 3000 });
 	resources.defer(() => resumed.terminate());
 	const [resumedSnapshot] = await once(resumed, 'message', { signal: AbortSignal.timeout(5000) });
 	expect(JSON.parse(resumedSnapshot.toString())).toMatchObject({ type: 'snapshot' });
@@ -457,4 +500,4 @@ it('installs and opens Workspace, confirms a host key and streams terminal and f
 	await until(async () => peers.size === 0 || undefined);
 	await browserExpect(workspace).toHaveCount(0);
 	expect(browserErrors).toEqual([]);
-}, 90000);
+}

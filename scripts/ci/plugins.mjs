@@ -99,6 +99,9 @@ function pack(plugin, directory) {
 }
 
 function testPlugin(plugins, plugin) {
+	const image =
+		process.env.NEXUS_TEST_IMAGE || readFileSync(new URL('./host-image.txt', import.meta.url), 'utf8').trim();
+	if (!process.env.NEXUS_TEST_IMAGE) execFileSync('docker', ['pull', image], { stdio: 'inherit' });
 	const directory = mkdtempSync(join(tmpdir(), 'nexus-plugin-tests-'));
 	try {
 		const artifacts = {};
@@ -109,10 +112,9 @@ function testPlugin(plugins, plugin) {
 		if (process.env.CI && plugin.manifest.scripts?.['test:setup']) runPnpm(plugin, ['test:setup']);
 		runPnpm(plugin, ['typecheck']);
 		// Integration suites install candidate dependency archives using this map.
-		const env = { ...process.env, NEXUS_TEST_PLUGIN_ARTIFACTS: JSON.stringify(artifacts) };
+		const env = { ...process.env, NEXUS_TEST_IMAGE: image, NEXUS_TEST_PLUGIN_ARTIFACTS: JSON.stringify(artifacts) };
 		runPnpm(plugin, ['test'], { env });
-		if (process.env.CI && ['remote-tools', 'workspace'].includes(plugin.name))
-			execFileSync('bash', [resolve('scripts/ci/native-transfer.sh'), plugin.name], { stdio: 'inherit', env });
+		if (process.env.CI && plugin.manifest.scripts?.['test:native']) runPnpm(plugin, ['test:native'], { env });
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}

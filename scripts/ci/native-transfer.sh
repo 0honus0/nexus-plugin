@@ -7,7 +7,7 @@ trap 'docker image rm "$image" >/dev/null 2>&1 || true' EXIT
 docker build --build-arg "HOST_IMAGE=$base" -f "$root/scripts/ci/native-transfer.Dockerfile" -t "$image" "$root/scripts/ci"
 if [[ "${1:-remote-tools}" == workspace ]]; then
   cd "$root/plugins/workspace"
-  NEXUS_TEST_NATIVE_IMAGE="$image" NEXUS_TEST_IMAGE="$image" node "$root/node_modules/vitest/vitest.mjs" run tests/native-archive-host.test.ts
+  NEXUS_TEST_NATIVE_IMAGE="$image" NEXUS_TEST_IMAGE="$image" node "$root/node_modules/vitest/vitest.mjs" run tests/native-archive-host.test.ts tests/workspace-suspend-native-host.test.ts
   exit
 fi
 # No network or writable repository; the private sshd uses only the container loopback.

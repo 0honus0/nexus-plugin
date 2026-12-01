@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { TerminalDisplaySchema } from './workspace-terminal-types';
+import { defaultTerminalFontSize, terminalFontFamily, TerminalDisplaySchema } from './workspace-terminal-types';
 
 const name = z.string().trim().min(1).max(120);
 
@@ -77,12 +77,22 @@ export const WorkspacePreferencesSchema = z.strictObject({
 });
 
 export function createDefaultWorkspacePreferences(): z.infer<typeof WorkspacePreferencesSchema> {
-	return { theme: null, localEcho: 'auto', confirmFileDeletion: true, display: TerminalDisplaySchema.parse({}) };
+	return {
+		theme: null,
+		localEcho: 'auto',
+		confirmFileDeletion: true,
+		display: {
+			fontFamily: terminalFontFamily,
+			fontSizes: { compact: defaultTerminalFontSize, wide: defaultTerminalFontSize },
+			stroke: { enabled: false, width: 0.5, color: '#000000' },
+			shadow: { enabled: false, offsetX: 0, offsetY: 1, blur: 2, color: '#000000' },
+		},
+	};
 }
 
 const meta = { id: z.uuid(), version: z.number().int().positive() };
 
-export const FavoriteSchema = FavoriteInputSchema.extend(meta);
+export const FavoriteSchema = FavoriteInputSchema.extend({ ...meta, lastUsedAt: z.number().nullable() });
 
 export const CommandSchema = CommandInputSchema.extend({
 	...meta,

@@ -1,55 +1,22 @@
 import type { PluginDatabaseApi, PluginModuleApi } from 'nexus-terminal/node';
 import { workspacePathHistoryLimit } from '../shared/workspace-path-history-types';
 
-const resources = ['favorites', 'commands', 'themes', 'preferences'];
-const backgrounds = ['background_settings', 'background_presets', 'background_images'];
+const documents = [
+	'favorites',
+	'commands',
+	'themes',
+	'preferences',
+	'background_settings',
+	'background_presets',
+	'background_images',
+];
 const layouts = 'layouts';
 const pathHistory = 'path_history';
 
 export const migrations: NonNullable<PluginModuleApi['migrations']> = {
 	async getMigrations() {
 		return {
-			'005_path_history': {
-				async up(db) {
-					await db.schema
-						.createTable(pathHistory)
-						.addColumn('path', 'text', (column) => column.primaryKey().notNull())
-						.addColumn('visited_at', 'integer', (column) => column.notNull())
-						.execute();
-				},
-			},
-			'004_backgrounds': {
-				async up(db) {
-					for (const resource of backgrounds)
-						await db.schema
-							.createTable(resource)
-							.addColumn('id', 'text', (c) => c.primaryKey())
-							.addColumn('version', 'integer', (c) => c.notNull())
-							.addColumn('document', 'text', (c) => c.notNull())
-							.execute();
-				},
-			},
-			'003_tools': {
-				async up(db) {
-					for (const resource of resources)
-						await db.schema
-							.createTable(resource)
-							.addColumn('id', 'text', (c) => c.primaryKey())
-							.addColumn('version', 'integer', (c) => c.notNull())
-							.addColumn('document', 'text', (c) => c.notNull())
-							.execute();
-				},
-			},
-			'002_layouts': {
-				async up(db) {
-					await db.schema
-						.createTable(layouts)
-						.addColumn('profile', 'text', (c) => c.primaryKey())
-						.addColumn('document', 'text', (c) => c.notNull())
-						.execute();
-				},
-			},
-			'001_host_keys': {
+			'001_initial': {
 				async up(db) {
 					await db.schema
 						.createTable('host_keys')
@@ -57,6 +24,23 @@ export const migrations: NonNullable<PluginModuleApi['migrations']> = {
 						.addColumn('port', 'integer', (c) => c.notNull())
 						.addColumn('fingerprint', 'text', (c) => c.notNull())
 						.addPrimaryKeyConstraint('host_keys_pk', ['host', 'port'])
+						.execute();
+					await db.schema
+						.createTable(layouts)
+						.addColumn('profile', 'text', (c) => c.primaryKey())
+						.addColumn('document', 'text', (c) => c.notNull())
+						.execute();
+					for (const table of documents)
+						await db.schema
+							.createTable(table)
+							.addColumn('id', 'text', (c) => c.primaryKey())
+							.addColumn('version', 'integer', (c) => c.notNull())
+							.addColumn('document', 'text', (c) => c.notNull())
+							.execute();
+					await db.schema
+						.createTable(pathHistory)
+						.addColumn('path', 'text', (c) => c.primaryKey().notNull())
+						.addColumn('visited_at', 'integer', (c) => c.notNull())
 						.execute();
 				},
 			},
@@ -66,7 +50,7 @@ export const migrations: NonNullable<PluginModuleApi['migrations']> = {
 
 // Host trust belongs to this installation.
 export const backup: NonNullable<PluginModuleApi['backup']> = [
-	...[...resources, ...backgrounds].map((table) => ({
+	...documents.map((table) => ({
 		table,
 		version: 1,
 		keys: ['id'],
@@ -96,14 +80,20 @@ export class WorkspaceStorage {
 		);
 	}
 
-	async saveHostKey(host: string, port: number, fingerprint: string) {
+	async saveHostKey(host: string, port: number, fingerprint: string, signal: AbortSignal) {
 		await this.database.withClient((client) =>
 			client
 				.$extendTables<Tables>()
-				.insertInto('host_keys')
-				.values({ host, port, fingerprint })
-				.onConflict((conflict) => conflict.columns(['host', 'port']).doUpdateSet({ fingerprint }))
-				.execute(),
+				.transaction()
+				.execute(async (transaction) => {
+					signal.throwIfAborted();
+					await transaction
+						.insertInto('host_keys')
+						.values({ host, port, fingerprint })
+						.onConflict((conflict) => conflict.columns(['host', 'port']).doUpdateSet({ fingerprint }))
+						.execute();
+					signal.throwIfAborted();
+				}),
 		);
 	}
 

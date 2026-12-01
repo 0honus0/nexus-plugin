@@ -6,6 +6,7 @@
     "noEmit": false,
     "rootDir": "src",
     "outDir": "dist/types",
+    "allowArbitraryExtensions": true,
     "paths": {
       "@nexus-terminal/workspace/file-manager-api": ["../workspace/dist/types/browser/file-manager-api.d.ts"]
     }

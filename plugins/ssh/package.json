@@ -8,8 +8,11 @@
   ],
   "exports": {
     "./ssh-api": {
-      "types": "./dist/node/ssh-api.d.ts"
+      "types": "./dist/node/ssh-contract.d.ts"
     }
+  },
+  "dependencies": {
+    "@types/ssh2": "1.15.6"
   },
   "peerDependencies": {
     "nexus-terminal": "^0.0.1"

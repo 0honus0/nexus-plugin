@@ -4,8 +4,13 @@ import {
 	startRegistration,
 	WebAuthnAbortService,
 } from '@simplewebauthn/browser';
-import { PluginHttpError, type AuthLoginActionApi, type PluginContextApi } from 'nexus-terminal/browser';
-import { z } from 'zod';
+import {
+	HttpProblemSchema,
+	PluginHttpError,
+	type AuthLoginActionApi,
+	type PluginContextApi,
+} from 'nexus-terminal/browser';
+import type { z } from 'zod';
 import {
 	EmptySchema,
 	PasskeyAuthenticationOptionsSchema,
@@ -16,10 +21,6 @@ import {
 
 export function passkeysSupported(): boolean {
 	return isSecureContext && browserSupportsWebAuthn() && PasskeyOriginSchema.safeParse(location.origin).success;
-}
-
-function post(body: object, signal: AbortSignal): RequestInit {
-	return { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
 }
 
 async function ceremony<Value>(signal: AbortSignal, run: () => Promise<Value>): Promise<Value> {
@@ -42,13 +43,23 @@ export async function registerPasskey(context: PluginContextApi, signal: AbortSi
 	const { options, transaction } = await context.app.http.json(
 		'/passkeys/options',
 		PasskeyRegistrationOptionsSchema,
-		post({ origin: location.origin }, signal),
+		{
+			method: 'POST',
+			signal,
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ origin: location.origin }),
+		},
 	);
 	const credential = await ceremony(signal, () => startRegistration({ optionsJSON: options }));
-	return context.app.http.json('/passkeys/verify', PasskeySchema, post({ transaction, credential }, signal));
+	return context.app.http.json('/passkeys/verify', PasskeySchema, {
+		method: 'POST',
+		signal,
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ transaction, credential }),
+	});
 }
 
-const ErrorSchema = z.object({ code: z.string() });
+const ErrorSchema = HttpProblemSchema.pick({ code: true });
 
 async function loginRequest<Schema extends z.ZodType>(
 	action: AuthLoginActionApi,
@@ -58,9 +69,12 @@ async function loginRequest<Schema extends z.ZodType>(
 ): Promise<z.output<Schema>> {
 	// The host supplies the public auth namespace separately from the session-only plugin API.
 	const response = await fetch(new URL(path, new URL(action.baseURL, location.origin)), {
-		...post(body, action.signal),
+		method: 'POST',
+		signal: action.signal,
 		credentials: 'same-origin',
 		redirect: 'error',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify(body),
 	});
 	if (!response.ok) {
 		const error = ErrorSchema.safeParse(await response.json().catch(() => undefined));

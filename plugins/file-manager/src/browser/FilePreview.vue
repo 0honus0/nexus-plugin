@@ -1,11 +1,11 @@
 <script setup lang="ts">
-	import { computed, defineAsyncComponent, onScopeDispose, ref, watch } from 'vue';
+	import { computed, defineAsyncComponent, onScopeDispose, ref, shallowRef, watch } from 'vue';
 	import { useEventListener } from '@vueuse/core';
 	import { useI18n } from 'vue-i18n';
+	import type { FileManagerFile } from '@nexus-terminal/workspace/file-manager-api';
 	import {
 		ArrowDownToLine,
-		ChevronLeft,
-		ChevronRight,
+		CircleAlert,
 		Columns2,
 		Ellipsis,
 		Eye,
@@ -22,9 +22,17 @@
 	import { UiButton, UiDialog, UiDropdownMenu, UiEmptyState, UiSelect } from 'nexus-terminal/browser/ui';
 	import { sha256 } from '@noble/hashes/sha2.js';
 	import { bytesToHex } from '@noble/hashes/utils.js';
-	import Papa from 'papaparse';
-	import { isDirty, type PreviewDocument } from './preview-document.js';
-	import { renderMarkdown } from './preview-markdown.js';
+	import type { EditorSettings } from './editor-preferences.js';
+	import {
+		applyLineEndings,
+		isDirty,
+		lineEndings,
+		openText,
+		type LineEnding,
+		type PreviewDocument,
+	} from './preview-document.js';
+	import type { DocxPreview } from './docx-preview.js';
+	import type { SpreadsheetLocation, SpreadsheetSource } from './spreadsheet-preview.js';
 	import { language, messages } from './messages.js';
 	import {
 		BinaryFileError,
@@ -36,28 +44,46 @@
 	} from './text-encoding.js';
 
 	import { usePinchZoom } from '../../../../shared/browser/use-pinch-zoom.mjs';
+	import './preview-scrollport.css';
 
 	const CodeEditor = defineAsyncComponent(() => import('./CodeEditor.vue'));
-	const props = defineProps<{ tab: PreviewDocument; signal: AbortSignal }>();
+	const props = defineProps<{
+		tab: PreviewDocument;
+		signal: AbortSignal;
+		visible: boolean;
+		focused: boolean;
+		editorSettings: Readonly<EditorSettings>;
+	}>();
+	const emit = defineEmits<{ open: [file: FileManagerFile] }>();
 	const { locale } = useI18n({ useScope: 'global' });
 	const copy = computed(() => messages[language(locale.value)]);
 	const state = ref<'loading' | 'tooLarge' | 'binary' | 'invalidText' | 'failed' | 'ready'>(
 		props.tab.text ? 'ready' : 'loading',
 	);
+	const pdf = shallowRef<{ component: (typeof import('./PdfPreview.vue'))['default']; bytes: ArrayBuffer }>();
+	const pdfPosition = ref({ page: 1, scale: 'page-width', outline: true });
+	const docx = shallowRef<DocxPreview & { component: (typeof import('./DocxPreview.vue'))['default'] }>();
+	const docxViewportWidth = ref(0);
+	const spreadsheet = shallowRef<(typeof import('./SpreadsheetPreview.vue'))['default']>();
+	const workbook = shallowRef<SpreadsheetSource>();
+	const spreadsheetLocation = ref<SpreadsheetLocation>({ sheet: '', rowOffset: 0, columnOffset: 0 });
+	const office = computed(() => props.tab.format.kind === 'docx' || props.tab.format.kind === 'spreadsheet');
 	const objectUrl = ref('');
 	const imageSize = ref<{ width: number; height: number }>();
-	const zoom = ref<number | 'fit'>(props.tab.format.kind === 'image' ? 'fit' : 100);
+	const paper = props.tab.format.kind === 'docx';
+	const fitZoom = props.tab.format.kind === 'image' || paper;
+	const zoom = ref<number | 'fit'>(fitZoom ? 'fit' : 100);
 	const zoomFrame = ref<HTMLElement>();
 	const percent = computed(() => (typeof zoom.value === 'number' ? zoom.value : 100));
-	const editorFontSize = computed(() => (14 * percent.value) / 100);
-	const zoomable = computed(
-		() => state.value === 'ready' && (props.tab.format.kind === 'image' ? !!imageSize.value : !!props.tab.text),
-	);
-	const zoomLimits = props.tab.format.kind === 'image' ? { min: 5, max: 400 } : { min: 50, max: 250 };
+	const zoomable = computed(() => state.value === 'ready' && !!(imageSize.value || docx.value || props.tab.text));
+	const zoomLimits = fitZoom ? { min: 5, max: 400 } : { min: 50, max: 250 };
 	const saveStatus = ref<
 		| 'saved'
 		| 'saveFailed'
+		| 'readFailed'
+		| 'decodeFailed'
 		| 'downloadFailed'
+		| 'linkFailed'
 		| 'conflict'
 		| 'tooLarge'
 		| 'atomicSaveUnavailable'
@@ -65,10 +91,6 @@
 	>();
 	const reloadPrompt = ref(false);
 	const pendingEncoding = ref<EncodingChoice>();
-	const page = ref(0);
-	const pageSize = 100;
-	const columnPage = ref(0);
-	const columnPageSize = 64;
 	let request: AbortController | undefined;
 	const lifetime = new AbortController();
 	const active = AbortSignal.any([props.signal, lifetime.signal]);
@@ -76,20 +98,21 @@
 	const editor = computed(() => ('language' in props.tab.format ? props.tab.format.language : undefined));
 	const codeEditor = ref<{ openSearch(): void }>();
 	const editorVisible = computed(() => props.tab.mode !== 'preview' || props.tab.format.kind === 'text');
+	const editorOpened = ref(editorVisible.value);
+	const markdownRenderer = shallowRef<typeof import('./preview-markdown.js').renderMarkdown>();
 	const encodingOptions = computed(() => [
 		{ value: 'auto', label: copy.value.autoEncoding },
 		...Object.entries(textEncodings).map(([value, label]) => ({ value, label })),
 	]);
-	const lineEndings = { '\r\n': 'CRLF', '\n': 'LF', '\r': 'CR' };
+	const endingOptions = computed(() =>
+		Object.entries(lineEndings)
+			.filter(([value]) => value !== 'mixed' || props.tab.text?.originalLineEnding === 'mixed')
+			.map(([value, label]) => ({ value, label: value === 'mixed' ? copy.value.mixedEndings : label })),
+	);
 	const dirty = computed(() => isDirty(props.tab));
 	const source = computed(() => props.tab.text?.draft ?? '');
-	const markdown = computed(() => renderMarkdown(source.value));
-	const table = computed(() => Papa.parse<string[]>(source.value, { skipEmptyLines: 'greedy' }).data);
-	const columns = computed(() => table.value.reduce((count, row) => Math.max(count, row.length), 0));
-	const columnStart = computed(() => columnPage.value * columnPageSize);
-	const columnEnd = computed(() => Math.min(columnStart.value + columnPageSize, columns.value));
-	const displayed = computed(() => table.value.slice(page.value * pageSize, (page.value + 1) * pageSize));
-	const pages = computed(() => Math.max(1, Math.ceil(table.value.length / pageSize)));
+	const markdown = computed(() => markdownRenderer.value?.(source.value, props.tab.file.path) ?? '');
+	const csv = computed(() => ({ text: source.value }));
 	const imageStyle = computed(() =>
 		zoom.value === 'fit' || !imageSize.value
 			? undefined
@@ -98,6 +121,10 @@
 					height: (imageSize.value.height * zoom.value) / 100 + 'px',
 				},
 	);
+	const docxFit = computed(() =>
+		docx.value && docxViewportWidth.value ? Math.min(1, docxViewportWidth.value / docx.value.fitWidth) : 1,
+	);
+	const docxScale = computed(() => (zoom.value === 'fit' ? docxFit.value : zoom.value / 100));
 	const modeOptions = computed(() =>
 		props.tab.format.kind === 'markdown' ? (['preview', 'split', 'edit'] as const) : (['preview', 'edit'] as const),
 	);
@@ -108,13 +135,11 @@
 		{ id: 'zoomIn', label: copy.value.zoomIn, icon: Plus, disabled: zoom.value === zoomLimits.max },
 		{
 			id: 'actualSize',
-			label: imageSize.value ? copy.value.actualSize : copy.value.resetZoom,
+			label: fitZoom ? copy.value.actualSize : copy.value.resetZoom,
 			icon: ZoomIn,
 			disabled: zoom.value === 100,
 		},
-		...(imageSize.value
-			? [{ id: 'fit', label: copy.value.fit, icon: Maximize, disabled: zoom.value === 'fit' }]
-			: []),
+		...(fitZoom ? [{ id: 'fit', label: copy.value.fit, icon: Maximize, disabled: zoom.value === 'fit' }] : []),
 	]);
 	const fileActions = computed(() => [
 		...(editor.value && editorVisible.value && state.value === 'ready'
@@ -131,7 +156,7 @@
 
 	const mobileActions = computed(() => [
 		...fileActions.value,
-		...(zoomable.value
+		...(zoomable.value && !fitZoom
 			? zoomActions.value.map((action) => ({
 					...action,
 					label: action.id === 'actualSize' ? `${action.label} · ${zoomLabel.value}` : action.label,
@@ -147,15 +172,15 @@
 		else if (id === 'zoomIn') setZoom(currentZoom() + (imageSize.value ? 25 : 10));
 		else if (id === 'zoomOut') setZoom(currentZoom() - (imageSize.value ? 25 : 10));
 		else if (id === 'actualSize') setZoom(100);
-		else if (id === 'fit' && imageSize.value) zoom.value = 'fit';
+		else if (id === 'fit' && fitZoom) zoom.value = 'fit';
 	}
 
 	watch([source, () => props.tab.mode], () => {
 		if (saveStatus.value === 'saved') saveStatus.value = undefined;
-		if (props.tab.format.kind === 'csv' && props.tab.mode !== 'edit') {
-			page.value = Math.min(page.value, pages.value - 1);
-			columnPage.value = Math.min(columnPage.value, Math.max(0, Math.ceil(columns.value / columnPageSize) - 1));
-		}
+	});
+
+	watch(editorVisible, (visible) => {
+		if (visible) editorOpened.value = true;
 	});
 
 	function releaseObject() {
@@ -163,54 +188,95 @@
 		objectUrl.value = '';
 	}
 
-	async function load() {
-		const { file, format } = props.tab;
+	async function load(choice = props.tab.encodingChoice, reopen = false) {
+		const { tab } = props;
+		const { file, format } = tab;
 		request?.abort();
 		const controller = new AbortController();
 		request = controller;
 		const signal = AbortSignal.any([active, controller.signal]);
 		state.value = 'loading';
+		editorOpened.value = editorVisible.value;
 		saveStatus.value = undefined;
 		reloadPrompt.value = false;
 		pendingEncoding.value = undefined;
-		page.value = 0;
-		columnPage.value = 0;
 		releaseObject();
 		imageSize.value = undefined;
+		pdf.value = undefined;
+		docx.value = undefined;
+		workbook.value = undefined;
 		try {
-			const bytes = await file.read(format.maxBytes, signal);
+			const bytes = (reopen && tab.bytes) || (await file.read(format.maxBytes, signal));
 			if (signal.aborted) return;
-			if ('mime' in format) {
+			if (format.kind === 'pdf') {
+				const { default: component } = await import('./PdfPreview.vue');
+				if (signal.aborted) return;
+				pdf.value = { component, bytes };
+			} else if (format.kind === 'docx') {
+				const [{ renderDocxPreview }, { default: component }] = await Promise.all([
+					import('./docx-preview.js'),
+					import('./DocxPreview.vue'),
+				]);
+				if (signal.aborted) return;
+				const rendered = await renderDocxPreview(bytes, signal);
+				if (signal.aborted) return;
+				docx.value = { ...rendered, component };
+			} else if (format.kind === 'spreadsheet') {
+				const { default: component } = await import('./SpreadsheetPreview.vue');
+				if (signal.aborted) return;
+				spreadsheet.value = component;
+				workbook.value = { bytes, extension: format.extension };
+			} else if ('mime' in format) {
 				objectUrl.value = URL.createObjectURL(new Blob([bytes], { type: format.mime }));
 			} else {
 				let decoded;
 				try {
-					decoded = await decodeText(bytes, props.tab.encodingChoice);
+					decoded = await decodeText(bytes, choice);
 				} catch (cause) {
 					if (signal.aborted) return;
-					props.tab.text = undefined;
-					state.value = cause instanceof BinaryFileError ? 'binary' : 'invalidText';
+					if (tab.text) {
+						saveStatus.value = 'decodeFailed';
+						state.value = 'ready';
+					} else {
+						tab.bytes = bytes;
+						tab.encodingChoice = choice;
+						state.value = cause instanceof BinaryFileError ? 'binary' : 'invalidText';
+					}
 					return;
 				}
 				if (signal.aborted) return;
-				const data = new Uint8Array(bytes);
-				const lineEnding = decoded.text.match(/\r\n|\r|\n/u)?.[0];
-				const text = decoded.text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-				props.tab.text = {
-					original: text,
-					draft: text,
-					hash: bytesToHex(sha256(data)),
-					bom: decoded.bom,
-					encoding: decoded.encoding,
-					lineEnding: lineEnding === '\r\n' || lineEnding === '\r' ? lineEnding : '\n',
-				};
+				if (format.kind === 'markdown') {
+					const { renderMarkdown } = await import('./preview-markdown.js');
+					if (signal.aborted) return;
+					markdownRenderer.value = renderMarkdown;
+				} else if (format.kind === 'csv') {
+					const { default: component } = await import('./SpreadsheetPreview.vue');
+					if (signal.aborted) return;
+					spreadsheet.value = component;
+				}
+				tab.bytes = bytes;
+				tab.encodingChoice = choice;
+				tab.text = openText(decoded, bytes);
 			}
 			state.value = 'ready';
 		} catch (cause) {
 			if (signal.aborted) return;
+			if (tab.text) {
+				saveStatus.value = 'readFailed';
+				state.value = 'ready';
+				return;
+			}
 			state.value =
-				cause instanceof Error && cause.message === 'WORKSPACE_PREVIEW_TOO_LARGE' ? 'tooLarge' : 'failed';
+				cause instanceof Error &&
+				['WORKSPACE_PREVIEW_TOO_LARGE', 'OFFICE_PREVIEW_TOO_LARGE'].includes(cause.message)
+					? 'tooLarge'
+					: 'failed';
 		}
+	}
+
+	function failSpreadsheet(reason: 'failed' | 'tooLarge') {
+		workbook.value = undefined;
+		state.value = reason;
 	}
 
 	function reload() {
@@ -222,19 +288,28 @@
 	function chooseEncoding(value: unknown) {
 		if (typeof value !== 'string' || (value !== 'auto' && !Object.hasOwn(textEncodings, value))) return;
 		const choice = value as EncodingChoice;
-		if (choice === props.tab.encodingChoice || props.tab.saving) return;
+		if (choice === props.tab.encodingChoice || props.tab.saving || state.value === 'loading') return;
 		if (dirty.value) {
 			pendingEncoding.value = choice;
 			reloadPrompt.value = true;
-		} else {
-			props.tab.encodingChoice = choice;
-			void load();
-		}
+		} else void load(choice, true);
 	}
 
 	function confirmReload() {
-		if (pendingEncoding.value) props.tab.encodingChoice = pendingEncoding.value;
-		void load();
+		const choice = pendingEncoding.value;
+		void load(choice, choice !== undefined);
+	}
+
+	function chooseLineEnding(value: unknown) {
+		const { text, saving } = props.tab;
+		if (!text || saving || state.value !== 'ready') return;
+		if (value !== '\n' && value !== '\r\n' && value !== '\r' && value !== 'mixed') return;
+		if (value === 'mixed' && text.originalLineEnding !== 'mixed') return;
+		const ending: LineEnding = value;
+		if (ending !== text.lineEnding) {
+			text.lineEnding = ending;
+			if (saveStatus.value === 'saved') saveStatus.value = undefined;
+		}
 	}
 
 	async function save() {
@@ -242,11 +317,12 @@
 		const { format, text } = tab;
 		if (!('language' in format) || !text || !dirty.value || tab.saving || active.aborted || state.value !== 'ready')
 			return;
-		const draft = text.draft;
+		const { draft, lineEnding } = text;
 		tab.saving = true;
 		saveStatus.value = undefined;
 		try {
-			const encoded = await encodeText(draft.replaceAll('\n', text.lineEnding), text.encoding, text.bom);
+			const content = applyLineEndings(draft, lineEnding, text.mixedLineEndings);
+			const encoded = await encodeText(content, text.encoding, text.bom);
 			if (active.aborted) return;
 			if (encoded.byteLength > format.maxBytes) {
 				saveStatus.value = 'tooLarge';
@@ -254,7 +330,10 @@
 			}
 			await tab.file.save(new Blob([encoded]), text.hash, active);
 			text.original = draft;
+			text.originalLineEnding = lineEnding;
+			text.mixedLineEndings = lineEnding === 'mixed' ? (content.match(/\r\n|\r|\n/gu) ?? []) : [];
 			text.hash = bytesToHex(sha256(encoded));
+			tab.bytes = encoded.buffer;
 			saveStatus.value = 'saved';
 		} catch (cause) {
 			if (active.aborted) return;
@@ -279,6 +358,7 @@
 	}
 
 	function currentZoom() {
+		if (paper && zoom.value === 'fit') return docxFit.value * 100;
 		const size = imageSize.value;
 		const frame = zoomFrame.value;
 		if (typeof zoom.value === 'number' || !size || !frame) return percent.value;
@@ -326,6 +406,30 @@
 		}
 	}
 
+	let linkRequest: AbortController | undefined;
+	watch(
+		() => props.visible,
+		(visible) => {
+			if (!visible) linkRequest?.abort();
+		},
+	);
+
+	async function openMarkdownLink(event: MouseEvent) {
+		const button =
+			event.target instanceof Element && event.target.closest<HTMLButtonElement>('button[data-remote-path]');
+		if (!button || !button.dataset.remotePath) return;
+		linkRequest?.abort();
+		linkRequest = new AbortController();
+		const signal = AbortSignal.any([active, linkRequest.signal]);
+		if (saveStatus.value === 'linkFailed') saveStatus.value = undefined;
+		try {
+			const linked = await props.tab.file.resolvePath(button.dataset.remotePath, signal);
+			if (!signal.aborted) emit('open', linked);
+		} catch {
+			if (!signal.aborted) saveStatus.value = 'linkFailed';
+		}
+	}
+
 	function download() {
 		void props.tab.file.download().catch(() => {
 			saveStatus.value = 'downloadFailed';
@@ -347,6 +451,13 @@
 				{{ copy.download }}
 			</UiButton>
 		</UiEmptyState>
+		<UiEmptyState v-else-if="office && state === 'failed'" :icon="File" :title="copy.office.failed">
+			<UiButton tone="primary" @click="download">
+				<template #leading><ArrowDownToLine :size="16" /></template>
+				{{ copy.download }}
+			</UiButton>
+			<UiButton appearance="ghost" @click="reload">{{ copy.refresh }}</UiButton>
+		</UiEmptyState>
 		<template v-else-if="state === 'ready'">
 			<div v-if="tab.format.kind === 'image'" ref="zoomFrame" class="file-preview__image">
 				<img
@@ -358,12 +469,35 @@
 					@error="state = 'failed'"
 				/>
 			</div>
-			<iframe
-				v-else-if="tab.format.kind === 'pdf'"
-				class="file-preview__pdf"
-				:src="objectUrl + '#view=Fit'"
+			<component
+				:is="pdf.component"
+				v-else-if="pdf"
+				v-model:position="pdfPosition"
+				:bytes="pdf.bytes"
+				:signal="active"
+				:visible="visible"
+				:focused="focused"
+				@failed="
+					state = 'failed';
+					pdf = undefined;
+				"
+			/>
+			<component
+				:is="docx.component"
+				v-else-if="docx"
+				:html="docx.html"
+				:scale="docxScale"
 				:title="tab.file.name"
-				referrerpolicy="no-referrer"
+				:focused="focused"
+				@resize="docxViewportWidth = $event"
+			/>
+			<component
+				:is="spreadsheet"
+				v-else-if="spreadsheet && workbook"
+				v-model:location="spreadsheetLocation"
+				:source="workbook"
+				:focused="focused"
+				@failed="failSpreadsheet"
 			/>
 			<div
 				v-else-if="tab.text && editor"
@@ -373,69 +507,67 @@
 				:data-split="tab.mode === 'split' || undefined"
 			>
 				<CodeEditor
+					v-if="editorOpened"
 					v-show="editorVisible"
 					ref="codeEditor"
 					v-model="tab.text.draft"
+					v-model:view-state="tab.editorViewState"
 					:language="editor"
 					:label="copy.edit"
-					:font-size="editorFontSize"
+					:settings="editorSettings"
+					:scale="percent"
+					:visible="visible && editorVisible"
 					:read-only="tab.mode === 'preview'"
 				/>
 				<div
-					v-if="tab.mode !== 'edit' && tab.format.kind !== 'text'"
-					class="file-preview__body"
+					v-if="tab.mode !== 'edit' && tab.format.kind === 'markdown'"
+					class="file-preview__body preview-scrollport"
+					role="region"
+					:aria-label="copy.rendered"
+					tabindex="0"
 					data-ui-selection="text"
 				>
-					<article v-if="tab.format.kind === 'markdown'" class="file-preview__markdown" v-html="markdown" />
-					<template v-else-if="tab.format.kind === 'csv'">
-						<div v-if="columns > columnPageSize" class="file-preview__column-tools">
-							<UiButton
-								appearance="ghost"
-								density="compact"
-								icon-only
-								:aria-label="copy.previousColumns"
-								:disabled="columnPage === 0"
-								@click="columnPage--"
-								><ChevronLeft :size="15"
-							/></UiButton>
-							<span>{{ copy.columns }} {{ columnStart + 1 }}–{{ columnEnd }} / {{ columns }}</span>
-							<UiButton
-								appearance="ghost"
-								density="compact"
-								icon-only
-								:aria-label="copy.nextColumns"
-								:disabled="columnEnd === columns"
-								@click="columnPage++"
-								><ChevronRight :size="15"
-							/></UiButton>
-						</div>
-						<table class="file-preview__table">
-							<tbody>
-								<tr v-for="(row, i) in displayed" :key="i">
-									<th scope="row">{{ page * pageSize + i + 1 }}</th>
-									<td v-for="col in columnEnd - columnStart" :key="col">
-										{{ row[columnStart + col - 1] }}
-									</td>
-								</tr>
-							</tbody>
-						</table>
-					</template>
+					<article class="file-preview__markdown" @click="openMarkdownLink" v-html="markdown" />
 				</div>
+				<component
+					:is="spreadsheet"
+					v-if="spreadsheet && tab.mode === 'preview' && tab.format.kind === 'csv'"
+					v-model:location="spreadsheetLocation"
+					:source="csv"
+					:focused="focused"
+					@failed="failSpreadsheet"
+				/>
 			</div>
 		</template>
 		<p v-else class="file-preview__status" role="status">{{ copy.previewStatus[state] }}</p>
 
+		<p v-if="saveStatus && saveStatus !== 'saved'" class="file-preview__feedback" role="status">
+			<CircleAlert :size="16" aria-hidden="true" />
+			<span>{{ copy.feedback[saveStatus] }}</span>
+		</p>
 		<footer class="file-preview__footer">
-			<div class="file-preview__info" :title="saveStatus ? copy.feedback[saveStatus] : tab.file.path">
-				<span v-if="saveStatus" role="status">{{ copy.feedback[saveStatus] }}</span>
+			<div class="file-preview__info" :title="tab.file.path">
+				<span v-if="saveStatus === 'saved'" role="status">{{ copy.feedback.saved }}</span>
 				<span v-else-if="imageSize">{{ imageSize.width }} × {{ imageSize.height }}</span>
 				<span v-else-if="tab.text"
-					>{{ textEncodings[tab.text.encoding] }} · {{ lineEndings[tab.text.lineEnding]
+					>{{ textEncodings[tab.text.encoding] }} ·
+					{{ tab.text.lineEnding === 'mixed' ? copy.mixedEndings : lineEndings[tab.text.lineEnding]
 					}}<template v-if="tab.mode === 'preview'"> · {{ copy.readOnly }}</template></span
 				>
+				<span v-else-if="office && state === 'ready'">{{ copy.readOnly }}</span>
 				<span v-else>{{ tab.file.path }}</span>
 			</div>
-			<div v-if="state !== 'binary'" class="file-preview__tools">
+			<div v-if="state === 'binary' && editor" class="file-preview__tools">
+				<UiSelect
+					class="file-preview__encoding"
+					density="compact"
+					:model-value="tab.encodingChoice"
+					:options="encodingOptions"
+					:aria-label="copy.encoding"
+					@update:model-value="chooseEncoding"
+				/>
+			</div>
+			<div v-else-if="state !== 'binary' && !(office && state === 'failed')" class="file-preview__tools">
 				<UiSelect
 					v-if="editor"
 					class="file-preview__encoding"
@@ -445,6 +577,16 @@
 					:aria-label="copy.encoding"
 					:disabled="state === 'loading' || tab.saving"
 					@update:model-value="chooseEncoding"
+				/>
+				<UiSelect
+					v-if="tab.text && editorVisible && state === 'ready'"
+					class="file-preview__endings"
+					density="compact"
+					:model-value="tab.text.lineEnding"
+					:options="endingOptions"
+					:aria-label="copy.lineEnding"
+					:disabled="tab.saving"
+					@update:model-value="chooseLineEnding"
 				/>
 				<div
 					v-if="editor && state === 'ready'"
@@ -465,30 +607,10 @@
 						<component :is="modeIcons[mode]" :size="15" aria-hidden="true" />
 					</button>
 				</div>
-				<template v-if="tab.format.kind === 'csv' && tab.mode === 'preview' && pages > 1 && state === 'ready'">
-					<UiButton
-						appearance="ghost"
-						density="compact"
-						icon-only
-						:aria-label="copy.previous"
-						:disabled="page === 0"
-						@click="page--"
-						><ChevronLeft :size="15"
-					/></UiButton>
-					<span class="file-preview__scale">{{ page + 1 }} / {{ pages }}</span>
-					<UiButton
-						appearance="ghost"
-						density="compact"
-						icon-only
-						:aria-label="copy.next"
-						:disabled="page + 1 >= pages"
-						@click="page++"
-						><ChevronRight :size="15"
-					/></UiButton>
-				</template>
 				<UiDropdownMenu v-if="zoomable" :items="zoomActions" @select="runFileAction">
 					<UiButton
 						class="file-preview__zoom file-preview__scale"
+						:data-fit-zoom="fitZoom || undefined"
 						appearance="ghost"
 						density="compact"
 						:aria-label="copy.zoom + ' · ' + zoomLabel"
@@ -537,7 +659,11 @@
 			</div>
 		</footer>
 
-		<UiDialog v-model:open="reloadPrompt" :title="copy.refresh" :close-label="copy.cancel">
+		<UiDialog
+			v-model:open="reloadPrompt"
+			:title="pendingEncoding ? copy.reopenEncoding : copy.refresh"
+			:close-label="copy.cancel"
+		>
 			<p>{{ copy.discardQuestion }}</p>
 			<template #footer>
 				<UiButton appearance="ghost" @click="reloadPrompt = false">{{ copy.cancel }}</UiButton>
@@ -552,9 +678,13 @@
 		container: file-preview / inline-size;
 		display: grid;
 		grid-template-rows: minmax(0, 1fr) auto;
+		grid-template-columns: minmax(0, 1fr);
 		height: 100%;
 		min-height: 0;
 		color: var(--ui-text);
+	}
+	.file-preview:has(> .file-preview__feedback) {
+		grid-template-rows: minmax(0, 1fr) auto auto;
 	}
 	.file-preview__document,
 	.file-preview__document :deep(.monaco-scrollable-element) {
@@ -563,6 +693,7 @@
 	.file-preview__document {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: minmax(0, 1fr);
 		min-height: 0;
 		min-width: 0;
 	}
@@ -585,18 +716,12 @@
 	.file-preview__body,
 	.file-preview__image {
 		touch-action: pan-x pan-y;
-		min-height: 0;
-		min-width: 0;
-		overflow: auto;
-	}
-	.file-preview__markdown :deep(pre) {
-		margin: 0;
-		padding: 16px;
-		font: 0.93em/1.65 var(--ui-font-mono, ui-monospace, monospace);
-		tab-size: 4;
 	}
 	.file-preview__image {
 		display: flex;
+		min-height: 0;
+		min-width: 0;
+		overflow: auto;
 		padding: 16px;
 		background-color: color-mix(in srgb, var(--ui-text) 4%, var(--ui-surface));
 	}
@@ -612,14 +737,7 @@
 		max-width: 100%;
 		max-height: 100%;
 	}
-	.file-preview__pdf {
-		border: 0;
-		width: 100%;
-		height: 100%;
-	}
 	.file-preview__markdown {
-		max-width: 74ch;
-		margin-inline: auto;
 		padding: clamp(16px, 4vw, 36px);
 		overflow-wrap: anywhere;
 		font-size: calc(14px * var(--preview-scale, 1));
@@ -628,62 +746,82 @@
 	.file-preview__markdown :deep(> :first-child) {
 		margin-block-start: 0;
 	}
+	.file-preview__markdown :deep(> :not(pre, table)) {
+		box-sizing: border-box;
+		max-inline-size: 74ch;
+		margin-inline: auto;
+	}
+	.file-preview__markdown :deep(button[data-remote-path]) {
+		padding: 0;
+		border: 0;
+		background: none;
+		font: inherit;
+		text-align: inherit;
+		text-decoration: underline;
+		text-underline-offset: 0.15em;
+		cursor: pointer;
+	}
+	.file-preview__markdown :deep(button[data-remote-path]),
 	.file-preview__markdown :deep(a) {
 		color: var(--ui-primary);
 	}
 	.file-preview__markdown :deep(pre) {
-		overflow: auto;
+		box-sizing: border-box;
+		inline-size: max-content;
+		min-inline-size: min(100%, 74ch);
+		margin: 0 auto;
+		padding: 16px;
+		font: 0.93em/1.65 var(--ui-font-mono, ui-monospace, monospace);
+		tab-size: 4;
 		border: 1px solid var(--ui-border);
 		border-radius: 7px;
 		background: color-mix(in srgb, var(--ui-text) 5%, var(--ui-surface));
 	}
 	.file-preview__markdown :deep(blockquote) {
-		margin-inline: 0;
 		padding-inline: 1em;
 		border-inline-start: 3px solid var(--ui-border);
 		color: var(--ui-muted);
 	}
-	.file-preview__markdown :deep(table),
-	.file-preview__table {
+	.file-preview__markdown :deep(table) {
+		width: max-content;
+		margin-inline: auto;
 		border-collapse: collapse;
 		text-align: start;
 	}
 	.file-preview__markdown :deep(td),
-	.file-preview__markdown :deep(th),
-	.file-preview__table :is(th, td) {
+	.file-preview__markdown :deep(th) {
+		max-width: 44ch;
 		padding: 6px 12px;
 		border: 1px solid var(--ui-border);
 		text-align: start;
-	}
-	.file-preview__table {
-		min-width: 100%;
-		font-size: calc(13px * var(--preview-scale, 1));
-	}
-	.file-preview__table td {
-		max-width: 44ch;
 		overflow-wrap: anywhere;
-	}
-	.file-preview__column-tools {
-		position: sticky;
-		inset-inline-start: 0;
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		width: fit-content;
-		padding: 4px 8px;
-		font-size: 12px;
-		color: var(--ui-muted);
-	}
-	.file-preview__table th {
-		width: 2.5rem;
-		color: var(--ui-muted);
-		background: var(--ui-surface);
 	}
 	.file-preview__status {
 		margin: auto;
 		padding: 18px;
 		color: var(--ui-muted);
 		text-align: center;
+	}
+	.file-preview__feedback {
+		display: flex;
+		align-items: flex-start;
+		gap: 8px;
+		margin: 0;
+		padding: 8px 10px;
+		border-top: 1px solid color-mix(in srgb, var(--ui-warning) 36%, var(--ui-border));
+		background: color-mix(in srgb, var(--ui-warning) 11%, var(--ui-surface));
+		color: var(--ui-text);
+		font-size: 12px;
+		line-height: 1.5;
+	}
+	.file-preview__feedback > svg {
+		flex: none;
+		margin-block-start: 1px;
+		color: var(--ui-warning);
+	}
+	.file-preview__feedback > span {
+		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 	.file-preview__footer {
 		display: flex;
@@ -717,6 +855,10 @@
 	.file-preview__encoding {
 		max-width: 130px;
 		margin-inline-end: 4px;
+	}
+	.file-preview__endings {
+		flex: none;
+		max-width: 80px;
 	}
 	.file-preview__more,
 	.file-preview__modes svg {
@@ -766,6 +908,9 @@
 			max-width: 96px;
 			margin-inline-end: 2px;
 		}
+		.file-preview__endings {
+			max-width: 63px;
+		}
 		.file-preview__modes {
 			margin-inline-end: 2px;
 		}
@@ -777,7 +922,7 @@
 			padding: 0;
 		}
 		.file-preview__file-action,
-		.file-preview__zoom,
+		.file-preview__zoom:not([data-fit-zoom]),
 		.file-preview__modes span {
 			display: none;
 		}

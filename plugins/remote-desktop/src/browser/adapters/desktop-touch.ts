@@ -1,175 +1,190 @@
 import type { RemoteTouchMode } from '../desktop-peer';
 
-export function attachDesktopTouch(
-	element: HTMLElement,
-	surface: HTMLElement,
-	initialMode: RemoteTouchMode,
-	onPointer?: (clientX: number, clientY: number) => void,
-	dispatchMouse?: (event: MouseEvent) => void,
-) {
-	let mode = initialMode;
-	let startX = 0;
-	let startY = 0;
-	let lastX = 0;
-	let lastY = 0;
-	let cursorX = 0;
-	let cursorY = 0;
-	let cursorInitialized = false;
-	let moved = false;
-	let dragging = false;
-	let buttons = 0;
-	let fingers = 0;
-	let lastTap: { x: number; y: number; time: number } | undefined;
-	let held = false;
-	let timer: ReturnType<typeof setTimeout> | null = null;
-	const previousTouchAction = element.style.touchAction;
-	element.style.touchAction = 'none';
+const touchEvents = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const;
 
-	const mouse = (type: string, button = 0) => {
+export class DesktopTouch {
+	private mode: RemoteTouchMode;
+	private readonly previousTouchAction: string;
+	private startX = 0;
+	private startY = 0;
+	private lastX = 0;
+	private lastY = 0;
+	private cursorX = 0;
+	private cursorY = 0;
+	private cursorInitialized = false;
+	private moved = false;
+	private dragging = false;
+	private buttons = 0;
+	private fingers = 0;
+	private interrupted = false;
+	private lastTap: { x: number; y: number; time: number } | undefined;
+	private held = false;
+	private timer: ReturnType<typeof setTimeout> | null = null;
+
+	constructor(
+		private readonly element: HTMLElement,
+		private readonly surface: HTMLElement,
+		initialMode: RemoteTouchMode,
+		private readonly onPointer?: (clientX: number, clientY: number) => void,
+		private readonly dispatchMouse?: (event: MouseEvent) => void,
+	) {
+		this.mode = initialMode;
+		this.previousTouchAction = this.element.style.touchAction;
+		this.element.style.touchAction = 'none';
+		for (const event of touchEvents) {
+			this.element.addEventListener(event, this.handle, { capture: true, passive: false });
+		}
+	}
+
+	private mouse(type: string, button = 0) {
 		const mask = button === 2 ? 2 : 1;
 		if (type === 'mousedown') {
-			buttons |= mask;
+			this.buttons |= mask;
 		} else if (type === 'mouseup') {
-			buttons &= ~mask;
+			this.buttons &= ~mask;
 		}
-		const rect = surface.getBoundingClientRect();
-		cursorX = Math.max(0, Math.min(Math.max(0, rect.width - 1), cursorX));
-		cursorY = Math.max(0, Math.min(Math.max(0, rect.height - 1), cursorY));
-		onPointer?.(rect.left + cursorX, rect.top + cursorY);
+		const rect = this.surface.getBoundingClientRect();
+		this.cursorX = Math.max(0, Math.min(Math.max(0, rect.width - 1), this.cursorX));
+		this.cursorY = Math.max(0, Math.min(Math.max(0, rect.height - 1), this.cursorY));
+		this.onPointer?.(rect.left + this.cursorX, rect.top + this.cursorY);
 		const event = new MouseEvent(type, {
 			bubbles: true,
 			cancelable: true,
-			clientX: rect.left + cursorX,
-			clientY: rect.top + cursorY,
+			clientX: rect.left + this.cursorX,
+			clientY: rect.top + this.cursorY,
 			button,
-			buttons,
+			buttons: this.buttons,
 		});
-		if (dispatchMouse) {
-			dispatchMouse(event);
+		if (this.dispatchMouse) {
+			this.dispatchMouse(event);
 		} else {
-			surface.dispatchEvent(event);
+			this.surface.dispatchEvent(event);
 		}
-	};
+	}
 
-	const cancel = () => {
-		if (timer) {
-			clearTimeout(timer);
+	private cancel() {
+		if (this.timer) {
+			clearTimeout(this.timer);
 		}
-		timer = null;
-		if (dragging) {
-			dragging = false;
-			mouse('mouseup');
+		this.timer = null;
+		if (this.dragging) {
+			this.dragging = false;
+			this.mouse('mouseup');
 		}
-		fingers = 0;
-	};
+		this.fingers = 0;
+	}
 
-	const handle = (event: TouchEvent) => {
+	private readonly handle = (event: TouchEvent) => {
 		event.preventDefault();
 		event.stopImmediatePropagation();
+		if (this.interrupted) {
+			if (event.touches.length === 0 || (event.type === 'touchstart' && event.touches.length === 1)) {
+				this.interrupted = false;
+			}
+			if (this.interrupted) return;
+		}
 		const touch = event.touches[0];
 		if (event.type === 'touchstart' && touch) {
-			cancel();
-			fingers = event.touches.length;
-			startX = lastX = touch.clientX;
-			startY = lastY = touch.clientY;
-			moved = false;
-			held = false;
-			const rect = surface.getBoundingClientRect();
-			if (mode === 'direct') {
-				cursorX = touch.clientX - rect.left;
-				cursorY = touch.clientY - rect.top;
-			} else if (!cursorInitialized) {
-				cursorX = rect.width / 2;
-				cursorY = rect.height / 2;
+			this.cancel();
+			this.fingers = event.touches.length;
+			this.startX = this.lastX = touch.clientX;
+			this.startY = this.lastY = touch.clientY;
+			this.moved = false;
+			this.held = false;
+			const rect = this.surface.getBoundingClientRect();
+			if (this.mode === 'direct') {
+				this.cursorX = touch.clientX - rect.left;
+				this.cursorY = touch.clientY - rect.top;
+			} else if (!this.cursorInitialized) {
+				this.cursorX = rect.width / 2;
+				this.cursorY = rect.height / 2;
 			}
-			cursorInitialized = true;
-			mouse('mousemove');
+			this.cursorInitialized = true;
+			this.mouse('mousemove');
 			if (
-				fingers === 1 &&
-				lastTap &&
-				performance.now() - lastTap.time < 300 &&
-				Math.hypot(touch.clientX - lastTap.x, touch.clientY - lastTap.y) <= 16
+				this.fingers === 1 &&
+				this.lastTap &&
+				performance.now() - this.lastTap.time < 300 &&
+				Math.hypot(touch.clientX - this.lastTap.x, touch.clientY - this.lastTap.y) <= 16
 			) {
-				dragging = true;
-				mouse('mousedown');
+				this.dragging = true;
+				this.mouse('mousedown');
 			}
-			lastTap = undefined;
-			timer = setTimeout(() => {
-				timer = null;
-				if (fingers === 1 && !moved && !dragging && mode === 'direct') {
-					held = true;
-					mouse('mousedown', 2);
-					mouse('mouseup', 2);
-				}
-			}, 350);
-		} else if (event.type === 'touchmove' && touch) {
-			const deltaX = touch.clientX - lastX;
-			const deltaY = touch.clientY - lastY;
-			lastX = touch.clientX;
-			lastY = touch.clientY;
-			if (Math.hypot(touch.clientX - startX, touch.clientY - startY) > 8) {
-				moved = true;
+			this.lastTap = undefined;
+			if (this.mode === 'direct' && this.fingers === 1 && !this.dragging) {
+				this.timer = setTimeout(() => {
+					this.timer = null;
+					this.held = true;
+					this.mouse('mousedown', 2);
+					this.mouse('mouseup', 2);
+				}, 350);
 			}
-			if (moved && timer) {
-				clearTimeout(timer);
-				timer = null;
+		} else if (event.type === 'touchmove' && touch && this.fingers === event.touches.length) {
+			const deltaX = touch.clientX - this.lastX;
+			const deltaY = touch.clientY - this.lastY;
+			this.lastX = touch.clientX;
+			this.lastY = touch.clientY;
+			if (Math.hypot(touch.clientX - this.startX, touch.clientY - this.startY) > 8) {
+				this.moved = true;
 			}
-			if (fingers > 1) {
-				const rect = surface.getBoundingClientRect();
-				surface.dispatchEvent(
+			if (this.moved && this.timer) {
+				clearTimeout(this.timer);
+				this.timer = null;
+			}
+			if (this.fingers > 1) {
+				const rect = this.surface.getBoundingClientRect();
+				this.surface.dispatchEvent(
 					new WheelEvent('wheel', {
 						bubbles: true,
 						cancelable: true,
-						clientX: rect.left + cursorX,
-						clientY: rect.top + cursorY,
+						clientX: rect.left + this.cursorX,
+						clientY: rect.top + this.cursorY,
 						deltaX: -deltaX,
 						deltaY: -deltaY,
 					}),
 				);
 				return;
 			}
-			const rect = surface.getBoundingClientRect();
-			cursorX = Math.max(
+			const rect = this.surface.getBoundingClientRect();
+			this.cursorX = Math.max(
 				0,
-				Math.min(rect.width - 1, mode === 'direct' ? touch.clientX - rect.left : cursorX + deltaX),
+				Math.min(rect.width - 1, this.mode === 'direct' ? touch.clientX - rect.left : this.cursorX + deltaX),
 			);
-			cursorY = Math.max(
+			this.cursorY = Math.max(
 				0,
-				Math.min(rect.height - 1, mode === 'direct' ? touch.clientY - rect.top : cursorY + deltaY),
+				Math.min(rect.height - 1, this.mode === 'direct' ? touch.clientY - rect.top : this.cursorY + deltaY),
 			);
-			mouse('mousemove');
-		} else if (event.type === 'touchend') {
+			this.mouse('mousemove');
+		} else if (event.type === 'touchend' && this.fingers > 0) {
 			if (event.touches.length > 0) {
 				return;
 			}
-			if (!dragging && !moved && !held) {
-				mouse('mousedown', fingers > 1 ? 2 : 0);
-				mouse('mouseup', fingers > 1 ? 2 : 0);
-				if (fingers === 1) lastTap = { x: lastX, y: lastY, time: performance.now() };
+			if (!this.dragging && !this.moved && !this.held) {
+				this.mouse('mousedown', this.fingers > 1 ? 2 : 0);
+				this.mouse('mouseup', this.fingers > 1 ? 2 : 0);
+				if (this.fingers === 1) this.lastTap = { x: this.lastX, y: this.lastY, time: performance.now() };
 			}
-			cancel();
+			this.cancel();
 		} else if (event.type === 'touchcancel') {
-			cancel();
+			this.interrupted = event.touches.length > 0;
+			this.lastTap = undefined;
+			this.cancel();
 		}
 	};
 
-	const events = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const;
-	for (const event of events) {
-		element.addEventListener(event, handle, { capture: true, passive: false });
+	setMode(value: RemoteTouchMode): void {
+		if (value === this.mode) return;
+		this.interrupted ||= this.fingers > 0;
+		this.cancel();
+		this.lastTap = undefined;
+		this.mode = value;
 	}
-	return {
-		setMode(value: RemoteTouchMode): void {
-			cancel();
-			lastTap = undefined;
-			mode = value;
-		},
 
-		close(): void {
-			cancel();
-			for (const event of events) {
-				element.removeEventListener(event, handle, true);
-			}
-			element.style.touchAction = previousTouchAction;
-		},
-	};
+	close(): void {
+		this.cancel();
+		for (const event of touchEvents) {
+			this.element.removeEventListener(event, this.handle, true);
+		}
+		this.element.style.touchAction = this.previousTouchAction;
+	}
 }

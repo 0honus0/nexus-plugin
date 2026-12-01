@@ -2,6 +2,8 @@ export const messages = {
 	zh: {
 		refresh: '刷新认证',
 		title: '认证管理',
+		tileTitle: '认证',
+		tileKey: 'SSH 密钥',
 		catalogTitle: '已保存认证',
 		catalogCount: '显示 {shown} 项，共 {total} 项',
 		tile: { saved: '已保存', password: '密码', privateKey: '密钥' },
@@ -38,6 +40,7 @@ export const messages = {
 			CREDENTIALS_INVALID_REQUEST: '请检查必填项与认证内容。',
 			CREDENTIALS_KEY_INVALID: '私钥格式或口令不正确，请检查后重试。',
 			CREDENTIALS_IN_USE: '该认证已被连接使用，请先在连接管理中更换或解除关联。',
+			CREDENTIALS_REENTRANT_WRITE: '另一项认证更新需要先完成。',
 			CREDENTIALS_NOT_FOUND: '该认证已被删除，请重新选择。',
 			CREDENTIALS_FILE_TOO_LARGE: '私钥文件不能超过 64 KiB。',
 			CREDENTIALS_OPERATION_FAILED: '认证操作失败，请重试。',
@@ -48,6 +51,8 @@ export const messages = {
 	en: {
 		refresh: 'Refresh credentials',
 		title: 'Credentials',
+		tileTitle: 'Vault',
+		tileKey: 'SSH key',
 		catalogTitle: 'Saved credentials',
 		catalogCount: 'Showing {shown} of {total} entries',
 		tile: { saved: 'Saved', password: 'Password', privateKey: 'Key' },
@@ -84,6 +89,7 @@ export const messages = {
 			CREDENTIALS_INVALID_REQUEST: 'Check required fields and authentication details.',
 			CREDENTIALS_KEY_INVALID: 'Invalid private key or passphrase.',
 			CREDENTIALS_IN_USE: 'This credential is in use. Change or unlink it in Connections first.',
+			CREDENTIALS_REENTRANT_WRITE: 'Finish the current credential update before starting another.',
 			CREDENTIALS_NOT_FOUND: 'This credential was deleted. Select another one.',
 			CREDENTIALS_FILE_TOO_LARGE: 'Private key files must not exceed 64 KiB.',
 			CREDENTIALS_OPERATION_FAILED: 'Credential operation failed. Please retry.',

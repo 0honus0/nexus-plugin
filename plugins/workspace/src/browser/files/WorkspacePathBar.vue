@@ -16,7 +16,7 @@
 	import { UiButton, UiContextMenu } from 'nexus-terminal/browser/ui';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
 	import { WorkspacePathHistorySchema } from '../../shared/workspace-path-history-types';
-	import { createWorkspaceClient } from '../workspace-client';
+	import { WorkspaceClient } from '../workspace-client';
 	import type { WorkspaceI18n } from '../workspace-i18n';
 
 	const props = defineProps<{
@@ -30,7 +30,7 @@
 	}>();
 	const { t } = props.i18n;
 	const { copy } = useClipboard({ legacy: true });
-	const client = createWorkspaceClient(props.ctx, props.ctx.signal);
+	const client = new WorkspaceClient(props.ctx, props.ctx.signal);
 	const draft = ref(props.path);
 	const open = ref(false);
 	const anchor = ref<HTMLFormElement>();
@@ -49,6 +49,16 @@
 		if (!query || typed === props.path) return history.value;
 		return [typed, ...history.value.filter((path) => path !== typed && contains(path, query))];
 	});
+
+	function pathName(path: string): string {
+		const separator = path.lastIndexOf('/');
+		return separator > 0 && separator < path.length - 1 ? path.slice(separator + 1) : path;
+	}
+
+	function pathParent(path: string): string | undefined {
+		const separator = path.lastIndexOf('/');
+		if (separator > 0 && separator < path.length - 1) return path.slice(0, separator);
+	}
 
 	function setOpen(visible: boolean) {
 		if (visible || (!contextPath.value && !restoringHistoryFocus)) open.value = visible;
@@ -116,7 +126,7 @@
 		try {
 			await writes;
 			signal.throwIfAborted();
-			const reader = createWorkspaceClient(props.ctx, signal);
+			const reader = new WorkspaceClient(props.ctx, signal);
 			const { paths } = await reader.request('path-history', undefined, undefined, WorkspacePathHistorySchema);
 			if (!signal.aborted) history.value = paths;
 		} catch {
@@ -242,9 +252,11 @@
 							:value="choice"
 							class="path-history-option"
 							:title="choice"
+							:aria-label="choice"
 							@select.prevent="choose(choice)"
 						>
-							{{ choice }}
+							<span class="path-history-name">{{ pathName(choice) }}</span>
+							<span v-if="pathParent(choice)" class="path-history-parent">{{ pathParent(choice) }}</span>
 						</ComboboxItem>
 					</UiContextMenu>
 					<p v-if="!choices.length" class="path-history-message" role="status">
@@ -335,7 +347,8 @@
 	}
 
 	.path-history-option {
-		display: block;
+		display: grid;
+		gap: 2px;
 		width: 100%;
 		padding: 7px 8px;
 		overflow: hidden;
@@ -345,9 +358,21 @@
 		color: inherit;
 		font: 500 13px / 1.4 var(--ui-font-family, system-ui, sans-serif);
 		text-align: start;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 		cursor: pointer;
+	}
+
+	.path-history-name,
+	.path-history-parent {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		overflow: hidden;
+		overflow-wrap: anywhere;
+	}
+
+	.path-history-parent {
+		color: var(--ui-muted);
+		font-size: 11px;
 	}
 
 	.path-history-option:hover,

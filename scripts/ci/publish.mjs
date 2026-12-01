@@ -26,8 +26,13 @@ function checkIntegrity(file, integrity) {
 	if (actual !== integrity) throw new Error(`Release asset has a different checksum: ${basename(file)}`);
 }
 
+export function downloadReleaseAsset(tag, file, directory) {
+	if (!viewRelease(tag)?.assets.some(({ name }) => name === file)) return undefined;
+	gh(['release', 'download', tag, '--pattern', file, '--dir', directory]);
+	return join(directory, file);
+}
+
 function publishAsset(tag, path, metadata) {
-	checkIntegrity(path, metadata.integrity);
 	let release = viewRelease(tag);
 	if (!release) {
 		const flags = metadata.package.version.split('+', 1)[0].includes('-') ? ['--prerelease'] : [];
@@ -54,6 +59,73 @@ function publishAsset(tag, path, metadata) {
 	return asset.url;
 }
 
+function git(...args) {
+	return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+export function verifyReleaseSource(source, main) {
+	const sha = /^[a-f0-9]{40}$/u;
+	if (!sha.test(source) || !sha.test(main)) throw new Error('Expected full release source and main SHAs');
+	try {
+		git('merge-base', '--is-ancestor', source, main);
+		git('diff', '--quiet', source, main, '--', '.', ':(exclude)catalog.json');
+	} catch (cause) {
+		throw new Error(`main has changed since the release source ${source}`, { cause });
+	}
+}
+
+function currentMain(source) {
+	if (git('rev-parse', 'HEAD') !== source) throw new Error('The release workflow must use its planned main commit');
+	git('fetch', '--no-tags', 'origin', 'refs/heads/main');
+	verifyReleaseSource(source, git('rev-parse', 'FETCH_HEAD'));
+	return JSON.parse(git('show', 'FETCH_HEAD:catalog.json'));
+}
+
+function readTag(tag) {
+	try {
+		return JSON.parse(gh(['api', '--method', 'GET', `repos/${process.env.GH_REPO}/git/ref/tags/${tag}`]));
+	} catch (cause) {
+		if (cause.stderr?.includes('(HTTP 404)')) return undefined;
+		throw cause;
+	}
+}
+
+function ensureTag(tag, source, head) {
+	const ref = `refs/tags/${tag}`;
+	if (!/^[a-f0-9]{40}$/u.test(source)) throw new Error('Expected a full package source SHA');
+	git('merge-base', '--is-ancestor', source, head);
+	let existing = readTag(tag);
+	if (!existing) {
+		if (source !== head) throw new Error(`The recovery tag ${tag} is missing`);
+		try {
+			gh([
+				'api',
+				'--method',
+				'POST',
+				`repos/${process.env.GH_REPO}/git/refs`,
+				'-f',
+				`ref=${ref}`,
+				'-f',
+				`sha=${source}`,
+			]);
+		} catch (cause) {
+			// A previous attempt may have created the tag before its response was lost.
+			if (!readTag(tag)) throw cause;
+		}
+		existing = readTag(tag);
+	}
+	if (existing?.ref !== ref) throw new Error(`Unexpected tag object: ${tag}`);
+	let object = existing.object;
+	if (object.type === 'tag') {
+		const annotated = JSON.parse(
+			gh(['api', '--method', 'GET', `repos/${process.env.GH_REPO}/git/tags/${object.sha}`]),
+		);
+		object = annotated.object;
+	}
+	if (object.type !== 'commit' || object.sha !== source)
+		throw new Error(`Tag ${tag} already points to different source`);
+}
+
 export function addVersion(catalog, version) {
 	const id = version.package.name;
 	const current = catalog.find((entry) => entry.id === id);
@@ -68,7 +140,7 @@ export function addVersion(catalog, version) {
 	return catalog.map((entry) => (entry === current ? { ...entry, versions: [...entry.versions, version] } : entry));
 }
 
-export async function updateCatalog(version, env = process.env) {
+export async function updateCatalog(version, env = process.env, head) {
 	const repository = env.GH_REPO;
 	const url = `${env.GITHUB_API_URL ?? 'https://api.github.com'}/repos/${repository}`;
 	const headers = {
@@ -93,6 +165,7 @@ export async function updateCatalog(version, env = process.env) {
 		if (catalog === updated) return;
 
 		// The file SHA makes this an atomic update. On conflict merge with the new index.
+		if (head) currentMain(head);
 		const saved = await request('/contents/catalog.json', 'PUT', {
 			message: `Publish ${version.package.name}@${version.package.version}`,
 			branch,
@@ -107,17 +180,41 @@ export async function updateCatalog(version, env = process.env) {
 	throw new Error('Catalog update conflicted repeatedly. Retry the same plugin release.');
 }
 
-if (process.argv[1] && import.meta.filename === resolve(process.argv[1])) {
-	const [tag, destination] = process.argv.slice(2);
+async function publish(tag, destination, source, head) {
 	const metadata = JSON.parse(readFileSync(join(destination, 'metadata.json'), 'utf8'));
 	const expectedFile = `${tag.split('/')[0]}-${metadata.package.version}.tgz`;
 	if (
+		!/^[a-z0-9][a-z0-9-]*\/v[0-9][0-9A-Za-z.+-]*$/u.test(tag) ||
+		metadata.package.private ||
 		metadata.file !== expectedFile ||
 		basename(metadata.file) !== metadata.file ||
 		!tag.endsWith('/v' + metadata.package.version)
 	)
 		throw new Error('Release tag does not match the artifact metadata');
-	const tarball = publishAsset(tag, join(destination, metadata.file), metadata);
-	await updateCatalog({ package: metadata.package, distributions: [{ tarball, integrity: metadata.integrity }] });
+	const path = join(destination, metadata.file);
+	checkIntegrity(path, metadata.integrity);
+	const catalog = currentMain(head);
+	if (
+		catalog.some(
+			({ id, versions }) =>
+				id === metadata.package.name &&
+				versions.some((entry) => entry.package.version === metadata.package.version),
+		)
+	) {
+		console.log(`Already published ${metadata.package.name}@${metadata.package.version}`);
+		return;
+	}
+	ensureTag(tag, source, head);
+	const tarball = publishAsset(tag, path, metadata);
+	await updateCatalog(
+		{ package: metadata.package, distributions: [{ tarball, integrity: metadata.integrity }] },
+		process.env,
+		head,
+	);
 	console.log(`Published ${metadata.package.name}@${metadata.package.version}`);
+}
+
+if (process.argv[1] && import.meta.filename === resolve(process.argv[1])) {
+	const [tag, destination, source, head] = process.argv.slice(2);
+	await publish(tag, destination, source, head);
 }

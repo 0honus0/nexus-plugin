@@ -122,11 +122,14 @@ it('searches live SSH scrollback with keyboard and touch without sending search 
 
 	await page.setViewportSize({ width: 320, height: 800 });
 	await browserExpect(workspace.locator('.workspace-surface:visible')).toHaveAttribute('data-profile', 'compact');
+	const terminalRows = rows.locator(':scope > div');
+	const closedRows = await terminalRows.count();
 	const closedHeight = (await terminal.boundingBox())!.height;
 	await launcher.tap();
 	await browserExpect(query).toBeFocused();
+	await browserExpect.poll(() => terminalRows.count()).toBeLessThan(closedRows);
 	await query.fill(needle);
-	const firstMatch = rows.locator(':scope > div').filter({ hasText: `${needle} first` });
+	const firstMatch = terminalRows.filter({ hasText: `${needle} first` });
 	await browserExpect(result).toHaveText('1 of 2');
 	await browserExpect(firstMatch).toBeVisible();
 	await browserExpect

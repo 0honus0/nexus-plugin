@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, posix, resolve } from 'node:path';
 import semver from 'semver';
 import { list } from 'tar';
+import { downloadReleaseAsset, verifyReleaseSource } from './publish.mjs';
 
 const directoryName = /^[a-z0-9][a-z0-9-]*$/u;
 
@@ -87,6 +88,51 @@ export function releasePlugin(plugins, tag) {
 	if (plugin.manifest.private || version !== 'v' + plugin.manifest.version)
 		throw new Error(`Plugin is private or the tag does not match its package version: ${tag}`);
 	return plugin;
+}
+
+export function planReleases(plugins, catalog, requested, version) {
+	const selected = new Set();
+	const candidates = requested ? [findPlugin(plugins, requested)] : plugins.values();
+	for (const plugin of candidates) {
+		const { manifest } = plugin;
+		if (requested && manifest.private) throw new Error(`Plugin is private: ${requested}`);
+		if (version && version !== manifest.version) throw new Error(`Current version is ${manifest.version}`);
+		if (manifest.private) continue;
+		const published = catalog.find(({ id }) => id === manifest.name)?.versions ?? [];
+		if (published.some((entry) => semver.gte(entry.package.version, manifest.version))) continue;
+		selected.add(manifest.name);
+	}
+
+	const ordered = new Set();
+	for (const name of selected) {
+		const plugin = plugins.get(name);
+		for (const dependency of dependencyOrder(plugins, plugin)) {
+			if (selected.has(dependency.manifest.name)) ordered.add(dependency);
+		}
+		ordered.add(plugin);
+	}
+	return [...ordered].map(({ name, manifest }) => ({ plugin: name, tag: `${name}/v${manifest.version}` }));
+}
+
+function gitOutput(...args) {
+	return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+export function releaseSource(plugins, release, source) {
+	const tag = `refs/tags/${release.tag}`;
+	try {
+		gitOutput('show-ref', '--verify', '--quiet', tag);
+	} catch (cause) {
+		if (cause.status === 1) return source;
+		throw cause;
+	}
+	const tagged = gitOutput('rev-parse', `${tag}^{commit}`);
+	gitOutput('merge-base', '--is-ancestor', tagged, source);
+	const expected = releasePlugin(plugins, release.tag).manifest;
+	const manifest = JSON.parse(gitOutput('show', `${tagged}:plugins/${release.plugin}/package.json`));
+	if (manifest.private || manifest.name !== expected.name || manifest.version !== expected.version)
+		throw new Error(`Existing release tag ${release.tag} has a different package manifest`);
+	return tagged;
 }
 
 function runPnpm(plugin, args, options = {}) {
@@ -173,15 +219,36 @@ if (process.argv[1] && import.meta.filename === resolve(process.argv[1])) {
 		case 'test':
 			testPlugin(plugins, findPlugin(plugins, value));
 			break;
+		case 'plan-release': {
+			const { RELEASE_MANUAL, RELEASE_PLUGIN, RELEASE_VERSION } = process.env;
+			if ((RELEASE_MANUAL === 'true' || RELEASE_VERSION) && !RELEASE_PLUGIN)
+				throw new Error('Select a plugin for manual publication');
+			const source = gitOutput('rev-parse', 'HEAD');
+			const catalog = JSON.parse(gitOutput('show', `${value}:catalog.json`));
+			const selected = planReleases(plugins, catalog, RELEASE_PLUGIN, RELEASE_VERSION);
+			if (selected.length) verifyReleaseSource(source, value);
+			else console.log('All selected plugin versions are already in the catalog.');
+			const releases = selected.map((release) => ({
+				...release,
+				source: releaseSource(plugins, release, source),
+			}));
+			output('releases', JSON.stringify(releases));
+			break;
+		}
 		case 'release': {
 			const plugin = releasePlugin(plugins, value);
-			testPlugin(plugins, plugin);
-			const file = pack(plugin, resolve(destination));
+			const name = `${plugin.name}-${plugin.manifest.version}.tgz`;
+			let file =
+				process.env.RECOVER_RELEASE === 'true' && downloadReleaseAsset(value, name, resolve(destination));
+			if (!file) {
+				testPlugin(plugins, plugin);
+				file = pack(plugin, resolve(destination));
+			}
 			const metadata = await describeArtifact(plugin, file);
 			writeFileSync(join(destination, 'metadata.json'), JSON.stringify(metadata));
 			break;
 		}
 		default:
-			throw new Error('Expected matrix, test or release');
+			throw new Error('Expected matrix, test, plan-release or release');
 	}
 }

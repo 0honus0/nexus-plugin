@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: plugin-ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -78,3 +78,12 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           PLUGINS: ${{ needs.plugins.result }}
         run: test "$CHANGES" = success && { test "$PLUGINS" = success || test "$PLUGINS" = skipped; }
+
+  release:
+    needs: result
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      source: ${{ github.sha }}

@@ -29,11 +29,10 @@ gh workflow run ci.yml --ref main
 
 `pnpm test:plugin`、CI 和发布流程默认拉取 `scripts/ci/host-image.txt` 中的本体 `latest` 镜像。显式设置 `NEXUS_TEST_IMAGE` 时，直接使用指定镜像。有额外原生端到端测试的插件在自己的 `package.json` 中声明 `test:native`，CI 和正式发布会在常规套件之后运行它。
 
-在空数据库验证当前首版结构。按宿主、提供方、消费方的依赖顺序交付。每个发布标签选择一个插件，格式为 `<插件目录名>/v<版本>`，版本须与清单一致。确认提交已进入 `main` 并通过 CI 后，从该提交创建标签。
+在空数据库验证当前首版结构。新版插件更新 `plugins/<插件目录名>/package.json` 的 `version` 后合入 `main`。主分支的 CI 通过后，自动打包尚未进入市场的版本，按依赖顺序发布并生成 `<插件目录名>/v<版本>` 标签。需要重试时可从 `main` 手动选择插件。
 
 ```sh
-git tag ssh/v0.0.1 <已通过 CI 的提交>
-git push origin refs/tags/ssh/v0.0.1
+gh workflow run release.yml --ref main -f plugin=ssh
 ```
 
-发布流程测试并打包选定的插件，校验产物后将版本追加到 `main` 的 `catalog.json`。并发发布会重新读取最新目录并合并。 [插件发布](https://github.com/0honus0/nexus-plugin/releases) · [官方插件目录](https://raw.githubusercontent.com/0honus0/nexus-plugin/main/catalog.json)
+发布流程校验产物后更新 `main` 的 `catalog.json`。已经列入市场的版本会跳过。 [插件发布](https://github.com/0honus0/nexus-plugin/releases) · [官方插件目录](https://raw.githubusercontent.com/0honus0/nexus-plugin/main/catalog.json)

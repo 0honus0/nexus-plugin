@@ -1,45 +1,88 @@
 name: Plugin Release
 
 on:
-  push:
-    tags: ['*/v*']
+  workflow_call:
+    inputs:
+      source:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: Plugin directory name, such as ssh
+        type: string
+        required: true
+      version:
+        description: Current package version to release, if specified
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: plugin-release-${{ github.ref }}
+  group: plugin-release-main
   cancel-in-progress: false
 
 jobs:
-  package:
+  plan:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
+    outputs:
+      releases: ${{ steps.plan.outputs.releases }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source || github.sha }}
           path: home/nexus-plugin
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify tagged commit is on main
-        working-directory: home/nexus-plugin
-        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
       - uses: ./home/nexus-plugin/.github/actions/setup
-      - name: Test and pack tagged plugin
+      - id: plan
+        name: Select unpublished plugin versions
         working-directory: home/nexus-plugin
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          RELEASE_PLUGIN: ${{ inputs.plugin }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          git fetch --no-tags origin refs/heads/main
+          node scripts/ci/plugins.mjs plan-release "$(git rev-parse FETCH_HEAD)"
+
+  package:
+    needs: plan
+    if: needs.plan.outputs.releases != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.releases) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.source }}
+          path: home/nexus-plugin
+          persist-credentials: false
+      - uses: ./home/nexus-plugin/.github/actions/setup
+      - name: Test and pack selected plugin
+        working-directory: home/nexus-plugin
+        env:
+          RELEASE_TAG: ${{ matrix.tag }}
+          RECOVER_RELEASE: 'true'
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir "$RUNNER_TEMP/plugin-release"
           pnpm release:pack "$RELEASE_TAG" "$RUNNER_TEMP/plugin-release"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: plugin-release
+          name: plugin-release-${{ matrix.plugin }}
           path: ${{ runner.temp }}/plugin-release/*
           if-no-files-found: error
 
   publish:
-    needs: package
+    needs: [plan, package]
+    if: needs.package.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -47,17 +90,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '26.13.1'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: plugin-release
+          pattern: plugin-release-*
           path: ${{ runner.temp }}/plugin-release
-      - name: Publish package and update the catalog on main
+      - name: Publish tags, packages and catalog entries
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: node scripts/ci/publish.mjs "$RELEASE_TAG" "$RUNNER_TEMP/plugin-release"
+          RELEASE_HEAD: ${{ inputs.source || github.sha }}
+          RELEASES: ${{ needs.plan.outputs.releases }}
+        run: |
+          releases=$(jq -er '.[] | [.plugin, .tag, .source] | @tsv' <<< "$RELEASES")
+          while IFS=$'\t' read -r plugin tag source; do
+            node scripts/ci/publish.mjs "$tag" "$RUNNER_TEMP/plugin-release/plugin-release-$plugin" "$source" "$RELEASE_HEAD"
+          done <<< "$releases"

@@ -7,9 +7,7 @@
 </script>
 
 <template>
-	<div class="history-chart-loading" role="status" aria-busy="true">
-		<span>{{ t('monitor.loading') }}</span>
-	</div>
+	<div class="history-chart-loading" role="status" aria-busy="true" :aria-label="t('monitor.loading')" />
 </template>
 
 <style scoped>
@@ -21,9 +19,6 @@
 		min-width: 0;
 		min-height: 0;
 		overflow: hidden;
-		color: var(--ui-muted);
-		font-size: calc(10px / var(--status-scale, 1));
-		line-height: 1.4;
 	}
 
 	.history-chart-loading::before {
@@ -33,13 +28,6 @@
 		content: '';
 		pointer-events: none;
 		animation: status-chart-loading-pulse 1.8s ease-in-out infinite;
-	}
-
-	.history-chart-loading > span {
-		position: relative;
-		padding: 2px 6px;
-		border-radius: 4px;
-		background: var(--ui-background);
 	}
 
 	@keyframes status-chart-loading-pulse {

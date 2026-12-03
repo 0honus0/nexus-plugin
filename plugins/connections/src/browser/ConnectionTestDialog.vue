@@ -1,5 +1,6 @@
 <script setup lang="ts">
 	import { UiButton, UiDialog } from 'nexus-terminal/browser/ui';
+	import { CircleAlert, CircleCheck, Server } from '@lucide/vue';
 	import type { PluginWindowApi } from 'nexus-terminal/browser';
 	import { computed, onMounted, onScopeDispose, ref } from 'vue';
 	import { useI18n } from 'vue-i18n';
@@ -11,7 +12,7 @@
 	const props = defineProps<{ request: ConnectionTestInput; view: PluginWindowApi }>();
 	const emit = defineEmits<{ close: [] }>();
 	const client = useConnections();
-	const { t, te } = useI18n({ useScope: 'parent' });
+	const { t, n } = useI18n({ useScope: 'parent' });
 	const controller = new AbortController();
 	const signal = AbortSignal.any([props.view.signal, controller.signal]);
 	const working = ref(false);
@@ -40,7 +41,10 @@
 				},
 				{ view: props.view, signal },
 			);
-			if (!signal.aborted) result.value = value;
+			if (!signal.aborted) {
+				result.value = value;
+				client.reportTest(value, signal);
+			}
 		} catch (cause) {
 			client.report(cause, signal);
 			if (!signal.aborted)
@@ -76,32 +80,35 @@
 		:close-on-interact-outside="false"
 		@update:open="(open) => !open && emit('close')"
 	>
-		<div class="connections-test-result" aria-live="polite">
-			<p v-if="working" role="status">{{ t('test.running') }}</p>
-			<p v-else-if="result?.ok" role="status">{{ t('test.success', { ms: result.durationMs }) }}</p>
-			<template v-else-if="issue">
+		<div class="connections-test-result" :aria-busy="working">
+			<template v-if="issue?.fingerprint">
 				<p>
 					{{ t('test.stages.' + issue.stage) }}<template v-if="endpoint"> · {{ endpoint }}</template>
 				</p>
-				<template v-if="issue.fingerprint">
-					<p>{{ t(issue.previousFingerprint ? 'test.keyChanged' : 'test.keyUnknown') }}</p>
-					<dl>
-						<template v-if="issue.previousFingerprint">
-							<dt>{{ t('test.previousKey') }}</dt>
-							<dd>{{ issue.previousFingerprint }}</dd>
-						</template>
-						<dt>{{ t('test.presentedKey') }}</dt>
-						<dd>{{ issue.fingerprint }}</dd>
-					</dl>
-				</template>
-				<p v-else>
-					{{
-						te('test.errors.' + issue.code)
-							? t('test.errors.' + issue.code)
-							: t('test.error', { code: issue.code })
-					}}
-				</p>
+				<p>{{ t(issue.previousFingerprint ? 'test.keyChanged' : 'test.keyUnknown') }}</p>
+				<dl>
+					<template v-if="issue.previousFingerprint">
+						<dt>{{ t('test.previousKey') }}</dt>
+						<dd>{{ issue.previousFingerprint }}</dd>
+					</template>
+					<dt>{{ t('test.presentedKey') }}</dt>
+					<dd>{{ issue.fingerprint }}</dd>
+				</dl>
 			</template>
+			<div
+				v-else
+				class="connections-test-summary"
+				:data-tone="result?.ok ? 'success' : issue ? 'danger' : undefined"
+			>
+				<component
+					:is="result?.ok ? CircleCheck : issue ? CircleAlert : Server"
+					:size="24"
+					aria-hidden="true"
+				/>
+				<strong>{{
+					result?.ok ? n(result.durationMs) + ' ms' : connectionEndpoint(request.connection)
+				}}</strong>
+			</div>
 		</div>
 		<template #footer>
 			<UiButton @click="emit('close')">{{ working || issue?.fingerprint ? t('cancel') : t('close') }}</UiButton>
@@ -111,7 +118,14 @@
 					t('test.rememberJump')
 				}}</UiButton>
 			</template>
-			<UiButton v-else-if="issue" tone="primary" @click="run">{{ t('test.retry') }}</UiButton>
+			<UiButton
+				v-else
+				tone="primary"
+				:loading="working"
+				:aria-label="working ? t('test.running') : undefined"
+				@click="run"
+				>{{ t('test.retry') }}</UiButton
+			>
 		</template>
 	</UiDialog>
 </template>

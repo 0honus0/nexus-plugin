@@ -263,24 +263,6 @@
 	gap: 12px;
 }
 
-.remote-desktop-setup__error {
-	display: flex;
-	align-items: flex-start;
-	gap: 8px;
-	margin: 0;
-	padding: 10px 12px;
-	border-radius: 8px;
-	background: color-mix(in srgb, var(--ui-danger) 10%, transparent);
-	color: var(--ui-danger);
-	font-size: 13px;
-	line-height: 1.45;
-}
-
-.remote-desktop-setup__error svg {
-	flex: none;
-	margin-block-start: 1px;
-}
-
 .remote-desktop-setup__footer {
 	display: flex;
 	align-items: center;
@@ -294,8 +276,28 @@
 	--ui-button-padding-inline: 21px;
 }
 
-.remote-desktop-setup__footer > span {
-	margin-inline-end: auto;
+.remote-desktop-setup__primary {
+	min-inline-size: 124px;
+}
+
+.desktop-connect-spinner {
+	animation: desktop-connect-spin 900ms linear infinite;
+}
+
+@keyframes desktop-connect-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+html[data-ui-motion='reduced'] .desktop-connect-spinner {
+	animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.desktop-connect-spinner {
+		animation: none;
+	}
 }
 
 .remote-desktop-setup[data-empty] .remote-desktop-setup__footer {
@@ -490,18 +492,17 @@
 	color: var(--ui-muted);
 }
 
-.remote-desktop-file-clipboard__transfer {
-	display: grid;
-	gap: 7px;
-	margin-top: 12px;
-	padding-top: 10px;
-	border-top: 1px solid var(--ui-border);
-	color: var(--ui-muted);
-	font-size: 12px;
+.remote-desktop-file-clipboard__upload,
+.remote-desktop-file-clipboard__file {
+	position: relative;
 }
 
+.remote-desktop-file-clipboard__transfer,
 .remote-desktop-file-clipboard__download-progress {
-	margin-top: 6px;
+	position: absolute;
+	inset: auto 12px 3px;
+	width: auto;
+	--ui-progress-height: 3px;
 }
 
 @container (max-width: 340px) {
@@ -582,9 +583,4 @@
 	flex-wrap: wrap;
 	gap: 6px;
 	margin-top: 8px;
-}
-
-.remote-desktop-text-clipboard__status {
-	margin: 10px 0 0;
-	color: var(--ui-muted);
 }

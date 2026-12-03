@@ -1,7 +1,7 @@
 <script setup lang="ts">
 	import { computed, onScopeDispose, ref, watch } from 'vue';
 	import { useClipboard } from '@vueuse/core';
-	import { ChevronDown, Copy, Folder, Trash2 } from '@lucide/vue';
+	import { ChevronDown, Copy, Folder, LoaderCircle, Trash2 } from '@lucide/vue';
 	import {
 		ComboboxAnchor,
 		ComboboxContent,
@@ -259,8 +259,16 @@
 							<span v-if="pathParent(choice)" class="path-history-parent">{{ pathParent(choice) }}</span>
 						</ComboboxItem>
 					</UiContextMenu>
-					<p v-if="!choices.length" class="path-history-message" role="status">
-						{{ t(loading ? 'pathHistory.loading' : failed ? 'pathHistory.failed' : 'pathHistory.empty') }}
+					<div
+						v-if="!choices.length && loading"
+						class="path-history-loader"
+						role="status"
+						:aria-label="t('pathHistory.loading')"
+					>
+						<LoaderCircle class="workspace-connection-spinner" :size="16" aria-hidden="true" />
+					</div>
+					<p v-else-if="!choices.length" class="path-history-message" role="status">
+						{{ t(failed ? 'pathHistory.failed' : 'pathHistory.empty') }}
 					</p>
 				</ComboboxViewport>
 			</ComboboxContent>
@@ -386,5 +394,11 @@
 		padding: 7px 8px;
 		color: var(--ui-muted);
 		font-size: 12px;
+	}
+	.path-history-loader {
+		display: grid;
+		min-block-size: 32px;
+		place-items: center;
+		color: var(--ui-muted);
 	}
 </style>

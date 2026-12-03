@@ -1,7 +1,7 @@
 <script setup lang="ts">
 	import { Fingerprint, Plus, RefreshCw, Trash2 } from '@lucide/vue';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
-	import { UiButton, UiDialog, UiEmptyState, UiList, UiListItem } from 'nexus-terminal/browser/ui';
+	import { UiButton, UiDialog, UiEmptyState, UiList, UiListItem, UiLoadingTiles } from 'nexus-terminal/browser/ui';
 	import { onMounted, ref } from 'vue';
 	import { useI18n } from 'vue-i18n';
 	import { PasskeyListSchema, type Passkey } from '../shared/passkey-http-types.js';
@@ -79,7 +79,7 @@
 
 <template>
 	<section class="passkey-app" :class="{ 'passkey-app--empty': !items?.length }" :aria-busy="reading">
-		<UiEmptyState v-if="reading" :icon="Fingerprint" :title="t('loading')" role="status" />
+		<UiLoadingTiles v-if="reading && !items" role="status" :aria-label="t('loading')" />
 		<UiEmptyState v-else-if="!items" :icon="Fingerprint" :title="t('loadFailed')">
 			<UiButton @click="load"><RefreshCw :size="16" />{{ t('retry') }}</UiButton>
 		</UiEmptyState>

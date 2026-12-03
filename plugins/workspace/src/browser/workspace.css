@@ -472,14 +472,10 @@
 	letter-spacing: 0.04em;
 }
 .workspace-connection-hint,
-.workspace-connection-progress,
 .workspace-suspended-state {
 	font-size: 11px;
 	color: var(--ui-muted);
 	align-self: center;
-}
-.workspace-connection-progress {
-	color: var(--connection-tone);
 }
 .workspace-suspended-state {
 	color: color-mix(in srgb, var(--ui-warning) 73%, var(--ui-text));

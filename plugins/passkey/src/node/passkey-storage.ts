@@ -64,6 +64,17 @@ export class PasskeyStorage {
 		);
 	}
 
+	count(): Promise<number> {
+		return this.database.withClient(async (db) => {
+			const { count } = await db
+				.$extendTables<PasskeyTables>()
+				.selectFrom(table)
+				.select(({ fn }) => fn.countAll<number>().as('count'))
+				.executeTakeFirstOrThrow();
+			return Number(count);
+		});
+	}
+
 	async has(origin?: string): Promise<boolean> {
 		return this.database.withClient(async (db) => {
 			const query = db.$extendTables<PasskeyTables>().selectFrom(table).select('id');

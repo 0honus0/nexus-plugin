@@ -8,7 +8,10 @@ import { messages } from './messages';
 import './desktop.css';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
-	context.app.log.registerMessages({ en: messages.en.notices, zh: messages.zh.notices });
+	context.app.log.registerMessages({
+		en: { ...messages.en.errors, ...messages.en.notices },
+		zh: { ...messages.zh.errors, ...messages.zh.notices },
+	});
 	attachPluginStylesheet(context, import.meta.url);
 
 	type OpenRequest = { id: string };

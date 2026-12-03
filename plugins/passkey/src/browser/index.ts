@@ -3,7 +3,6 @@ import { Fingerprint } from '@lucide/vue';
 import type { PluginModuleApi } from 'nexus-terminal/browser';
 import { defineAsyncComponent } from 'vue';
 import { messages, notices } from './messages.js';
-import PasskeyTile from './PasskeyTile.vue';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
 	context.app.log.registerMessages(notices);
@@ -21,7 +20,6 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 
 				component: defineAsyncComponent(preload),
 				preload,
-				tile: { component: PasskeyTile, showAtIconSize: true },
 				scrollMode: 'window',
 			},
 		],

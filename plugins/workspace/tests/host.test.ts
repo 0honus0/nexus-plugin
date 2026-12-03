@@ -228,9 +228,13 @@ async function runWorkspace() {
 	const tile = page.locator('[data-tile="@nexus-terminal/workspace:applications:main"]');
 	await tile.getByRole('button', { name: 'Workspace', exact: true }).click();
 	const workspace = page.getByRole('region', { name: 'Workspace', exact: true }).first();
-	await browserExpect(workspace.getByText('Opening Workspace…')).toBeVisible();
+	const opening = workspace.getByRole('status', { name: 'Opening Workspace…', exact: true });
+	await browserExpect(opening).toBeVisible();
+	await browserExpect(opening).toHaveText('');
 	homeAsset.resolve();
-	await browserExpect(workspace.getByText('Loading connections…')).toBeVisible();
+	const catalogLoading = workspace.getByRole('status', { name: 'Loading connections…', exact: true });
+	await browserExpect(catalogLoading).toBeVisible();
+	await browserExpect(catalogLoading).toHaveText('');
 	await browserExpect(workspace.getByText('Add a server and link a credential in Connections first.')).toHaveCount(0);
 	expect(requestedSession).toBe(false);
 
@@ -303,14 +307,15 @@ async function runWorkspace() {
 	}
 	await browserExpect(confirmation.getByText(fingerprint, { exact: true })).toBeVisible();
 	await confirmation.getByRole('button', { name: 'Trust and connect' }).click();
-	await browserExpect(workspace.getByText('Opening Workspace…')).toBeVisible();
+	await browserExpect(opening).toBeVisible();
 	sessionAsset.resolve();
 	await browserExpect(workspace.locator('.xterm')).toBeVisible();
 	await expectFormFields(workspace.locator('.workspace-terminal'));
 	try {
 		const loading = workspace.locator('.status-loading[role="status"]');
 		await browserExpect(loading).toBeVisible();
-		await browserExpect(loading.locator('.status-loading-spinner')).toBeVisible();
+		await browserExpect(loading).toHaveText('');
+		await browserExpect(loading.locator('.status-loading-card')).toHaveCount(5);
 		await browserExpect(
 			workspace.getByRole('button', { name: 'Copy server address: sdk-repository.test' }),
 		).toBeVisible();
@@ -493,7 +498,7 @@ async function runWorkspace() {
 			exact: true,
 		}),
 	).toBeVisible();
-	await browserExpect(workspace.getByText('Loading connections…', { exact: true })).toHaveCount(0);
+	await browserExpect(catalogLoading).toHaveCount(0);
 	await setEnabled(host, '@nexus-terminal/connections', true);
 	await browserExpect(workspace.getByRole('button', { name: 'Workspace test SSH', exact: true })).toBeVisible();
 	await setEnabled(host, id, false);

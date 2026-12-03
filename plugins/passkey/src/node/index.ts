@@ -7,5 +7,5 @@ export { backup, migrations } from './passkey-storage.js';
 export const activate: PluginModuleApi['activate'] = async (context) => {
 	const service = new PasskeyService(context);
 	registerPasskeyHttp(context, service);
-	await service.refreshReadiness();
+	await service.refreshStatus();
 };

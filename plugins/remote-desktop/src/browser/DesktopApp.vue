@@ -2,10 +2,10 @@
 	import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, useId, watch } from 'vue';
 	import {
 		ChevronDown,
-		CircleAlert,
 		Clipboard,
 		ClipboardType,
 		Keyboard,
+		LoaderCircle,
 		Maximize,
 		Minimize,
 		Monitor,
@@ -44,7 +44,7 @@
 		requestHandled: [request: { id: string }];
 		targetChanged: [id: string | undefined];
 	}>();
-	const { t, te } = useI18n({ useScope: 'local', messages });
+	const { t } = useI18n({ useScope: 'local', messages });
 	const viewport = ref<HTMLElement>();
 	const app = ref<HTMLElement>();
 	const mobileInput = ref<HTMLTextAreaElement>();
@@ -65,7 +65,6 @@
 	const guacamole = ref(false);
 	const modesReady = ref(false);
 	const state = ref<RemoteDesktopState>('idle');
-	const failure = ref('');
 	const toolbarPinned = ref(true);
 	const toolbarShown = ref(false);
 	const nativeFullscreen = ref(false);
@@ -197,13 +196,12 @@
 
 	function showFailure(code: string): void {
 		stop('error');
-		failure.value = code;
+		report(Object.hasOwn(messages.en.errors, code) ? code : 'DESKTOP_FAILED');
 	}
 
 	async function start(trust?: DesktopSessionInput['trust']): Promise<void> {
 		if (!selected.value || props.view.signal.aborted) return;
 		stop('connecting');
-		failure.value = '';
 		const controller = new AbortController();
 		attempt = controller;
 		connectionTimer = setTimeout(() => {
@@ -261,7 +259,10 @@
 					if (next !== 'connecting') clearTimeout(connectionTimer);
 					if (next === 'disconnected') {
 						if (state.value === 'connecting') showFailure('DESKTOP_FAILED');
-						else stop();
+						else {
+							stop();
+							report('DESKTOP_DISCONNECTED', 'info');
+						}
 						return;
 					}
 					state.value = next;
@@ -381,10 +382,11 @@
 		if (fullscreen) toolbarShown.value = false;
 	}
 
-	function report(code: string): void {
+	function report(code: string, level: 'info' | 'warn' = code === 'DESKTOP_FILE_UPLOADED' ? 'info' : 'warn'): void {
+		if (props.view.signal.aborted) return;
 		props.context.app.log.report({
 			code,
-			level: code === 'DESKTOP_FILE_UPLOADED' ? 'info' : 'warn',
+			level,
 			userVisible: true,
 		});
 	}
@@ -671,23 +673,27 @@
 							</UiField>
 						</div>
 					</template>
-					<p v-if="failure" class="remote-desktop-setup__error" role="alert">
-						<CircleAlert :size="16" aria-hidden="true" />
-						<span>{{ t(te('errors.' + failure) ? 'errors.' + failure : 'errors.DESKTOP_FAILED') }}</span>
-					</p>
 					<div class="remote-desktop-setup__footer">
-						<span v-if="state === 'connecting'" role="status">{{ t('connecting') }}</span>
-						<span v-else-if="state === 'disconnected'" role="status">{{ t('disconnected') }}</span>
-						<UiButton v-if="state === 'connecting'" @click="stop()">{{ t('cancel') }}</UiButton>
 						<UiButton
-							v-else-if="connections.length"
+							v-if="connections.length"
 							class="remote-desktop-setup__primary"
-							type="submit"
+							:type="state === 'connecting' ? 'button' : 'submit'"
 							tone="primary"
 							appearance="solid"
-							:disabled="!selected"
+							:disabled="!selected && state !== 'connecting'"
+							:aria-description="state === 'connecting' ? t('connecting') : undefined"
+							@click="state === 'connecting' && stop('idle')"
 						>
-							<template #leading><Plug2 :size="16" /></template>{{ t('connect') }}
+							<template #leading>
+								<LoaderCircle
+									v-if="state === 'connecting'"
+									class="desktop-connect-spinner"
+									:size="16"
+									aria-hidden="true"
+								/>
+								<Plug2 v-else :size="16" aria-hidden="true" />
+							</template>
+							{{ t(state === 'connecting' ? 'cancel' : 'connect') }}
 						</UiButton>
 						<UiButton v-else tone="primary" @click="openManager">{{ t('manage') }}</UiButton>
 					</div>
@@ -700,6 +706,7 @@
 			:remote-text="remoteClipboardText"
 			:send-text="typeClipboardText"
 			:t="t"
+			@report="report"
 			@close-auto-focus="focusRemote"
 		/>
 		<FileClipboardDialog

@@ -161,7 +161,7 @@
 		</p>
 
 		<div class="workspace-transfer-statusline">
-			<span class="workspace-transfer-state">
+			<span class="workspace-transfer-state" :title="error || undefined">
 				<Check v-if="task.state === 'completed'" :size="12" aria-hidden="true" />
 				<CircleAlert
 					v-else-if="task.state === 'failed' || task.state === 'unknown'"
@@ -201,13 +201,10 @@
 			</div>
 		</template>
 
-		<p v-if="error" class="workspace-transfer-error">
-			{{ error }}
-		</p>
-
 		<div :id="detailsId">
 			<Transition name="workspace-transfer-detail">
 				<div v-if="expanded" class="workspace-transfer-details">
+					<p v-if="error" class="workspace-transfer-error">{{ error }}</p>
 					<ul
 						v-if="members.length > 1"
 						class="workspace-transfer-members"

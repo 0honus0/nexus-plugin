@@ -3,7 +3,7 @@
 	import { useEventListener, useResizeObserver } from '@vueuse/core';
 	import { useI18n } from 'vue-i18n';
 	import { ChevronLeft, ChevronRight, ListTree, Maximize, Minus, Plus, Search, X, ZoomIn } from '@lucide/vue';
-	import { UiButton, UiDropdownMenu } from 'nexus-terminal/browser/ui';
+	import { UiButton, UiDropdownMenu, UiLoadingTiles } from 'nexus-terminal/browser/ui';
 	import {
 		AnnotationEditorType,
 		AnnotationMode,
@@ -543,7 +543,12 @@
 				>
 					<div ref="pageViews" class="pdfViewer" />
 				</div>
-				<p v-if="!pageCount" class="pdf-preview__loading" role="status">{{ copy.previewStatus.loading }}</p>
+				<UiLoadingTiles
+					v-if="!pageCount"
+					class="pdf-preview__loading"
+					role="status"
+					:aria-label="copy.previewStatus.loading"
+				/>
 			</div>
 		</div>
 	</section>
@@ -628,8 +633,7 @@
 		inset: 0;
 		display: grid;
 		place-items: center;
-		margin: 0;
-		color: var(--ui-muted);
+		align-content: center;
 		pointer-events: none;
 	}
 	.pdf-preview__outline {

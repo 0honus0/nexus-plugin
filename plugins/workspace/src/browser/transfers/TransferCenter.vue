@@ -1,6 +1,16 @@
 <script setup lang="ts">
 	import { computed, nextTick, ref, watch } from 'vue';
-	import { Archive, ArrowDownUp, ChevronDown, Copy, Fingerprint, RotateCcw, Trash2, X } from '@lucide/vue';
+	import {
+		Archive,
+		ArrowDownUp,
+		ChevronDown,
+		Copy,
+		Fingerprint,
+		LoaderCircle,
+		RotateCcw,
+		Trash2,
+		X,
+	} from '@lucide/vue';
 	import { UiButton, UiDialog, UiEmptyState, UiScrollArea, UiTabs, type UiMenuItem } from 'nexus-terminal/browser/ui';
 	import type { WorkspaceI18n } from '../workspace-i18n';
 	import { canCancelTransfer, isTransferFinished, type TransferTask } from '../../shared/workspace-transfer-types';
@@ -129,7 +139,13 @@
 		@update:open="transfers.open.value = $event"
 	>
 		<template #title>
-			<ArrowDownUp :size="18" aria-hidden="true" />{{ t('transferCenter.title') }}
+			<LoaderCircle
+				v-if="!transfers.connected.value"
+				:size="18"
+				class="workspace-connection-spinner"
+				aria-hidden="true"
+			/>
+			<ArrowDownUp v-else :size="18" aria-hidden="true" />{{ t('transferCenter.title') }}
 			<span
 				v-if="section === 'active' && lists.active.length"
 				class="workspace-transfer-count"
@@ -156,25 +172,17 @@
 					class="workspace-transfer-tabs"
 				>
 					<template v-for="tab in options" #[tab.value]>
-						<p
-							v-if="!transfers.connected.value && lists[tab.value].length"
-							class="workspace-transfer-connection"
-							role="status"
+						<UiScrollArea
+							class="workspace-transfer-list"
+							gutter="stable"
+							:aria-busy="!transfers.connected.value"
+							:aria-label="transfers.connected.value ? undefined : t('transferCenter.reconnecting')"
 						>
-							{{ t('transferCenter.reconnecting') }}
-						</p>
-						<UiScrollArea class="workspace-transfer-list" gutter="stable">
 							<UiEmptyState
-								v-if="!lists[tab.value].length"
+								v-if="transfers.connected.value && !lists[tab.value].length"
 								:icon="tab.value === 'history' ? Archive : ArrowDownUp"
 								:title="
-									t(
-										!transfers.connected.value
-											? 'transferCenter.reconnecting'
-											: tab.value === 'active'
-												? 'transferCenter.empty'
-												: 'transferCenter.emptyHistory',
-									)
+									t(tab.value === 'active' ? 'transferCenter.empty' : 'transferCenter.emptyHistory')
 								"
 							/>
 							<TransferTaskRow
@@ -382,11 +390,6 @@
 	}
 	.workspace-transfer-list .ui-empty-state {
 		margin: auto 0;
-	}
-	.workspace-transfer-connection {
-		margin: 0 var(--transfer-gutter) 8px;
-		color: var(--ui-muted);
-		font-size: 12px;
 	}
 	.workspace-upload-conflict-path {
 		overflow-wrap: anywhere;

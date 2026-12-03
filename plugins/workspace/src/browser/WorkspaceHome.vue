@@ -2,7 +2,7 @@
 	import { computed, reactive, ref, watch } from 'vue';
 	import { Server, Monitor, ScreenShare, Search, ChevronRight, Plus, X, LoaderCircle } from '@lucide/vue';
 	import { CollapsibleRoot, CollapsibleTrigger, CollapsibleContent } from 'reka-ui';
-	import { UiBadge, UiButton, UiCard, UiInput, UiSelect } from 'nexus-terminal/browser/ui';
+	import { UiBadge, UiButton, UiCard, UiInput, UiLoadingTiles, UiSelect } from 'nexus-terminal/browser/ui';
 	import { type Connection } from '@nexus-terminal/connections/connections-client-api';
 	import type { WorkspaceI18n } from './workspace-i18n';
 	const props = defineProps<{
@@ -132,7 +132,7 @@
 						<p>{{ t('connectionsReadFailed') }}</p>
 						<UiButton @click="emit('retry')">{{ t('retryConnections') }}</UiButton>
 					</template>
-					<p v-else role="status">{{ t('loadingConnections') }}</p>
+					<UiLoadingTiles v-else role="status" :aria-label="t('loadingConnections')" />
 				</div>
 				<CollapsibleRoot
 					v-for="group in groups"
@@ -164,27 +164,18 @@
 									><LoaderCircle
 										v-if="connecting && selected === connection.id"
 										:size="23"
-										class="workspace-connection-spinner" /><component
-										v-else
-										:is="icons[connection.type]"
-										:size="23"
+										class="workspace-connection-spinner"
+										aria-hidden="true" /><component v-else :is="icons[connection.type]" :size="23"
 								/></template>
 								<template
 									v-if="
-										(connecting && selected === connection.id) ||
 										(connection.type !== 'ssh' && !desktopAvailable) ||
 										(connection.type !== 'vnc' && !connection.credentialId)
 									"
 									#tags
 								>
 									<span
-										v-if="connecting && selected === connection.id"
-										class="workspace-connection-progress"
-										role="status"
-										>{{ t('sessionStatus.connecting') }}</span
-									>
-									<span
-										v-else-if="connection.type !== 'ssh' && !desktopAvailable"
+										v-if="connection.type !== 'ssh' && !desktopAvailable"
 										class="workspace-connection-hint"
 										>{{ t('unsupportedConnection') }}</span
 									>

@@ -3,7 +3,15 @@
 	import { useEventListener, useStorage } from '@vueuse/core';
 	import { computed, nextTick, onScopeDispose, shallowRef, ref, watch } from 'vue';
 	import { useI18n } from 'vue-i18n';
-	import { UiButton, UiDialog, UiEmptyState, UiField, UiInput, UiSelect } from 'nexus-terminal/browser/ui';
+	import {
+		UiButton,
+		UiDialog,
+		UiEmptyState,
+		UiField,
+		UiInput,
+		UiLoadingTiles,
+		UiSelect,
+	} from 'nexus-terminal/browser/ui';
 	import SpreadsheetWorker from './spreadsheet-preview.worker?worker';
 	import { language, messages } from './messages.js';
 	import PreviewSearchBar from './PreviewSearchBar.vue';
@@ -466,7 +474,12 @@
 			</template>
 		</UiDialog>
 	</div>
-	<p v-else class="spreadsheet-preview__loading" role="status">{{ copy.previewStatus.loading }}</p>
+	<UiLoadingTiles
+		v-else
+		class="spreadsheet-preview__loading"
+		role="status"
+		:aria-label="copy.previewStatus.loading"
+	/>
 </template>
 
 <style scoped>
@@ -586,7 +599,6 @@
 		gap: 12px;
 	}
 	.spreadsheet-preview__loading {
-		margin: auto;
-		color: var(--ui-muted);
+		align-content: center;
 	}
 </style>

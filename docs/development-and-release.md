@@ -15,6 +15,8 @@ pnpm test:plugin credentials
 
 局域网浏览器测试使用 `NEXUS_TEST_CDP` 指定 Chrome 地址，`NEXUS_TEST_CDP_BIND` 指定测试宿主的中继地址。验证 Windows 下载落盘时，另外提供浏览器机器上的独立目录 `NEXUS_TEST_CDP_DOWNLOAD_DIR`。
 
+开发后端插件时，先运行 `pnpm --dir plugins/<插件目录名> build`，再通过宿主的 `PLUGIN_DIRECTORIES` 指定本地插件目录。验证完整浏览器界面时，将构建产物打包并从本地测试仓库安装。 [本地目录加载示例](https://github.com/0honus0/nexus-terminal/blob/dev/docs/host-guide.md#本地目录插件)
+
 ## CI
 
 推送到 `main` 或向它提交 PR 时，CI 测试有改动的插件及其直接和间接依赖方。共享源码、构建配置或锁文件等仓库级改动运行全套插件测试。只改根目录 `catalog.json` 时仍运行格式和工具检查，插件矩阵为空。手动运行 CI 会测试全部插件。

@@ -180,7 +180,9 @@ it('reconnects routed SSH in place, preserves scrollback and supports cancellati
 		const oldChannels = ssh.channels.length;
 		const oldTunnels = proxy.tunnels.length;
 		disconnect();
-		await browserExpect(notice.getByRole('status')).toContainText('SSH');
+		const waiting = notice.getByRole('status', { name: 'SSH disconnected. Waiting to reconnect.' });
+		await browserExpect(waiting).toBeVisible();
+		await browserExpect(waiting).toHaveText('');
 		await browserExpect(tab).toBeVisible();
 		expect(await tab.boundingBox()).toEqual(tabSize);
 		if (toolSize) expect(await nav.boundingBox()).toEqual(toolSize);

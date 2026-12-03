@@ -1,7 +1,6 @@
 export const messages = {
 	en: {
 		title: 'Passkeys',
-		tileDetail: 'Passwordless login',
 		add: 'Add passkey',
 		defaultName: 'Passkey',
 		remove: 'Remove',
@@ -15,7 +14,6 @@ export const messages = {
 	},
 	zh: {
 		title: '通行密钥',
-		tileDetail: '免密码登录',
 		add: '添加通行密钥',
 		defaultName: '通行密钥',
 		remove: '移除',

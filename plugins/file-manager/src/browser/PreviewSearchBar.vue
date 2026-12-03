@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { ChevronDown, ChevronUp, Search, X } from '@lucide/vue';
+	import { ChevronDown, ChevronUp, CircleAlert, Search, X } from '@lucide/vue';
 	import { computed, onMounted, ref } from 'vue';
 	import { useI18n } from 'vue-i18n';
 	import { UiButton, UiInput } from 'nexus-terminal/browser/ui';
@@ -18,9 +18,7 @@
 	const copy = computed(() => messages[language(locale.value)]);
 	const bar = ref<HTMLElement>();
 	const status = computed(() => {
-		if (props.failed) return copy.value.search.failed;
-		if (props.busy) return copy.value.search.busy;
-		if (!props.query.trim()) return '';
+		if (props.busy || props.failed || !props.query.trim()) return '';
 		if (!props.count) return copy.value.search.noResults;
 		return props.index + 1 + ' / ' + props.count + (props.truncated ? '+' : '');
 	});
@@ -58,7 +56,15 @@
 			<template #leading><Search :size="14" aria-hidden="true" /></template>
 		</UiInput>
 		<div class="preview-search__actions">
-			<span class="preview-search__status" role="status">{{ status }}</span>
+			<span
+				class="preview-search__status"
+				role="status"
+				:aria-label="busy ? copy.search.busy : failed ? copy.search.failed : undefined"
+				:title="failed ? copy.search.failed : status || undefined"
+			>
+				<CircleAlert v-if="failed && !busy" :size="14" aria-hidden="true" />
+				<template v-else>{{ status }}</template>
+			</span>
 			<UiButton
 				appearance="ghost"
 				density="compact"
@@ -75,7 +81,9 @@
 				icon-only
 				:aria-label="copy.search.next"
 				:title="copy.search.next"
-				:disabled="busy || count === 0"
+				:loading="busy"
+				loading-animation="spinner"
+				:disabled="count === 0"
 				@click="emit('navigate', 1)"
 				><ChevronDown :size="16"
 			/></UiButton>
@@ -114,9 +122,18 @@
 		flex: none;
 	}
 	.preview-search__status {
+		inline-size: 6rem;
+		min-block-size: 16px;
+		overflow: hidden;
+		text-align: end;
+		text-overflow: ellipsis;
 		white-space: nowrap;
 		color: var(--ui-muted);
 		font-size: 12px;
 		font-variant-numeric: tabular-nums;
+	}
+	.preview-search__status > svg {
+		vertical-align: middle;
+		color: var(--ui-danger);
 	}
 </style>

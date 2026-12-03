@@ -3,9 +3,9 @@
 	import { useEventListener } from '@vueuse/core';
 	import { useI18n } from 'vue-i18n';
 	import type { FileManagerFile } from '@nexus-terminal/workspace/file-manager-api';
+	import type { PluginBrowserLogApi } from 'nexus-terminal/browser';
 	import {
 		ArrowDownToLine,
-		CircleAlert,
 		Columns2,
 		Ellipsis,
 		Eye,
@@ -19,7 +19,14 @@
 		Search,
 		ZoomIn,
 	} from '@lucide/vue';
-	import { UiButton, UiDialog, UiDropdownMenu, UiEmptyState, UiSelect } from 'nexus-terminal/browser/ui';
+	import {
+		UiButton,
+		UiDialog,
+		UiDropdownMenu,
+		UiEmptyState,
+		UiLoadingTiles,
+		UiSelect,
+	} from 'nexus-terminal/browser/ui';
 	import { sha256 } from '@noble/hashes/sha2.js';
 	import { bytesToHex } from '@noble/hashes/utils.js';
 	import type { EditorSettings } from './editor-preferences.js';
@@ -50,6 +57,7 @@
 	const props = defineProps<{
 		tab: PreviewDocument;
 		signal: AbortSignal;
+		log: Pick<PluginBrowserLogApi, 'report'>;
 		visible: boolean;
 		focused: boolean;
 		editorSettings: Readonly<EditorSettings>;
@@ -77,18 +85,6 @@
 	const percent = computed(() => (typeof zoom.value === 'number' ? zoom.value : 100));
 	const zoomable = computed(() => state.value === 'ready' && !!(imageSize.value || docx.value || props.tab.text));
 	const zoomLimits = fitZoom ? { min: 5, max: 400 } : { min: 50, max: 250 };
-	const saveStatus = ref<
-		| 'saved'
-		| 'saveFailed'
-		| 'readFailed'
-		| 'decodeFailed'
-		| 'downloadFailed'
-		| 'linkFailed'
-		| 'conflict'
-		| 'tooLarge'
-		| 'atomicSaveUnavailable'
-		| 'unrepresentable'
-	>();
 	const reloadPrompt = ref(false);
 	const pendingEncoding = ref<EncodingChoice>();
 	let request: AbortController | undefined;
@@ -175,9 +171,10 @@
 		else if (id === 'fit' && fitZoom) zoom.value = 'fit';
 	}
 
-	watch([source, () => props.tab.mode], () => {
-		if (saveStatus.value === 'saved') saveStatus.value = undefined;
-	});
+	function report(code: keyof typeof messages.en.notices) {
+		if (!active.aborted)
+			props.log.report({ code, level: code === 'FILE_PREVIEW_SAVED' ? 'info' : 'warn', userVisible: true });
+	}
 
 	watch(editorVisible, (visible) => {
 		if (visible) editorOpened.value = true;
@@ -197,7 +194,6 @@
 		const signal = AbortSignal.any([active, controller.signal]);
 		state.value = 'loading';
 		editorOpened.value = editorVisible.value;
-		saveStatus.value = undefined;
 		reloadPrompt.value = false;
 		pendingEncoding.value = undefined;
 		releaseObject();
@@ -235,7 +231,7 @@
 				} catch (cause) {
 					if (signal.aborted) return;
 					if (tab.text) {
-						saveStatus.value = 'decodeFailed';
+						report('FILE_PREVIEW_DECODE_FAILED');
 						state.value = 'ready';
 					} else {
 						tab.bytes = bytes;
@@ -262,7 +258,7 @@
 		} catch (cause) {
 			if (signal.aborted) return;
 			if (tab.text) {
-				saveStatus.value = 'readFailed';
+				report('FILE_PREVIEW_READ_FAILED');
 				state.value = 'ready';
 				return;
 			}
@@ -306,10 +302,7 @@
 		if (value !== '\n' && value !== '\r\n' && value !== '\r' && value !== 'mixed') return;
 		if (value === 'mixed' && text.originalLineEnding !== 'mixed') return;
 		const ending: LineEnding = value;
-		if (ending !== text.lineEnding) {
-			text.lineEnding = ending;
-			if (saveStatus.value === 'saved') saveStatus.value = undefined;
-		}
+		text.lineEnding = ending;
 	}
 
 	async function save() {
@@ -319,13 +312,12 @@
 			return;
 		const { draft, lineEnding } = text;
 		tab.saving = true;
-		saveStatus.value = undefined;
 		try {
 			const content = applyLineEndings(draft, lineEnding, text.mixedLineEndings);
 			const encoded = await encodeText(content, text.encoding, text.bom);
 			if (active.aborted) return;
 			if (encoded.byteLength > format.maxBytes) {
-				saveStatus.value = 'tooLarge';
+				report('FILE_PREVIEW_TOO_LARGE');
 				return;
 			}
 			await tab.file.save(new Blob([encoded]), text.hash, active);
@@ -334,19 +326,14 @@
 			text.mixedLineEndings = lineEnding === 'mixed' ? (content.match(/\r\n|\r|\n/gu) ?? []) : [];
 			text.hash = bytesToHex(sha256(encoded));
 			tab.bytes = encoded.buffer;
-			saveStatus.value = 'saved';
+			report('FILE_PREVIEW_SAVED');
 		} catch (cause) {
 			if (active.aborted) return;
-			if (cause instanceof UnrepresentableTextError) saveStatus.value = 'unrepresentable';
-			else
-				saveStatus.value =
-					typeof cause === 'object' && cause !== null && 'code' in cause
-						? cause.code === 'WORKSPACE_CONFLICT'
-							? 'conflict'
-							: cause.code === 'WORKSPACE_ATOMIC_SAVE_UNAVAILABLE'
-								? 'atomicSaveUnavailable'
-								: 'saveFailed'
-						: 'saveFailed';
+			const code = typeof cause === 'object' && cause !== null && 'code' in cause ? cause.code : undefined;
+			if (cause instanceof UnrepresentableTextError) report('FILE_PREVIEW_UNREPRESENTABLE');
+			else if (code === 'WORKSPACE_CONFLICT') report('FILE_PREVIEW_CONFLICT');
+			else if (code === 'WORKSPACE_ATOMIC_SAVE_UNAVAILABLE') report('FILE_PREVIEW_ATOMIC_SAVE_UNAVAILABLE');
+			else report('FILE_PREVIEW_SAVE_FAILED');
 		} finally {
 			tab.saving = false;
 		}
@@ -421,19 +408,16 @@
 		linkRequest?.abort();
 		linkRequest = new AbortController();
 		const signal = AbortSignal.any([active, linkRequest.signal]);
-		if (saveStatus.value === 'linkFailed') saveStatus.value = undefined;
 		try {
 			const linked = await props.tab.file.resolvePath(button.dataset.remotePath, signal);
 			if (!signal.aborted) emit('open', linked);
 		} catch {
-			if (!signal.aborted) saveStatus.value = 'linkFailed';
+			if (!signal.aborted) report('FILE_PREVIEW_LINK_FAILED');
 		}
 	}
 
 	function download() {
-		void props.tab.file.download().catch(() => {
-			saveStatus.value = 'downloadFailed';
-		});
+		void props.tab.file.download().catch(() => report('FILE_PREVIEW_DOWNLOAD_FAILED'));
 	}
 
 	onScopeDispose(() => {
@@ -539,16 +523,16 @@
 				/>
 			</div>
 		</template>
-		<p v-else class="file-preview__status" role="status">{{ copy.previewStatus[state] }}</p>
-
-		<p v-if="saveStatus && saveStatus !== 'saved'" class="file-preview__feedback" role="status">
-			<CircleAlert :size="16" aria-hidden="true" />
-			<span>{{ copy.feedback[saveStatus] }}</span>
-		</p>
+		<UiLoadingTiles
+			v-else-if="state === 'loading'"
+			class="file-preview__loader"
+			role="status"
+			:aria-label="copy.previewStatus.loading"
+		/>
+		<UiEmptyState v-else :icon="File" :title="copy.previewStatus[state]" />
 		<footer class="file-preview__footer">
 			<div class="file-preview__info" :title="tab.file.path">
-				<span v-if="saveStatus === 'saved'" role="status">{{ copy.feedback.saved }}</span>
-				<span v-else-if="imageSize">{{ imageSize.width }} × {{ imageSize.height }}</span>
+				<span v-if="imageSize">{{ imageSize.width }} × {{ imageSize.height }}</span>
 				<span v-else-if="tab.text"
 					>{{ textEncodings[tab.text.encoding] }} ·
 					{{ tab.text.lineEnding === 'mixed' ? copy.mixedEndings : lineEndings[tab.text.lineEnding]
@@ -683,9 +667,6 @@
 		min-height: 0;
 		color: var(--ui-text);
 	}
-	.file-preview:has(> .file-preview__feedback) {
-		grid-template-rows: minmax(0, 1fr) auto auto;
-	}
 	.file-preview__document,
 	.file-preview__document :deep(.monaco-scrollable-element) {
 		touch-action: pan-x pan-y;
@@ -796,32 +777,8 @@
 		text-align: start;
 		overflow-wrap: anywhere;
 	}
-	.file-preview__status {
-		margin: auto;
-		padding: 18px;
-		color: var(--ui-muted);
-		text-align: center;
-	}
-	.file-preview__feedback {
-		display: flex;
-		align-items: flex-start;
-		gap: 8px;
-		margin: 0;
-		padding: 8px 10px;
-		border-top: 1px solid color-mix(in srgb, var(--ui-warning) 36%, var(--ui-border));
-		background: color-mix(in srgb, var(--ui-warning) 11%, var(--ui-surface));
-		color: var(--ui-text);
-		font-size: 12px;
-		line-height: 1.5;
-	}
-	.file-preview__feedback > svg {
-		flex: none;
-		margin-block-start: 1px;
-		color: var(--ui-warning);
-	}
-	.file-preview__feedback > span {
-		min-width: 0;
-		overflow-wrap: anywhere;
+	.file-preview__loader {
+		place-self: center;
 	}
 	.file-preview__footer {
 		display: flex;

@@ -405,7 +405,15 @@ test(
 		const explicit = page.getByRole('region', { name: 'explicit.gbk', exact: true }).last();
 		await expect(explicit.locator('.view-lines')).toContainText('中文');
 		await expect(explicit.getByRole('combobox', { name: 'File encoding' })).toHaveText('GBK');
-		await expect(explicit.locator('.file-preview__info')).toHaveText('GBK · CRLF');
+		const encodingInfo = explicit.locator('.file-preview__info');
+		await expect(encodingInfo).toHaveText('GBK · CRLF');
+
+		const expectNotice = async (message: string) => {
+			const toast = page.locator('[data-ui="toast"]').filter({ hasText: message });
+			await expect(toast).toBeVisible();
+			await toast.locator('.ui-toast__close').click();
+		};
+
 		const writes: { hash: string | null; body: Buffer | null }[] = [];
 		let conflict = false;
 		await page.route(
@@ -433,7 +441,8 @@ test(
 		await page.keyboard.insertText('中');
 		const save = explicit.getByRole('button', { name: 'Save', exact: true });
 		await save.click();
-		await expect(explicit.locator('.file-preview__info')).toHaveText('Saved');
+		await expectNotice('Saved');
+		await expect(encodingInfo).toHaveText('GBK · CRLF');
 		const savedBytes = Buffer.from('d6d0cec40d0a41d6d0', 'hex');
 		assert.deepEqual(writes, [{ hash: createHash('sha256').update(gbkFixture).digest('hex'), body: savedBytes }]);
 		const lineEndings = explicit.getByRole('combobox', { name: 'Line endings', exact: true });
@@ -441,13 +450,15 @@ test(
 		await page.getByRole('option', { name: 'LF', exact: true }).click();
 		await expect(save).toBeEnabled();
 		await save.click();
-		await expect(explicit.locator('.file-preview__info')).toHaveText('Saved');
+		await expectNotice('Saved');
+		await expect(encodingInfo).toHaveText('GBK · LF');
 		const savedLf = Buffer.from('d6d0cec40a41d6d0', 'hex');
 		assert.deepEqual(writes[1], { hash: createHash('sha256').update(savedBytes).digest('hex'), body: savedLf });
 		await lineEndings.click();
 		await page.getByRole('option', { name: 'CR', exact: true }).click();
 		await save.click();
-		await expect(explicit.locator('.file-preview__info')).toHaveText('Saved');
+		await expectNotice('Saved');
+		await expect(encodingInfo).toHaveText('GBK · CR');
 		assert.deepEqual(writes[2], {
 			hash: createHash('sha256').update(savedLf).digest('hex'),
 			body: Buffer.from('d6d0cec40d41d6d0', 'hex'),
@@ -456,8 +467,8 @@ test(
 		await page.keyboard.press('Control+End');
 		await page.keyboard.insertText('😀');
 		await save.click();
-		await expect(explicit.getByRole('status')).toContainText('Some characters cannot be saved');
-		await expect(explicit.locator('.file-preview__info')).toHaveText('GBK · CR');
+		await expectNotice('Some characters cannot be saved');
+		await expect(encodingInfo).toHaveText('GBK · CR');
 		await expect(explicit.locator('.view-lines')).toContainText('😀');
 		assert.equal(writes.length, 3);
 
@@ -470,7 +481,7 @@ test(
 		await encoding.click();
 		await page.getByRole('option', { name: 'UTF-8', exact: true }).click();
 		await reopen.getByRole('button', { name: 'Discard changes', exact: true }).click();
-		await expect(explicit.getByRole('status')).toContainText('Could not decode the file');
+		await expectNotice('Could not decode the file');
 		await expect(explicit.locator('.view-lines')).toContainText('😀');
 		await expect(encoding).toHaveText('GBK');
 		await explicit.locator('.view-lines').click();
@@ -479,7 +490,7 @@ test(
 		await page.keyboard.insertText(' conflict edit');
 		conflict = true;
 		await save.click();
-		await expect(explicit.getByRole('status')).toContainText('The remote file changed');
+		await expectNotice('The remote file changed');
 		await expect(explicit.locator('.view-lines')).toContainText('conflict edit');
 		assert.equal(writes.length, 4);
 

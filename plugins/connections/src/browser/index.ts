@@ -9,7 +9,10 @@ import ConnectionsTile from './ConnectionsTile.vue';
 import './connections.css';
 
 export const activate: PluginModuleApi['activate'] = async (context) => {
-	context.app.log.registerMessages({ en: messages.en.notices, zh: messages.zh.notices });
+	context.app.log.registerMessages({
+		en: { ...messages.en.test.errors, ...messages.en.notices },
+		zh: { ...messages.zh.test.errors, ...messages.zh.notices },
+	});
 	const client = new ConnectionsClient(context);
 	const label = ref('Connections');
 

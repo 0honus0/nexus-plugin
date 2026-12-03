@@ -9,7 +9,6 @@
 		ArrowDown,
 		ArrowUp,
 		X,
-		LoaderCircle,
 	} from '@lucide/vue';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
 	import type { WorkspaceI18n } from '../workspace-i18n';
@@ -297,11 +296,13 @@
 						><span class="live-label">{{ t('monitor.live') }}</span></span
 					>
 				</header>
-				<div v-if="awaitingSample" class="status-loading" role="status" aria-busy="true">
-					<div class="status-loading-head">
-						<LoaderCircle class="status-loading-spinner" :size="14" aria-hidden="true" />
-						<span>{{ t('monitor.loading') }}</span>
-					</div>
+				<div
+					v-if="awaitingSample"
+					class="status-loading"
+					role="status"
+					aria-busy="true"
+					:aria-label="t('monitor.loading')"
+				>
 					<div class="status-loading-list" aria-hidden="true">
 						<div v-for="index in 4" :key="index" class="status-loading-card">
 							<span class="status-loading-icon"></span>

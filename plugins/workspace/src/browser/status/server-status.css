@@ -35,25 +35,6 @@
 	min-height: 0;
 	overflow: hidden;
 }
-.status-loading-head {
-	display: flex;
-	flex: none;
-	align-items: center;
-	gap: 0.55em;
-	min-width: 0;
-	padding: calc(8px / var(--status-scale, 1)) min(0.7rem, 4cqw) calc(7px / var(--status-scale, 1));
-	border-bottom: calc(1px / var(--status-scale, 1)) solid color-mix(in srgb, var(--ui-border) 30%, transparent);
-	color: var(--status-muted);
-	font-size: 0.8em;
-	font-weight: 620;
-	letter-spacing: -0.005em;
-	white-space: nowrap;
-}
-.status-loading-head > span:last-child {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
 .status-loading-list {
 	display: grid;
 	flex: 1 1 0;
@@ -1035,20 +1016,6 @@ button.live-state:focus-visible {
 .status-error-notice {
 	color: var(--ui-danger);
 }
-.status-loading-spinner {
-	animation: status-spin 1s linear infinite;
-}
-html[data-ui-motion='reduced'] .status-loading-spinner,
 html[data-ui-motion='reduced'] .status-loading-card::after {
 	animation: none;
-}
-@keyframes status-spin {
-	to {
-		transform: rotate(360deg);
-	}
-}
-@media (prefers-reduced-motion: reduce) {
-	.status-loading-spinner {
-		animation: none;
-	}
 }

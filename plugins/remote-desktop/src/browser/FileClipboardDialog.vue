@@ -108,18 +108,24 @@
 						<p>{{ t('files.uploadHint') }}</p>
 					</div>
 					<input ref="picker" type="file" hidden multiple @change="upload" />
-					<UiButton tone="primary" :disabled="!state.canUpload" @click="picker?.click()">
+					<UiButton
+						tone="primary"
+						:loading="!!state.upload"
+						:disabled="!state.canUpload"
+						:aria-label="
+							state.upload ? t(state.upload.waiting ? 'files.waiting' : 'files.uploading') : undefined
+						"
+						@click="picker?.click()"
+					>
 						{{ t('files.choose') }}
 					</UiButton>
 				</div>
-				<div v-if="state.upload" class="remote-desktop-file-clipboard__transfer">
-					<span role="status">{{ t(state.upload.waiting ? 'files.waiting' : 'files.uploading') }}</span>
-					<UiProgress
-						v-if="!state.upload.waiting"
-						:label="t('files.uploading')"
-						:value="percent(state.upload)"
-					/>
-				</div>
+				<UiProgress
+					v-if="state.upload && !state.upload.waiting"
+					class="remote-desktop-file-clipboard__transfer"
+					:label="t('files.uploading')"
+					:value="percent(state.upload)"
+				/>
 			</section>
 			<section class="remote-desktop-file-clipboard__remote">
 				<h3>{{ t('files.remote') }}</h3>
@@ -133,6 +139,7 @@
 				<UiList v-else>
 					<UiListItem
 						v-for="file in state.files"
+						class="remote-desktop-file-clipboard__file"
 						:key="file.id"
 						:title="file.name"
 						:icon="file.isDirectory ? Folder : File"

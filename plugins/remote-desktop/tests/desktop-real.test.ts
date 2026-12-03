@@ -77,6 +77,14 @@ async function enterFullscreen(page: Page, button: Locator, touchscreen = false)
 	else await button.click();
 }
 
+async function dismissNotice(page: Page, message: string | RegExp, timeout?: number): Promise<string> {
+	const toast = page.locator('[data-ui="toast"]').filter({ hasText: message });
+	await expect(toast).toBeVisible({ timeout });
+	const text = await toast.locator('.ui-toast__message').innerText();
+	await toast.locator('.ui-toast__close').click();
+	return text;
+}
+
 async function waitForPixels(canvas: Locator): Promise<void> {
 	await expect(canvas).toBeVisible({ timeout: 15000 });
 	await expect
@@ -191,7 +199,7 @@ async function verifyClipboard(
 	await dialog.getByRole('button', { name: 'Read local clipboard' }).click();
 	await expect(dialog.getByRole('textbox', { name: 'Local text' })).toHaveValue(local);
 	await dialog.getByRole('button', { name: 'Send to remote clipboard' }).click();
-	await expect(dialog.getByRole('status')).toHaveText('Text sent. Paste it on the remote desktop.');
+	await dismissNotice(page, 'Text sent. Paste it on the remote desktop.');
 	await expect
 		.poll(
 			() =>
@@ -215,17 +223,16 @@ async function verifyClipboard(
 		.toBe(remoteInBrowser);
 	await page.evaluate(() => navigator.clipboard.writeText(''));
 	await dialog.getByRole('button', { name: 'Copy to local clipboard' }).click();
-	await expect(dialog.getByRole('status')).toHaveText('Copied to the local clipboard.');
+	await dismissNotice(page, 'Copied to the local clipboard.');
 	assert.equal(selection(await page.evaluate(() => navigator.clipboard.readText())), remoteInBrowser);
 	if (protocol === 'VNC') {
 		const cjk = '中文 · 日本語 · 한국어';
 		await dialog.getByRole('textbox', { name: 'Local text' }).fill(cjk);
 		await dialog.getByRole('button', { name: 'Send to remote clipboard' }).click();
-		const outcome = dialog.getByRole('status');
-		await expect(outcome).toHaveText(/Latin-1 only|Text sent/u);
-		const extended = (await outcome.textContent())?.startsWith('Text sent');
+		const outcome = await dismissNotice(page, /Latin-1 only|Text sent/u);
+		const extended = outcome.startsWith('Text sent');
 		if (mode === 'Guacamole gateway' || !extended) {
-			await expect(outcome).toContainText('Latin-1 only');
+			assert.match(outcome, /Latin-1 only/u);
 		} else {
 			await expect
 				.poll(() => docker(...xclip, 'sh', '-c', 'timeout 2 xclip -selection clipboard -out | base64 -w0'))
@@ -257,9 +264,9 @@ async function verifyClipboard(
 		});
 		try {
 			await dialog.getByRole('button', { name: 'Read local clipboard' }).click();
-			await expect(dialog.getByRole('status')).toContainText('Paste or type');
+			await dismissNotice(page, 'Paste or type');
 			await dialog.getByRole('button', { name: 'Copy to local clipboard' }).click();
-			await expect(dialog.getByRole('status')).toContainText('copy it manually');
+			await dismissNotice(page, 'copy it manually');
 			await expect(dialog.getByRole('textbox', { name: 'Text from remote' })).not.toBeEmpty();
 		} finally {
 			await page.evaluate(() => {
@@ -322,7 +329,7 @@ async function verifyMobileChinesePaste(phone: Page, window: Locator, server: st
 	const clipboard = phone.getByRole('dialog', { name: 'Text clipboard', exact: true });
 	await clipboard.getByRole('textbox', { name: 'Local text' }).fill(text);
 	await clipboard.getByRole('button', { name: 'Send to remote clipboard' }).tap();
-	await expect(clipboard.getByRole('status')).toHaveText('Text sent. Paste it on the remote desktop.');
+	await dismissNotice(phone, 'Text sent. Paste it on the remote desktop.');
 	await clipboard.getByRole('button', { name: 'Cancel', exact: true }).tap();
 	await expect(clipboard).toHaveCount(0);
 	await keyboard.tap();
@@ -613,7 +620,7 @@ test(
 					await expect(button('Pin toolbar')).toHaveAttribute('aria-pressed', 'true');
 				}
 				await button('Disconnect').click();
-				await expect(desktop.getByRole('status')).toHaveText('Disconnected');
+				await expect(button('Connect')).toBeEnabled();
 				await expect(canvas).toHaveCount(0);
 				await expect.poll(() => closed).toBe(opened);
 				assert.equal(opened, before + 1);
@@ -653,7 +660,7 @@ test(
 			await choose(page, desktop, 'Saved desktop', 'RDP without credentials · RDP');
 			const before = opened;
 			await button('Connect').click();
-			await expect(desktop.getByRole('alert')).toHaveText('Select a password credential in Connections.');
+			await dismissNotice(page, 'Select a password credential in Connections.');
 			await expect(certificate).toHaveCount(0);
 			assert.equal(opened, before);
 		});
@@ -662,7 +669,7 @@ test(
 			await choose(page, desktop, 'Saved desktop', 'Unavailable VNC · VNC');
 			await choose(page, desktop, 'Connection method', 'Guacamole gateway');
 			await button('Connect').click();
-			await expect(desktop.getByRole('alert')).toHaveText('The desktop connection failed.', { timeout: 15000 });
+			await dismissNotice(page, 'The desktop connection failed.', 15000);
 			await choose(page, desktop, 'Saved desktop', 'VNC fixture · VNC');
 			await button('Connect').click();
 			await waitForPixels(canvas);
@@ -1038,8 +1045,8 @@ test(
 			await button('Connect').click();
 			await waitForPixels(canvas);
 			await button('Disconnect').click();
-			await expect(desktop.getByRole('status')).toHaveText('Disconnected');
-			await expect(desktop.getByRole('alert')).toHaveCount(0);
+			await expect(button('Connect')).toBeEnabled();
+			await expect(page.locator('[data-ui="toast"][data-tone="error"]')).toHaveCount(0);
 			await expect.poll(() => closed).toBe(opened);
 
 			await button('Connect').click();
@@ -1050,7 +1057,7 @@ test(
 			await expect(button('Connect')).toBeEnabled();
 
 			await button('Connect').click();
-			await expect(desktop.getByRole('alert')).toHaveText('The desktop connection failed.', { timeout: 12_000 });
+			await dismissNotice(page, 'The desktop connection failed.', 12_000);
 			await expect(button('Connect')).toBeEnabled();
 		});
 	},

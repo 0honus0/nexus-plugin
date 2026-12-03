@@ -4,6 +4,7 @@ import { FolderOpen } from '@lucide/vue';
 import { defineComponent, h, onScopeDispose, reactive, shallowRef, type Component } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { PluginModuleApi, PluginWindowApi, PluginWindowProps } from 'nexus-terminal/browser';
+import { UiLoadingTiles } from 'nexus-terminal/browser/ui';
 import FilePreviewWindow from './FilePreviewWindow.vue';
 import FileManagerTile from './FileManagerTile.vue';
 import FileList from '../../../../shared/browser/FileList.vue';
@@ -14,6 +15,7 @@ import { EditorPreferences } from './editor-preferences.js';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
 	attachPluginStylesheet(context, import.meta.url);
+	context.app.log.registerMessages({ en: messages.en.notices, zh: messages.zh.notices });
 
 	const editorPreferences = new EditorPreferences();
 	const pending: { group: string | undefined; documents: PreviewDocument[] }[] = [];
@@ -78,7 +80,11 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 				return () =>
 					fileManagerView.value
 						? h(fileManagerView.value, props)
-						: h('p', { role: 'status' }, messages[language(locale.value)].loading);
+						: h(UiLoadingTiles, {
+								role: 'status',
+								'aria-label': messages[language(locale.value)].loading,
+								style: { minBlockSize: '100%', alignContent: 'center' },
+							});
 			}
 
 			const tabs = shallowRef(batch.documents);
@@ -109,6 +115,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 				h(FilePreviewWindow, {
 					tabs: tabs.value,
 					view,
+					log: context.app.log,
 					active: active.value,
 					editorPreferences,
 

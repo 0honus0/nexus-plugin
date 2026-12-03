@@ -67,7 +67,9 @@ it.each([
 		expect(catalogRequests).toBe(0);
 		try {
 			await launch.click();
-			await expect(manager.getByRole('status')).toContainText('Loading passkeys');
+			const loading = manager.getByRole('status', { name: 'Loading passkeys…', exact: true });
+			await expect(loading).toBeVisible();
+			await expect(loading).toHaveText('');
 			await expect(manager.getByRole('button', { name: 'Add passkey', exact: true })).toHaveCount(0);
 		} finally {
 			response.resolve();

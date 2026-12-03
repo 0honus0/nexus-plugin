@@ -440,6 +440,23 @@
 	overflow-wrap: anywhere;
 }
 
+.connections-test-summary {
+	display: grid;
+	min-block-size: 90px;
+	place-content: center;
+	justify-items: center;
+	gap: 10px;
+	text-align: center;
+}
+
+.connections-test-summary[data-tone='success'] > svg {
+	color: var(--ui-success);
+}
+
+.connections-test-summary[data-tone='danger'] > svg {
+	color: var(--ui-danger);
+}
+
 .connections-test-dialog .ui-dialog__footer > [data-ui='button'] {
 	flex: 1 1 auto;
 	min-inline-size: max-content;

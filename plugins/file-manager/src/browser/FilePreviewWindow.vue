@@ -2,8 +2,16 @@
 	import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
 	import { useEventListener } from '@vueuse/core';
 	import { useI18n } from 'vue-i18n';
-	import { UiButton, UiDialog, UiEmptyState, UiField, UiInput, UiSelect } from 'nexus-terminal/browser/ui';
-	import type { PluginWindowApi } from 'nexus-terminal/browser';
+	import {
+		UiButton,
+		UiDialog,
+		UiEmptyState,
+		UiField,
+		UiInput,
+		UiLoadingTiles,
+		UiSelect,
+	} from 'nexus-terminal/browser/ui';
+	import type { PluginBrowserLogApi, PluginWindowApi } from 'nexus-terminal/browser';
 	import type { FileManagerFile } from '@nexus-terminal/workspace/file-manager-api';
 	import { File, Settings2 } from '@lucide/vue';
 	import type { EditorPreferences } from './editor-preferences.js';
@@ -13,6 +21,7 @@
 	const props = defineProps<{
 		tabs: readonly PreviewDocument[];
 		view: PluginWindowApi;
+		log: Pick<PluginBrowserLogApi, 'report'>;
 		editorPreferences: EditorPreferences;
 	}>();
 	const active = defineModel<string | undefined>('active');
@@ -210,6 +219,7 @@
 				:key="tab.id"
 				:tab="tab"
 				:signal="view.signal"
+				:log="log"
 				:visible="tab.id === active && visible"
 				:focused="tab.id === active && focused"
 				:editor-settings="settings"
@@ -221,7 +231,12 @@
 		<UiEmptyState v-else-if="loadFailed" :icon="File" :title="copy.previewStatus.failed">
 			<UiButton @click="loadPreview">{{ copy.refresh }}</UiButton>
 		</UiEmptyState>
-		<p v-else-if="tabs.length" class="file-preview-window__empty" role="status">{{ copy.previewStatus.loading }}</p>
+		<UiLoadingTiles
+			v-else-if="tabs.length"
+			class="file-preview-window__empty"
+			role="status"
+			:aria-label="copy.previewStatus.loading"
+		/>
 		<p v-if="!tabs.length" class="file-preview-window__empty" role="status">{{ copy.empty }}</p>
 		<UiDialog v-model:open="discardOpen" :title="copy.unsaved" :close-label="copy.cancel">
 			<p>
@@ -306,6 +321,7 @@
 		height: 100%;
 		margin: 0;
 		place-items: center;
+		align-content: center;
 		color: var(--ui-muted);
 	}
 	.editor-settings {

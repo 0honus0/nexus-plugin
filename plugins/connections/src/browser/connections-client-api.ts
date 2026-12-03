@@ -19,6 +19,7 @@ import {
 	type ConnectionEditorRequest,
 } from '../shared/connection-types.js';
 import type { ConnectionTestResult } from '../shared/ssh-route-types.js';
+import { messages } from './messages.js';
 
 import type { ConnectionCreateOptions, ConnectionsClientApi } from './connections-client-contract.js';
 
@@ -163,6 +164,26 @@ export class ConnectionsClient implements ConnectionsClientApi {
 					? cause.message
 					: 'CONNECTIONS_OPERATION_FAILED';
 		this.#context.app.log.report({ level: 'error', code, userVisible });
+	}
+
+	reportTest(result: ConnectionTestResult, signal: AbortSignal): void {
+		if (this.#context.signal.aborted || signal.aborted) return;
+		if (result.ok) {
+			this.#context.app.log.report({
+				level: 'info',
+				code: 'CONNECTION_TEST_SUCCEEDED',
+				params: { ms: result.durationMs },
+				userVisible: true,
+			});
+		} else if (!result.issue.fingerprint) {
+			const { code } = result.issue;
+			this.#context.app.log.report({
+				level: 'error',
+				code: Object.hasOwn(messages.en.test.errors, code) ? code : 'CONNECTION_TEST_FAILED',
+				params: { code },
+				userVisible: true,
+			});
+		}
 	}
 
 	async create(input: ConnectionInput, options?: ConnectionCreateOptions): Promise<Connection> {

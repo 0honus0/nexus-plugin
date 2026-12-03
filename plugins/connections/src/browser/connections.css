@@ -458,8 +458,9 @@
 }
 
 .connections-test-dialog .ui-dialog__footer > [data-ui='button'] {
-	flex: 1 1 auto;
-	min-inline-size: max-content;
+	--ui-button-padding-inline: 6px;
+	line-height: 1.2;
+	white-space: normal;
 }
 
 .connections-test-result p {

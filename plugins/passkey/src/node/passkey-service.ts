@@ -44,18 +44,18 @@ export class PasskeyService {
 	readonly #registrations = new Ceremonies<Ceremony & { userHandle: string }>();
 	readonly #authentications = new Ceremonies<Ceremony>();
 	readonly #ownerHandle = randomBytes(32).toString('base64url');
-	#statusRevision = 0;
+	#readinessRevision = 0;
 
 	constructor(private readonly context: PluginContextApi) {
 		this.storage = new PasskeyStorage(context.app.database);
 	}
 
-	async refreshStatus() {
-		const revision = ++this.#statusRevision;
-		const count = await this.storage.count();
-		if (revision !== this.#statusRevision || this.context.signal.aborted) return;
+	async refreshReadiness() {
+		const revision = ++this.#readinessRevision;
+		const registered = await this.storage.has();
+		if (revision !== this.#readinessRevision || this.context.signal.aborted) return;
 		this.context.self.readiness.set(
-			count > 0
+			registered
 				? { state: 'ready' }
 				: { state: 'pending', reason: { code: 'PLUGIN_CONFIGURATION_REQUIRED', applicationId: 'main' } },
 		);
@@ -113,7 +113,7 @@ export class PasskeyService {
 			signal,
 		);
 		if (!created) throw new HttpFailure(409, 'PASSKEY_ALREADY_REGISTERED');
-		await this.refreshStatus();
+		await this.refreshReadiness();
 		return created;
 	}
 

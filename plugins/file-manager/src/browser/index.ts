@@ -81,8 +81,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 					fileManagerView.value
 						? h(fileManagerView.value, props)
 						: h(UiLoadingTiles, {
-								role: 'status',
-								'aria-label': messages[language(locale.value)].loading,
+								label: messages[language(locale.value)].loading,
 								style: { minBlockSize: '100%', alignContent: 'center' },
 							});
 			}

@@ -132,7 +132,7 @@
 						<p>{{ t('connectionsReadFailed') }}</p>
 						<UiButton @click="emit('retry')">{{ t('retryConnections') }}</UiButton>
 					</template>
-					<UiLoadingTiles v-else role="status" :aria-label="t('loadingConnections')" />
+					<UiLoadingTiles v-else :label="t('loadingConnections')" />
 				</div>
 				<CollapsibleRoot
 					v-for="group in groups"

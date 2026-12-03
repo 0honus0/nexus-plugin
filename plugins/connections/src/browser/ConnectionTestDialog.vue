@@ -50,7 +50,7 @@
 			if (!signal.aborted)
 				result.value = { ok: false, issue: { stage: 'route', code: 'CONNECTIONS_OPERATION_FAILED' } };
 		} finally {
-			working.value = false;
+			if (!signal.aborted) working.value = false;
 		}
 	}
 
@@ -122,7 +122,7 @@
 				v-else
 				tone="primary"
 				:loading="working"
-				:aria-label="working ? t('test.running') : undefined"
+				:aria-description="working ? t('test.running') : undefined"
 				@click="run"
 				>{{ t('test.retry') }}</UiButton
 			>

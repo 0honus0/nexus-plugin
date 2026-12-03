@@ -474,12 +474,7 @@
 			</template>
 		</UiDialog>
 	</div>
-	<UiLoadingTiles
-		v-else
-		class="spreadsheet-preview__loading"
-		role="status"
-		:aria-label="copy.previewStatus.loading"
-	/>
+	<UiLoadingTiles v-else class="spreadsheet-preview__loading" :label="copy.previewStatus.loading" />
 </template>
 
 <style scoped>

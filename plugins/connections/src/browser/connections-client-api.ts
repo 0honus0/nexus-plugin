@@ -19,7 +19,6 @@ import {
 	type ConnectionEditorRequest,
 } from '../shared/connection-types.js';
 import type { ConnectionTestResult } from '../shared/ssh-route-types.js';
-import { messages } from './messages.js';
 
 import type { ConnectionCreateOptions, ConnectionsClientApi } from './connections-client-contract.js';
 
@@ -176,11 +175,9 @@ export class ConnectionsClient implements ConnectionsClientApi {
 				userVisible: true,
 			});
 		} else if (!result.issue.fingerprint) {
-			const { code } = result.issue;
 			this.#context.app.log.report({
 				level: 'error',
-				code: Object.hasOwn(messages.en.test.errors, code) ? code : 'CONNECTION_TEST_FAILED',
-				params: { code },
+				code: result.issue.code,
 				userVisible: true,
 			});
 		}

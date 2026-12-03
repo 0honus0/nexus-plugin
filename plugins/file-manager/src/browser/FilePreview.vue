@@ -526,8 +526,7 @@
 		<UiLoadingTiles
 			v-else-if="state === 'loading'"
 			class="file-preview__loader"
-			role="status"
-			:aria-label="copy.previewStatus.loading"
+			:label="copy.previewStatus.loading"
 		/>
 		<UiEmptyState v-else :icon="File" :title="copy.previewStatus[state]" />
 		<footer class="file-preview__footer">

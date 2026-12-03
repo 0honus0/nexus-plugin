@@ -79,7 +79,7 @@
 
 <template>
 	<section class="passkey-app" :class="{ 'passkey-app--empty': !items?.length }" :aria-busy="reading">
-		<UiLoadingTiles v-if="reading && !items" role="status" :aria-label="t('loading')" />
+		<UiLoadingTiles v-if="reading && !items" :label="t('loading')" />
 		<UiEmptyState v-else-if="!items" :icon="Fingerprint" :title="t('loadFailed')">
 			<UiButton @click="load"><RefreshCw :size="16" />{{ t('retry') }}</UiButton>
 		</UiEmptyState>

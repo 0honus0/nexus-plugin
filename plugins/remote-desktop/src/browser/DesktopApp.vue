@@ -196,7 +196,7 @@
 
 	function showFailure(code: string): void {
 		stop('error');
-		report(Object.hasOwn(messages.en.errors, code) ? code : 'DESKTOP_FAILED');
+		report(code);
 	}
 
 	async function start(trust?: DesktopSessionInput['trust']): Promise<void> {

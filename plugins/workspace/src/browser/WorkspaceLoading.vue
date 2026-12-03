@@ -10,7 +10,7 @@
 
 <template>
 	<div class="workspace-loading">
-		<UiLoadingTiles role="status" :aria-label="i18n.t('loadingWorkspace')" />
+		<UiLoadingTiles :label="i18n.t('loadingWorkspace')" />
 	</div>
 </template>
 

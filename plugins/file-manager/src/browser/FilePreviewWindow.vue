@@ -234,8 +234,7 @@
 		<UiLoadingTiles
 			v-else-if="tabs.length"
 			class="file-preview-window__empty"
-			role="status"
-			:aria-label="copy.previewStatus.loading"
+			:label="copy.previewStatus.loading"
 		/>
 		<p v-if="!tabs.length" class="file-preview-window__empty" role="status">{{ copy.empty }}</p>
 		<UiDialog v-model:open="discardOpen" :title="copy.unsaved" :close-label="copy.cancel">

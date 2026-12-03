@@ -543,12 +543,7 @@
 				>
 					<div ref="pageViews" class="pdfViewer" />
 				</div>
-				<UiLoadingTiles
-					v-if="!pageCount"
-					class="pdf-preview__loading"
-					role="status"
-					:aria-label="copy.previewStatus.loading"
-				/>
+				<UiLoadingTiles v-if="!pageCount" class="pdf-preview__loading" :label="copy.previewStatus.loading" />
 			</div>
 		</div>
 	</section>

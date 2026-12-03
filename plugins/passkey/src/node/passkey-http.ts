@@ -95,7 +95,7 @@ export function registerPasskeyHttp(context: PluginContextApi, service: PasskeyS
 
 			async handler({ id }: z.output<typeof PasskeyIdSchema>, signal) {
 				if (!(await service.storage.remove(id, signal))) throw new HttpFailure(404, 'PASSKEY_NOT_FOUND');
-				await service.refreshStatus();
+				await service.refreshReadiness();
 				return {};
 			},
 		},

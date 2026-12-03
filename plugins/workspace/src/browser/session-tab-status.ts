@@ -6,7 +6,7 @@ export function sessionTabStatus(tab: SessionInfo, attachment: AttachmentStatus 
 	if (releasing && (tab.markedForSuspend || tab.state === 'suspended'))
 		return { key: 'suspending', tone: 'warning', busy: true } as const;
 	if (attachment === 'ssh-reconnecting') return { key: 'sshReconnecting', tone: 'warning', busy: false } as const;
-	if ((tab.mode !== 'files' && tab.terminal !== 'running') || attachment === 'disconnected')
+	if (tab.terminal !== 'running' || attachment === 'disconnected')
 		return { key: 'disconnected', tone: 'danger', busy: false } as const;
 	if (attachment === 'connected')
 		return tab.markedForSuspend || tab.state === 'suspended'

@@ -1,4 +1,4 @@
-import type { FileManagerFile } from '@nexus-terminal/workspace/file-manager-api';
+import type { FileManagerFile } from './file-document-types.js';
 import type { editor } from 'monaco-editor/editor/editor.api';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';

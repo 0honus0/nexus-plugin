@@ -111,7 +111,11 @@ export function planReleases(plugins, catalog, requested, version) {
 		}
 		ordered.add(plugin);
 	}
-	return [...ordered].map(({ name, manifest }) => ({ plugin: name, tag: `${name}/v${manifest.version}` }));
+	return [...ordered].map(({ name, manifest }) => ({
+		plugin: name,
+		tag: `${name}/v${manifest.version}`,
+		prerelease: semver.prerelease(manifest.version) !== null,
+	}));
 }
 
 function gitOutput(...args) {

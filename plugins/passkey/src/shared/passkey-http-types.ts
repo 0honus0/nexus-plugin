@@ -42,6 +42,8 @@ export const PasskeyIdSchema = z.strictObject({ id: Base64Schema });
 
 export const PasskeyNameSchema = z.string().trim().min(1).max(80);
 
+export const PasskeyRenameSchema = PasskeyIdSchema.extend({ name: PasskeyNameSchema });
+
 export const PasskeySchema = z.strictObject({
 	id: Base64Schema,
 	name: PasskeyNameSchema.or(z.literal('')),

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import '../../../../shared/browser/catalog.css';
+	import '../../../../shared/browser/styles/catalog.css';
 	import { useI18n } from 'vue-i18n';
 	import { computed, onMounted, ref, watch, watchEffect, type Ref } from 'vue';
 	import { messages } from './messages.js';

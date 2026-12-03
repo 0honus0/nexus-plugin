@@ -12,7 +12,7 @@ it.each([
 	{ aaguid: undefined, name: '', label: 'Passkey' },
 	{ aaguid: 'd548826e-79b4-db40-a3d8-11116f7e8349', name: 'Bitwarden Passkey', label: 'Bitwarden Passkey' },
 ])(
-	'enrolls, signs in with, and removes $label',
+	'enrolls, renames, signs in with, and removes $label',
 	async ({ aaguid, name, label }) => {
 		await using resources = new AsyncDisposableStack();
 		const host = await startHost(resources, id, [pluginFixture(new URL('../', import.meta.url), id)]);
@@ -104,13 +104,28 @@ it.each([
 		await expect(list).toHaveCount(0);
 		await emptyState.getByRole('button', addButton).click();
 		await expect(manager.getByText(label, { exact: true })).toBeVisible();
-		const addAnother = list.getByRole('listitem').last().getByRole('button', addButton);
+		const addAnother = manager.getByRole('button', addButton);
 		await expect(addAnother).toBeEnabled();
-		await expect(addAnother).toHaveAttribute('data-appearance', 'ghost');
+		await expect(addAnother).toHaveAttribute('data-appearance', 'soft');
+		await expect(list.getByRole('listitem')).toHaveCount(1);
 		await expect(emptyState).toHaveCount(0);
 
 		const { items } = PasskeyListSchema.parse(await host.json(path + '/passkeys'));
 		expect(items).toEqual([expect.objectContaining({ name, origin: origin.origin })]);
+		const renamed = 'Laptop key';
+		await manager.getByRole('button', { name: 'Rename ' + label, exact: true }).click();
+		const renameDialog = page.getByRole('dialog', { name: 'Rename passkey', exact: true });
+		const nameField = renameDialog.getByRole('textbox', { name: 'Name', exact: true });
+		await expect(nameField).toHaveValue(name);
+		await nameField.fill('  ');
+		await expect(renameDialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+		await nameField.fill(' ' + renamed + ' ');
+		await nameField.press('Enter');
+		await expect(renameDialog).toBeHidden();
+		await expect(list.getByText(renamed, { exact: true })).toBeVisible();
+		expect(PasskeyListSchema.parse(await host.json(path + '/passkeys')).items).toEqual([
+			{ ...items[0], name: renamed },
+		]);
 		await reload(host, id);
 
 		expect((await page.request.post(origin.origin + '/api/auth/logout', { data: {} })).ok()).toBe(true);
@@ -125,7 +140,7 @@ it.each([
 		expect(replay.status()).toBe(400);
 
 		await page.getByRole('button', { name: 'Passkeys', exact: true }).click();
-		await manager.getByRole('button', { name: 'Remove · ' + label, exact: true }).click();
+		await manager.getByRole('button', { name: 'Remove · ' + renamed, exact: true }).click();
 		const deletion = Promise.withResolvers<void>();
 		await page.route(
 			'**/passkeys/*',

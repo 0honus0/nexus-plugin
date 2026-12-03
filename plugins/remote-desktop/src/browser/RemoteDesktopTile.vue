@@ -2,7 +2,7 @@
 	import type { PluginApplicationTileProps } from 'nexus-terminal/browser';
 	import { UiActionCard } from 'nexus-terminal/browser/ui';
 	import { useI18n } from 'vue-i18n';
-	import '../../../../shared/browser/app-tile.css';
+	import '../../../../shared/browser/styles/app-tile.css';
 	import { messages } from './messages.js';
 
 	defineProps<PluginApplicationTileProps>();

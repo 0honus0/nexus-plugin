@@ -21,6 +21,7 @@ export async function startWorkspaceSsh(
 	const fingerprint =
 		'SHA256:' + createHash('sha256').update(parsed.getPublicSSH()).digest('base64').replace(/=+$/u, '');
 	const channels: ServerChannel[] = [];
+	const shellPeers = new WeakMap<ServerChannel, Connection>();
 	const peers = new Set<Connection>();
 	const terminalRequests = { pty: 0, shell: 0, exec: 0 };
 	let samples = 0;
@@ -60,6 +61,7 @@ export async function startWorkspaceSsh(
 					const shell = allow();
 					shell.resume();
 					channels.push(shell);
+					shellPeers.set(shell, peer);
 				});
 				session.on('exec', (allow, reject, info) => {
 					terminalRequests.exec++;
@@ -80,5 +82,5 @@ export async function startWorkspaceSsh(
 	});
 	server.listen(0, '0.0.0.0');
 	await once(server, 'listening');
-	return { fingerprint, channels, peers, terminalRequests, port: (server.address() as AddressInfo).port };
+	return { fingerprint, channels, peers, shellPeers, terminalRequests, port: (server.address() as AddressInfo).port };
 }

@@ -42,6 +42,7 @@ export async function startProvider(resources: AsyncDisposableStack) {
 	let discoveries = 0;
 	let subject = ownerSubject;
 	let validSignature = true;
+	let authorizationDenied = false;
 	let issuer: string;
 
 	const server = createServer(
@@ -84,10 +85,14 @@ export async function startProvider(resources: AsyncDisposableStack) {
 						url.searchParams.get('client_id') !== clientId
 					)
 						return json({ error: 'invalid_request' }, 400);
-					const code = randomUUID();
-					codes.set(code, { nonce, challenge, redirectUri });
 					const callback = new URL(redirectUri);
 					callback.searchParams.set('state', state);
+					if (authorizationDenied) {
+						callback.searchParams.set('error', 'access_denied');
+						return res.writeHead(303, { location: callback.href }).end();
+					}
+					const code = randomUUID();
+					codes.set(code, { nonce, challenge, redirectUri });
 					callback.searchParams.set('code', code);
 					return res.writeHead(303, { location: callback.href }).end();
 				}
@@ -160,6 +165,10 @@ export async function startProvider(resources: AsyncDisposableStack) {
 
 		setValidSignature(value: boolean) {
 			validSignature = value;
+		},
+
+		setAuthorizationDenied(value: boolean) {
+			authorizationDenied = value;
 		},
 
 		get tokensIssued() {

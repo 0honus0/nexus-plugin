@@ -1,4 +1,4 @@
-import type { MaybeRefOrGetter, Ref } from 'vue';
+import type { MaybeRefOrGetter } from 'vue';
 
 export type InputPoint = { x: number; y: number };
 
@@ -17,15 +17,4 @@ export interface InputGestureOptions {
 	onPinchStart?: () => void;
 	onPinch?: (ratio: number) => void;
 	onEnd?: (kind: InputGestureKind, point: InputPoint, canceled: boolean) => void;
-}
-
-export interface InputScaleOptions {
-	target: MaybeRefOrGetter<HTMLElement | undefined>;
-	value: Ref<number>;
-	min: number;
-	max: number;
-	step?: number;
-	precision?: number;
-	enabled?: () => boolean;
-	onChange?: (value: number) => void;
 }

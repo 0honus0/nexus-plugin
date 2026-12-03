@@ -11,7 +11,7 @@ pnpm exec playwright install chromium
 pnpm test:plugin credentials
 ```
 
-插件的浏览器、后端和共享契约分别位于 `src/browser`、`src/node` 和 `src/shared`，测试位于 `tests/`。跨插件复用的源码位于仓库根目录的 `shared/`。`pnpm test:sdk` 通过私有测试插件检查 SDK 在实际宿主内的集成。可用 `NEXUS_TEST_IMAGE` 指定本地候选镜像。
+插件的浏览器、后端和共享契约分别位于 `src/browser`、`src/node` 和 `src/shared`，测试位于 `tests/`。跨插件复用的源码在 `shared/browser/` 和 `shared/node/` 下按功能归档。`pnpm test:sdk` 通过私有测试插件检查 SDK 在实际宿主内的集成。可用 `NEXUS_TEST_IMAGE` 指定本地候选镜像。
 
 局域网浏览器测试使用 `NEXUS_TEST_CDP` 指定 Chrome 地址，`NEXUS_TEST_CDP_BIND` 指定测试宿主的中继地址。验证 Windows 下载落盘时，另外提供浏览器机器上的独立目录 `NEXUS_TEST_CDP_DOWNLOAD_DIR`。
 
@@ -29,7 +29,7 @@ gh workflow run ci.yml --ref main
 
 插件通过 `peerDependencies.nexus-terminal` 声明适用的宿主版本，通过 `nexus.dependsOn` 声明运行时插件依赖。提供方改变公开契约时，同步调整调用方和依赖范围，并用实际打包的 SDK 及插件验证安装和调用。
 
-`pnpm test:plugin`、CI 和发布流程默认拉取 `scripts/ci/host-image.txt` 中的本体 `latest` 镜像。显式设置 `NEXUS_TEST_IMAGE` 时，直接使用指定镜像。有额外原生端到端测试的插件在自己的 `package.json` 中声明 `test:native`，CI 和正式发布会在常规套件之后运行它。
+插件 CI 从本体 `dev` 的最新代码构建测试镜像，供各插件及预发布打包复用。手动预发布也使用本体 `dev`。`pnpm test:plugin` 和正式发布验证默认拉取 `scripts/ci/host-image.txt` 中的本体 `latest` 镜像。显式设置 `NEXUS_TEST_IMAGE` 时使用指定镜像。额外的原生端到端测试由插件通过 `test:native` 声明，在 CI 和发布验证中运行。
 
 在空数据库验证当前首版结构。新版插件更新 `plugins/<插件目录名>/package.json` 的 `version` 后合入 `main`。主分支的 CI 通过后，自动打包尚未进入市场的版本，按依赖顺序发布并生成 `<插件目录名>/v<版本>` 标签。需要重试时可从 `main` 手动选择插件。
 

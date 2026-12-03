@@ -1,4 +1,4 @@
-import { useWorkspaceTransfers } from '../transfers/workspace-transfers';
+import { useWorkspaceFileWindow } from '../workspace-file-window.js';
 import { computed, ref, watch, onScopeDispose } from 'vue';
 import { useMediaQuery } from '@vueuse/core';
 import {
@@ -50,9 +50,9 @@ export function usePresentation(context: () => PresentationContext) {
 	const keyboardDisabled = computed(
 		() => !loaded.value || (!toolOpen.keyboard && context().transport.terminalClosed.value),
 	);
-	const transfers = useWorkspaceTransfers();
+	const files = useWorkspaceFileWindow();
 	watch(
-		() => transfers?.open.value,
+		() => files.value?.transfersOpen.value,
 		(open) => {
 			if (open)
 				for (const [id, value] of Object.entries(config.value.tools))
@@ -71,7 +71,7 @@ export function usePresentation(context: () => PresentationContext) {
 
 	function toggle(id: WorkspaceTool) {
 		if (!loaded.value) return;
-		if (transfers) transfers.open.value = false;
+		files.value?.hideTransfers();
 		if (config.value.tools[id] && !panelVisibility[id as WorkspacePane]) {
 			const next = !toolOpen[id];
 			if (config.value.tools[id]?.presentation === 'sheet')

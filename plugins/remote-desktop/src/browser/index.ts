@@ -1,4 +1,4 @@
-import { attachPluginStylesheet } from '../../../../shared/browser/plugin-stylesheet.mjs';
+import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
 import { defineAsyncComponent, defineComponent, h, onScopeDispose, shallowRef, type ShallowRef } from 'vue';
 import { Monitor } from '@lucide/vue';
 import type { PluginModuleApi, PluginWindowApi, PluginWindowProps } from 'nexus-terminal/browser';

@@ -3,15 +3,6 @@ import { defaultTerminalFontSize, terminalFontFamily, TerminalDisplaySchema } fr
 
 const name = z.string().trim().min(1).max(120);
 
-export const FavoriteInputSchema = z.strictObject({
-	name,
-	path: z
-		.string()
-		.min(1)
-		.max(4096)
-		.refine((value) => !value.includes('\0')),
-});
-
 export const CommandInputSchema = z.strictObject({
 	name,
 	command: z
@@ -71,7 +62,6 @@ export const WorkspacePreferencesSchema = z.strictObject({
 	/** Auto predicts only after observing slow remote echoes; never predicts composition candidates. */
 	localEcho: LocalEchoModeSchema,
 	/** Applies to file, folder and batch deletion from menus or keyboard shortcuts. */
-	confirmFileDeletion: z.boolean(),
 	/** Applies only to Workspace terminals, including future connections. */
 	display: TerminalDisplaySchema,
 });
@@ -80,7 +70,6 @@ export function createDefaultWorkspacePreferences(): z.infer<typeof WorkspacePre
 	return {
 		theme: null,
 		localEcho: 'auto',
-		confirmFileDeletion: true,
 		display: {
 			fontFamily: terminalFontFamily,
 			fontSizes: { compact: defaultTerminalFontSize, wide: defaultTerminalFontSize },
@@ -92,8 +81,6 @@ export function createDefaultWorkspacePreferences(): z.infer<typeof WorkspacePre
 
 const meta = { id: z.uuid(), version: z.number().int().positive() };
 
-export const FavoriteSchema = FavoriteInputSchema.extend({ ...meta, lastUsedAt: z.number().nullable() });
-
 export const CommandSchema = CommandInputSchema.extend({
 	...meta,
 	usageCount: z.number().int().nonnegative(),
@@ -103,13 +90,10 @@ export const CommandSchema = CommandInputSchema.extend({
 export const ThemeSchema = ThemeInputSchema.extend(meta);
 
 export const WorkspaceCatalogSchema = z.object({
-	favorites: z.array(FavoriteSchema),
 	commands: z.array(CommandSchema),
 	themes: z.array(ThemeSchema),
 	preferences: WorkspacePreferencesSchema.extend({ version: z.number().int().nonnegative() }),
 });
-
-export type Favorite = z.infer<typeof FavoriteSchema>;
 
 export type QuickCommand = z.infer<typeof CommandSchema>;
 
@@ -117,6 +101,6 @@ export type TerminalTheme = z.infer<typeof ThemeInputSchema> & { id: string; ver
 
 export type WorkspaceCatalog = z.infer<typeof WorkspaceCatalogSchema>;
 
-export const CatalogResourceSchema = z.enum(['favorites', 'commands', 'themes']);
+export const CatalogResourceSchema = z.enum(['commands', 'themes']);
 
 export type CatalogResource = z.infer<typeof CatalogResourceSchema>;

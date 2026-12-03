@@ -1,20 +1,9 @@
-import { attachPluginStylesheet } from '../../../../shared/browser/plugin-stylesheet.mjs';
-import {
-	computed,
-	defineAsyncComponent,
-	defineComponent,
-	h,
-	onScopeDispose,
-	provide,
-	shallowReactive,
-	type Component,
-} from 'vue';
+import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
+import { defineAsyncComponent, defineComponent, h, onScopeDispose, provide, type Component } from 'vue';
 import { SquareTerminal } from '@lucide/vue';
 import { useI18n } from 'vue-i18n';
 import type { PluginModuleApi, PluginWindowProps } from 'nexus-terminal/browser';
 import { WorkspaceI18n, registerWorkspaceNotices, workspaceTitle } from './workspace-i18n.js';
-import type { FileManagerPresentation, WorkspaceFileManagerApi } from './file-manager-api.js';
-import { fileListKey } from './file-list-key.js';
 import { workspaceSessionTabsKey, type WorkspaceTabsComponent } from './workspace-session-tabs-key.js';
 import WorkspaceTile from './WorkspaceTile.vue';
 import WorkspaceLoading from './WorkspaceLoading.vue';
@@ -24,9 +13,6 @@ import './workspace.css';
 export const activate: PluginModuleApi['activate'] = (context) => {
 	registerWorkspaceNotices(context);
 	attachPluginStylesheet(context, import.meta.url);
-
-	const filePresentations = shallowReactive(new Set<{ presentation: FileManagerPresentation }>());
-	const filePresentation = computed(() => [...filePresentations].at(-1));
 
 	function preload() {
 		context.signal.throwIfAborted();
@@ -99,25 +85,15 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			context.signal.throwIfAborted();
 			const layouts = new WorkspaceLayoutState(context);
 			return defineComponent({
-				props: ['context', 'view', 'filesOnly'],
+				props: ['context', 'view'],
 
-				setup(props: PluginWindowProps & { filesOnly?: boolean }) {
+				setup(props: PluginWindowProps) {
 					const { locale } = useI18n({ useScope: 'global' });
 					const i18n = new WorkspaceI18n(locale);
 					onScopeDispose(i18n.dispose);
-					provide(
-						workspaceSessionTabsKey,
-						props.filesOnly
-							? { component: sessionTabs, preload: preloadTabs }
-							: { component: terminalTabs, preload: preloadTerminalTabs },
-					);
+					provide(workspaceSessionTabsKey, { component: terminalTabs, preload: preloadTerminalTabs });
 					provide(workspaceLayoutStateKey, layouts);
-					provide(
-						fileListKey,
-						computed(() => filePresentation.value?.presentation.list),
-					);
-					return () =>
-						h(App, { ...props, ctx: context, i18n, openFile: filePresentation.value?.presentation.open });
+					return () => h(App, { ...props, ctx: context, i18n });
 				},
 			});
 		},
@@ -125,28 +101,6 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 		loadingComponent: WorkspaceLoading,
 		delay: 0,
 	});
-
-	const FileManagerView = defineComponent({
-		props: ['context', 'view'],
-
-		setup(props: PluginWindowProps) {
-			return () => h(WorkspaceView, { ...props, filesOnly: true });
-		},
-	});
-
-	context.provide('fileManager', {
-		registerFilePresentation(presentation) {
-			const registration = { presentation };
-			filePresentations.add(registration);
-			return {
-				view: FileManagerView,
-
-				unregister() {
-					filePresentations.delete(registration);
-				},
-			};
-		},
-	} satisfies WorkspaceFileManagerApi);
 
 	context.contribute({
 		applications: [

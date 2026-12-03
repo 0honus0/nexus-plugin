@@ -1,21 +1,28 @@
-import { attachPluginStylesheet } from '../../../../shared/browser/plugin-stylesheet.mjs';
-import type { FileManagerFile, FileManagerOpenFile } from '@nexus-terminal/workspace/file-manager-api';
+import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
+import type { FileManagerFile, FileManagerOpenFile } from './file-document-types.js';
+import type { FileManagerApi } from './file-manager-api.js';
+import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
+import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 import { FolderOpen } from '@lucide/vue';
-import { defineComponent, h, onScopeDispose, reactive, shallowRef, type Component } from 'vue';
+import { defineAsyncComponent, defineComponent, h, onScopeDispose, reactive, shallowRef } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { PluginModuleApi, PluginWindowApi, PluginWindowProps } from 'nexus-terminal/browser';
-import { UiLoadingTiles } from 'nexus-terminal/browser/ui';
 import FilePreviewWindow from './FilePreviewWindow.vue';
 import FileManagerTile from './FileManagerTile.vue';
-import FileList from '../../../../shared/browser/FileList.vue';
 import { language, messages } from './messages.js';
 import { previewFormat } from './preview-formats.js';
 import { PreviewDocument } from './preview-document.js';
 import { EditorPreferences } from './editor-preferences.js';
+import { FileManagerWindow } from './file-manager-window.js';
+import { FilePreferences } from './file-preferences.js';
+import { FileManagerI18n, registerFileNotices } from './file-manager-i18n.js';
+import './file-browser.css';
+
+const FileManagerApp = defineAsyncComponent(() => import('./FileManagerApp.vue'));
 
 export const activate: PluginModuleApi['activate'] = (context) => {
 	attachPluginStylesheet(context, import.meta.url);
-	context.app.log.registerMessages({ en: messages.en.notices, zh: messages.zh.notices });
+	registerFileNotices(context);
 
 	const editorPreferences = new EditorPreferences();
 	const pending: { group: string | undefined; documents: PreviewDocument[] }[] = [];
@@ -51,23 +58,46 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 		return true;
 	};
 
-	const fileManagerView = shallowRef<Component>();
-	context.use({ workspace: ['@nexus-terminal/workspace', 'fileManager'] }, ({ plugin, signal, onDispose }) => {
-		const presentation = { list: FileList, open: openFile };
-		const { view: component, unregister } = plugin.workspace.registerFilePresentation(presentation);
+	const preferences = new FilePreferences(context);
+	const connections = shallowRef<ConnectionsClientApi>();
+	const credentials = shallowRef<CredentialsClientApi>();
+	context.use(
+		{
+			connections: ['@nexus-terminal/connections', 'connections'],
+			credentials: ['@nexus-terminal/credentials', 'credentials'],
+		},
+		({ plugin, signal }) => {
+			signal.throwIfAborted();
+			signal.addEventListener(
+				'abort',
+				() => {
+					connections.value = undefined;
+					credentials.value = undefined;
+				},
+				{ once: true },
+			);
+			connections.value = plugin.connections;
+			credentials.value = plugin.credentials;
+		},
+	);
+	const api: FileManagerApi = {
+		bindWindow(view, owner = view) {
+			const window = new FileManagerWindow(context, view, owner.signal, preferences, openFile, connections);
+			const removePluginCleanup = context.onDispose(dispose);
+			const removeViewCleanup = view.onDispose(dispose);
+			const removeOwnerCleanup = owner === view ? undefined : owner.onDispose(dispose);
 
-		function release() {
-			unregister();
-			if (fileManagerView.value === component) fileManagerView.value = undefined;
-		}
+			function dispose(): Promise<void> {
+				removePluginCleanup();
+				removeViewCleanup();
+				removeOwnerCleanup?.();
+				return window.dispose();
+			}
 
-		signal.addEventListener('abort', release, { once: true });
-		onDispose(() => {
-			signal.removeEventListener('abort', release);
-			release();
-		});
-		fileManagerView.value = component;
-	});
+			return window;
+		},
+	};
+	context.provide('files', api);
 
 	const component = defineComponent({
 		props: ['context', 'view'],
@@ -77,13 +107,17 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			const batch = pending.shift();
 			if (!batch) {
 				const { locale } = useI18n({ useScope: 'global' });
+				const i18n = new FileManagerI18n(locale);
+				onScopeDispose(i18n.dispose);
 				return () =>
-					fileManagerView.value
-						? h(fileManagerView.value, props)
-						: h(UiLoadingTiles, {
-								label: messages[language(locale.value)].loading,
-								style: { minBlockSize: '100%', alignContent: 'center' },
-							});
+					h(FileManagerApp, {
+						context,
+						view,
+						i18n,
+						connections: connections.value,
+						credentials: credentials.value,
+						api,
+					});
 			}
 
 			const tabs = shallowRef(batch.documents);

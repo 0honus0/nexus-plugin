@@ -11,7 +11,6 @@
     "skipLibCheck": true,
     "noEmit": true,
     "paths": {
-      "@nexus-terminal/workspace/file-manager-api": ["./src/browser/file-manager-api.ts"],
       "@nexus-terminal/ssh/ssh-api": ["../ssh/src/node/ssh-contract.ts"],
       "@nexus-terminal/credentials/credentials-api": ["../credentials/src/node/credentials-contract.ts"],
       "@nexus-terminal/connections/connections-api": ["../connections/src/node/connections-contract.ts"],
@@ -24,9 +23,10 @@
       "@nexus-terminal/remote-tools/remote-transfer-types": ["../remote-tools/src/shared/remote-transfer-types.ts"],
       "@nexus-terminal/credentials/credentials-client-api": [
         "../credentials/src/browser/credentials-client-contract.ts"
-      ]
+      ],
+      "@nexus-terminal/file-manager/file-manager-api": ["../file-manager/src/browser/file-manager-api.ts"]
     }
   },
-  "include": ["src/**/*.ts", "src/**/*.vue", "../../shared/browser/FileList.vue", "tests/**/*.ts", "scripts/**/*.ts"],
+  "include": ["src/**/*.ts", "src/**/*.vue", "tests/**/*.ts", "scripts/**/*.ts"],
   "exclude": ["tests/fixtures/published-consumer.ts"]
 }

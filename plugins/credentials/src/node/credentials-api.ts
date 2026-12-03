@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createPrivateKey } from 'node:crypto';
 import type { SshApi } from '@nexus-terminal/ssh/ssh-api';
 import type { PluginAppApi } from 'nexus-terminal/node';
-import { WriteQueue } from '../../../../shared/node/write-queue.mjs';
+import { WriteQueue } from '../../../../shared/node/async/write-queue.mjs';
 import {
 	CredentialInputSchema,
 	CredentialPatchSchema,

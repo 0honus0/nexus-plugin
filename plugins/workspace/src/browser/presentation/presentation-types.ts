@@ -2,7 +2,6 @@ import type { Component } from 'vue';
 import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
 import type { SessionInfo } from '../../shared/workspace-types';
 import type { WorkspacePane, WorkspaceTool } from '../../shared/workspace-layout-types';
-import type { FileManagerOpenFile } from '../file-manager-api';
 import type { SshRecovery } from '../use-ssh-recovery';
 import type { SessionTransport } from '../use-session-transport';
 import type { TerminalInput } from '../terminal/terminal-input';
@@ -20,7 +19,6 @@ export interface PresentationContext {
 	transport: SessionTransport;
 	recovery: SshRecovery;
 	input: TerminalInput;
-	openFile?: FileManagerOpenFile;
 	busy(value: boolean): void;
 }
 

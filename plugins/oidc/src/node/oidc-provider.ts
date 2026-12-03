@@ -73,9 +73,9 @@ export async function beginOidcAuthorization(client: Configuration, redirectUri:
 	return { authorizationUrl: authorizationUrl.href, flow: { state, nonce, verifier, client, redirectUri } };
 }
 
-export async function verifyOidcAuthorization(flow: OidcAuthorization, callback: URL) {
+export async function verifyOidcAuthorization(flow: OidcAuthorization, query: string) {
 	const url = new URL(flow.redirectUri);
-	url.search = callback.search;
+	url.search = query;
 	try {
 		const response = await authorizationCodeGrant(flow.client, url, {
 			pkceCodeVerifier: flow.verifier,

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HttpFailure, type PluginContextApi } from 'nexus-terminal/node';
 import type { Configuration } from 'openid-client';
-import { oidcBindingCallbackPath, type OidcBindingInput } from '../shared/oidc-http-types.js';
+import { oidcCallbackPath, oidcFlowLifetime, type OidcBindingInput } from '../shared/oidc-http-types.js';
 import {
 	beginOidcAuthorization,
 	discoverOidc,
@@ -9,8 +9,6 @@ import {
 	type OidcAuthorization,
 } from './oidc-provider.js';
 import { OidcStorage, secretContext, type StoredOidcConfig } from './oidc-storage.js';
-
-export const oidcFlowLifetime = 300_000;
 
 const cryptoOptions = { mode: 'local', context: secretContext } as const;
 
@@ -53,7 +51,7 @@ export class OidcService {
 		if (this.#saving) throw new HttpFailure(409, 'OIDC_CONFIGURATION_CHANGED');
 		const revision = this.#revision;
 		const { config, client } = await this.#prepare(input, signal);
-		const redirectUri = new URL(oidcBindingCallbackPath, config.origin).href;
+		const redirectUri = new URL(oidcCallbackPath, config.origin).href;
 		const { authorizationUrl, flow } = await beginOidcAuthorization(client, redirectUri);
 		signal.throwIfAborted();
 		if (revision !== this.#revision || this.#saving) throw new HttpFailure(409, 'OIDC_CONFIGURATION_CHANGED');
@@ -64,9 +62,7 @@ export class OidcService {
 	async finishBinding(transaction: string, query: string, signal: AbortSignal) {
 		const flow = this.#take(transaction, new URLSearchParams(query), 'binding');
 		if (flow?.purpose !== 'binding') throw new HttpFailure(400, 'OIDC_BINDING_FAILED');
-		const callback = new URL(flow.redirectUri);
-		callback.search = query;
-		const subject = await verifyOidcAuthorization(flow, callback);
+		const subject = await verifyOidcAuthorization(flow, query);
 		signal.throwIfAborted();
 		if (flow.revision !== this.#revision) throw new HttpFailure(409, 'OIDC_CONFIGURATION_CHANGED');
 		if (subject === undefined) throw new HttpFailure(400, 'OIDC_BINDING_FAILED');
@@ -88,11 +84,11 @@ export class OidcService {
 		}
 	}
 
-	async start(origin: string, callbackPath: string, signal: AbortSignal) {
+	async start(origin: string, signal: AbortSignal) {
 		const config = this.#config;
 		if (!config || config.origin !== origin) throw new HttpFailure(400, 'OIDC_ORIGIN_MISMATCH');
 		const client = await this.#resolveClient(config);
-		const redirectUri = new URL(callbackPath, config.origin).href;
+		const redirectUri = new URL(oidcCallbackPath, config.origin).href;
 		const { authorizationUrl, flow } = await beginOidcAuthorization(client, redirectUri);
 		signal.throwIfAborted();
 		if (this.#config !== config) throw new HttpFailure(503, 'OIDC_CONFIGURATION_CHANGED');
@@ -100,11 +96,11 @@ export class OidcService {
 		return { authorizationUrl, transaction };
 	}
 
-	async verify(transaction: string | undefined, callback: URL, signal: AbortSignal) {
+	async verify(transaction: string | undefined, query: string, signal: AbortSignal) {
 		if (!transaction) return;
-		const flow = this.#take(transaction, callback.searchParams, 'login');
+		const flow = this.#take(transaction, new URLSearchParams(query), 'login');
 		if (flow?.purpose !== 'login' || flow.config !== this.#config) return;
-		const subject = await verifyOidcAuthorization(flow, callback);
+		const subject = await verifyOidcAuthorization(flow, query);
 		signal.throwIfAborted();
 		if (subject !== flow.config.subject || flow.config !== this.#config) return;
 		return { origin: flow.config.origin, revision: this.#revision };

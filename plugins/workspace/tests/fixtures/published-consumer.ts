@@ -1,22 +1,15 @@
 import type { PluginModuleApi as NodePlugin, PluginServicesApi as NodeServices } from 'nexus-terminal/node';
-import type { PluginModuleApi as BrowserPlugin } from 'nexus-terminal/browser';
+import type { PluginModuleApi as BrowserPlugin, PluginWindowApi } from 'nexus-terminal/browser';
 import { UiButton } from 'nexus-terminal/browser/ui';
-import { h, type EmitFn, type FunctionalComponent } from 'vue';
+import { h } from 'vue';
 import type {} from '@nexus-terminal/ssh/ssh-api';
 import type { ConnectionDialError } from '@nexus-terminal/connections/connections-api';
 import type { CredentialError } from '@nexus-terminal/credentials/credentials-api';
 import type {} from '@nexus-terminal/connections/connections-client-api';
 import type {} from '@nexus-terminal/credentials/credentials-client-api';
 import type {} from '@nexus-terminal/remote-tools/remote-tools-api';
-import type {
-	FileManagerListComponent,
-	FileManagerListEmits,
-	FileManagerListEntry,
-	FileManagerListProps,
-	FileManagerListSlots,
-} from '@nexus-terminal/workspace/file-manager-api';
+import type {} from '@nexus-terminal/file-manager/file-manager-api';
 import { RemoteCommandSchema } from '@nexus-terminal/remote-tools/remote-tools-types';
-import PublishedFileList from './PublishedFileList.vue';
 
 declare module 'nexus-terminal/node' {
 	interface PluginServicesApi {
@@ -67,26 +60,6 @@ export function consumeNode(context: Parameters<NodePlugin['activate']>[0], expe
 	);
 }
 
-const FileList: FileManagerListComponent = PublishedFileList;
-
-export function verifyFileSelection(
-	emit: EmitFn<FileManagerListEmits>,
-	entry: FileManagerListEntry,
-	event: KeyboardEvent,
-) {
-	// @ts-expect-error File selection delivers the original mouse event.
-	emit('select', entry, event);
-}
-
-const listWithoutNavigation: FunctionalComponent<
-	FileManagerListProps,
-	FileManagerListEmits,
-	FileManagerListSlots
-> = () => null;
-
-// @ts-expect-error The renderer exposes navigation for the complete listing.
-export const incompatibleFileList: FileManagerListComponent = listWithoutNavigation;
-
 export const consumeBrowser: BrowserPlugin['activate'] = (context) => {
 	context.contribute({
 		widgets: [
@@ -102,20 +75,26 @@ export const consumeBrowser: BrowserPlugin['activate'] = (context) => {
 		{
 			connections: ['@nexus-terminal/connections', 'connections'],
 			credentials: ['@nexus-terminal/credentials', 'credentials'],
-			workspace: ['@nexus-terminal/workspace', 'fileManager'],
 		},
 		(scope) => {
 			void scope.plugin.connections.refresh(scope.signal);
 			void scope.plugin.credentials.refresh(scope.signal);
-			const registration = scope.plugin.workspace.registerFilePresentation({
-				list: FileList,
-
-				open: (file) => file.name.endsWith('.txt'),
-			});
-			scope.onDispose(registration.unregister);
 		},
 	);
 };
+
+export function useFilePanel(
+	context: Parameters<BrowserPlugin['activate']>[0],
+	view: PluginWindowApi,
+	connectionId: string,
+) {
+	return context.use({ files: ['@nexus-terminal/file-manager', 'files'] }, (scope) => {
+		const window = scope.plugin.files.bindWindow(view, scope);
+		window.openSession('file-panel', connectionId);
+		scope.onDispose(() => window.closeSession('file-panel'));
+		void window.panel;
+	});
+}
 
 export function errorCode(error: ConnectionDialError | CredentialError): string {
 	return error.code;

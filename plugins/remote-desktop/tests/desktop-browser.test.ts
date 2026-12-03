@@ -30,7 +30,7 @@ test('packaged desktop registers a launcher and opens the saved VNC profile', { 
 		),
 	);
 
-	const browser = await startBrowser(resources, host.origin, { locale: 'en-US' });
+	const browser = await startBrowser(resources, host.origin, { locale: 'en-US', reducedMotion: 'reduce' });
 	const { page, origin: url } = browser;
 	await extendPluginActivation(
 		page,

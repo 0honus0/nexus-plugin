@@ -1,16 +1,11 @@
 {
   "name": "@nexus-terminal/workspace",
-  "version": "0.0.1",
+  "version": "0.0.2-dev.1",
   "type": "module",
   "description": "SSH terminals, files, server status and quick commands",
   "files": [
     "dist"
   ],
-  "exports": {
-    "./file-manager-api": {
-      "types": "./dist/types/browser/file-manager-api.d.ts"
-    }
-  },
   "scripts": {
     "build": "node ../../scripts/build-plugin.mjs",
     "typecheck": "vue-tsc --noEmit",
@@ -31,8 +26,9 @@
     },
     "dependsOn": {
       "@nexus-terminal/credentials": "^0.0.1",
-      "@nexus-terminal/connections": "^0.0.1",
-      "@nexus-terminal/remote-tools": "^0.0.1"
+      "@nexus-terminal/connections": "^0.0.2-dev.1",
+      "@nexus-terminal/remote-tools": "^0.0.1",
+      "@nexus-terminal/file-manager": "^0.0.2-dev.1"
     },
     "i18n": {
       "zh-CN": {

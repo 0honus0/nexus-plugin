@@ -15,7 +15,7 @@ it('compiles an outside author project with the published plugin contracts', asy
 	const project = await mkdtemp(join(tmpdir(), 'nexus-plugin-consumer-'));
 	try {
 		const tarballs: Record<string, string> = {};
-		for (const name of ['ssh', 'credentials', 'connections', 'remote-tools', 'workspace']) {
+		for (const name of ['ssh', 'credentials', 'connections', 'remote-tools', 'file-manager', 'workspace']) {
 			const id = '@nexus-terminal/' + name;
 			const fixture = pluginFixture(new URL(`plugins/${name}/`, root), id);
 			const archive = fixture.archive ?? join(project, `${name}.tgz`);
@@ -25,10 +25,6 @@ it('compiles an outside author project with the published plugin contracts', asy
 		const sdk = fileURLToPath(new URL(repository.devDependencies['nexus-terminal'].slice('file:'.length), root));
 		await Promise.all([
 			copyFile(new URL('./fixtures/published-consumer.ts', import.meta.url), join(project, 'consumer.ts')),
-			copyFile(
-				new URL('./fixtures/PublishedFileList.vue', import.meta.url),
-				join(project, 'PublishedFileList.vue'),
-			),
 			writeFile(
 				join(project, 'package.json'),
 				JSON.stringify({
@@ -54,7 +50,7 @@ it('compiles an outside author project with the published plugin contracts', asy
 						verbatimModuleSyntax: true,
 						noEmit: true,
 					},
-					include: ['consumer.ts', 'PublishedFileList.vue'],
+					include: ['consumer.ts'],
 				}),
 			),
 		]);
@@ -72,7 +68,7 @@ it('compiles an outside author project with the published plugin contracts', asy
 				import { RemoteCommandSchema } from '@nexus-terminal/remote-tools/remote-tools-types';
 				assert.ok(UiButton);
 				assert.equal(RemoteCommandSchema.parse({ executable: 'true' }).executable, 'true');
-				for (const entry of ['@nexus-terminal/ssh/ssh-api', '@nexus-terminal/connections/connections-api', '@nexus-terminal/credentials/credentials-api', '@nexus-terminal/workspace/file-manager-api'])
+				for (const entry of ['@nexus-terminal/ssh/ssh-api', '@nexus-terminal/connections/connections-api', '@nexus-terminal/credentials/credentials-api', '@nexus-terminal/file-manager/file-manager-api'])
 					await assert.rejects(import(entry), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });`,
 			],
 			{ cwd: project },

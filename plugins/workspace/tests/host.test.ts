@@ -22,9 +22,14 @@ import {
 import { BackgroundSnapshotSchema } from '../src/shared/workspace-background-types.js';
 import { WorkspaceLayoutResponseSchema, WorkspaceLayoutSchema } from '../src/shared/workspace-layout-types.js';
 import { SessionCreateResultSchema, SessionListResponseSchema } from '../src/shared/workspace-types.js';
+import {
+	FileSessionListSchema,
+	OpenFileSessionResultSchema,
+} from '../../file-manager/src/shared/file-session-types.js';
 
 const id = '@nexus-terminal/workspace';
 const base = '/api/plugins/' + encodeURIComponent(id);
+const fileBase = '/api/plugins/' + encodeURIComponent('@nexus-terminal/file-manager');
 // The full workflow drives hundreds of Playwright actions over the network when using remote CDP.
 const workflowTimeout = process.env.NEXUS_TEST_CDP ? 180_000 : 90_000;
 
@@ -39,7 +44,7 @@ it(
 async function runWorkspace() {
 	await using resources = new AsyncDisposableStack();
 	const host = await startHost(resources, id, [
-		...['ssh', 'credentials', 'connections', 'remote-tools'].map((name) =>
+		...['ssh', 'credentials', 'connections', 'remote-tools', 'file-manager'].map((name) =>
 			pluginFixture(new URL('../../' + name + '/', import.meta.url), '@nexus-terminal/' + name),
 		),
 		pluginFixture(new URL('../', import.meta.url), id),
@@ -109,7 +114,7 @@ async function runWorkspace() {
 	);
 
 	expect(await host.json(base + '/layouts/compact')).toEqual({ layout: null });
-	expect(await host.json(base + '/catalog')).toMatchObject({ favorites: [], commands: [], themes: [] });
+	expect(await host.json(base + '/catalog')).toMatchObject({ commands: [], themes: [] });
 	expect(await host.json(base + '/appearance')).toMatchObject({ image: null, presets: [] });
 	const layout = WorkspaceLayoutSchema.parse({
 		version: 4,
@@ -130,19 +135,19 @@ async function runWorkspace() {
 	expect(await host.json(base + '/layouts/wide')).toEqual({ layout: null });
 	expect((await host.request(base + '/layouts/medium')).status).toBe(400);
 	const favoriteCatalog = await host.json(
-		base + '/catalog/favorites',
-		{ version: 0, value: { name: 'Fixture path', path: '/prefetch-fixture' } },
+		fileBase + '/favorites',
+		{ name: 'Fixture path', path: '/prefetch-fixture' },
 		'POST',
-		201,
+		200,
 	);
 	expect(favoriteCatalog).toMatchObject({
-		favorites: [{ name: 'Fixture path', path: '/prefetch-fixture', lastUsedAt: null }],
+		items: [{ name: 'Fixture path', path: '/prefetch-fixture', lastUsedAt: null }],
 	});
 	const {
-		favorites: [favorite],
-	} = z.object({ favorites: z.array(z.object({ id: z.uuid() })) }).parse(favoriteCatalog);
-	expect(await host.json(base + '/catalog/favorites/' + favorite.id + '/use', undefined, 'POST')).toMatchObject({
-		favorites: [{ id: favorite.id, lastUsedAt: expect.any(Number) }],
+		items: [favorite],
+	} = z.object({ items: z.array(z.object({ id: z.uuid() })) }).parse(favoriteCatalog);
+	expect(await host.json(fileBase + '/favorites/' + favorite.id + '/use', undefined, 'POST')).toMatchObject({
+		items: [{ id: favorite.id, lastUsedAt: expect.any(Number) }],
 	});
 
 	const png = Buffer.from(
@@ -177,7 +182,7 @@ async function runWorkspace() {
 	const sessionAsset = Promise.withResolvers<void>();
 	const catalog = Promise.withResolvers<void>();
 	let statusSample = Promise.withResolvers<void>();
-	const workspaceCatalog = Promise.withResolvers<void>();
+	const saveFavorite = Promise.withResolvers<void>();
 	const handshakeStarted = Promise.withResolvers<void>();
 	const releaseHandshake = Promise.withResolvers<void>();
 	await page.route('**' + base + '/sessions', async (route) => {
@@ -205,21 +210,18 @@ async function runWorkspace() {
 		await sessionAsset.promise;
 		await route.continue();
 	});
-	await page.route('**/api/plugins/*/catalog', async (route) => {
-		const endpoint = decodeURIComponent(new URL(route.request().url()).pathname);
-		if (endpoint.includes('/@nexus-terminal/workspace/')) {
-			await workspaceCatalog.promise;
-			await route.continue();
-			return;
-		}
-		if (!endpoint.includes('/@nexus-terminal/connections/')) {
-			await route.continue();
-			return;
-		}
-		await catalog.promise;
-		if (catalogAvailable) await route.continue();
-		else await route.fulfill({ status: 503, json: { code: 'CONNECTIONS_OPERATION_FAILED' } });
+	await page.route('**' + fileBase + '/favorites', async (route) => {
+		if (route.request().method() === 'POST') await saveFavorite.promise;
+		await route.continue();
 	});
+	await page.route(
+		'**/api/plugins/' + encodeURIComponent('@nexus-terminal/connections') + '/catalog',
+		async (route) => {
+			await catalog.promise;
+			if (catalogAvailable) await route.continue();
+			else await route.fulfill({ status: 503, json: { code: 'CONNECTIONS_OPERATION_FAILED' } });
+		},
+	);
 
 	await page.goto(browserOrigin);
 	await page.getByLabel('Username', { exact: true }).fill('owner');
@@ -343,11 +345,11 @@ async function runWorkspace() {
 		await favoriteEditor.getByRole('button', { name: 'Save', exact: true }).click();
 		await browserExpect(favoriteEditor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
 	} finally {
-		workspaceCatalog.resolve();
+		saveFavorite.resolve();
 	}
 	await browserExpect(favoriteEditor).toHaveCount(0);
-	expect(await host.json(base + '/catalog')).toMatchObject({
-		favorites: expect.arrayContaining([expect.objectContaining({ name: '/', path: '/' })]),
+	expect(await host.json(fileBase + '/favorites')).toMatchObject({
+		items: expect.arrayContaining([expect.objectContaining({ name: '/', path: '/' })]),
 	});
 
 	channels[0].write('audit selectable');
@@ -380,28 +382,47 @@ async function runWorkspace() {
 			201,
 		),
 	);
-	const destinationSession = SessionCreateResultSchema.parse(
-		await host.json(base + '/sessions', {
+	const destinationSession = OpenFileSessionResultSchema.parse(
+		await host.json(fileBase + '/sessions', {
 			connectionId: destinationConnection.id,
 			hostKeyFingerprint: target.fingerprint,
 		}),
 	);
-	if (destinationSession.result.state !== 'created') throw new Error('WORKSPACE_TEST_DESTINATION_NOT_CREATED');
+	if (destinationSession.result.state !== 'opened') throw new Error('WORKSPACE_TEST_DESTINATION_NOT_CREATED');
+	const destinationCookie = (await page.context().cookies()).map(({ name, value }) => name + '=' + value).join('; ');
+	const destinationSocket = new WebSocket(
+		host.origin.replace(/^http/u, 'ws') +
+			fileBase +
+			'/file-session?sessionId=' +
+			destinationSession.result.session.id,
+		{
+			headers: { cookie: destinationCookie },
+			handshakeTimeout: 5000,
+		},
+	);
+	resources.defer(() => destinationSocket.terminate());
+	await once(destinationSocket, 'open', { signal: AbortSignal.timeout(5000) });
 	const source = SessionListResponseSchema.parse(await host.json(base + '/sessions')).items.find(
-		(item) => item.id === sourceId,
+		({ id }) => id === sourceId,
 	);
 	expect(source).toMatchObject({ connectionId: connection.id, state: 'attached', terminal: 'running' });
+	const sourceFile = await until(async () =>
+		FileSessionListSchema.parse(await host.json(fileBase + '/sessions')).items.find(
+			({ connectionId }) => connectionId === connection.id,
+		),
+	);
 	const transferErrorStart = browserErrors.length;
 	await verifyWorkspaceTransfers(page, workspace, {
-		sourceId,
+		sourceId: sourceFile.id,
 		destinationId: destinationSession.result.session.id,
 		directory: destination,
 		readStarted: readStarted.promise,
 		releaseRead: releaseRead.resolve,
 	});
+
 	// The intentionally aborted upload must report exactly one expected error.
 	expect(browserErrors.slice(transferErrorStart)).toEqual([
-		expect.stringMatching(/source: @nexus-terminal\/workspace, code: WORKSPACE_OPERATION_FAILED\}/u),
+		expect.stringMatching(/source: @nexus-terminal\/file-manager, code: WORKSPACE_OPERATION_FAILED\}/u),
 	]);
 	browserErrors.splice(transferErrorStart, 1);
 
@@ -431,7 +452,12 @@ async function runWorkspace() {
 	expect(isBinary).toBe(true);
 	expect(output.toString()).toBe('fixture-output');
 
-	const file = base + '/sessions/' + sessionId + '/file?path=%2Ffile.txt';
+	const fileConnection = OpenFileSessionResultSchema.parse(
+		await host.json(fileBase + '/sessions', { connectionId: connection.id }),
+	).result;
+	if (fileConnection.state !== 'opened') throw new Error('FILE_TEST_SESSION_NOT_CREATED');
+	const fileSessionId = fileConnection.session.id;
+	const file = fileBase + '/sessions/' + fileSessionId + '/file?path=%2Ffile.txt';
 	const head = await host.request(file, { method: 'HEAD' });
 	expect(head.status).toBe(200);
 	expect(head.headers.get('content-length')).toBe(String(content.length));
@@ -439,13 +465,14 @@ async function runWorkspace() {
 	expect(range.status).toBe(206);
 	expect(await range.text()).toBe('example');
 
-	const upload = await host.request(base + '/sessions/' + sessionId + '/file?path=%2Fupload.txt&size=6', {
+	const upload = await host.request(fileBase + '/sessions/' + fileSessionId + '/file?path=%2Fupload.txt&size=6', {
 		method: 'PUT',
 		headers: { 'content-type': 'application/octet-stream' },
 		body: 'upload',
 	});
 	expect(upload.status).toBe(204);
 	expect(await readFile(join(directory, 'upload.txt'), 'utf8')).toBe('upload');
+	expect((await host.request(fileBase + '/sessions/' + fileSessionId, { method: 'DELETE' })).status).toBe(204);
 
 	const attachmentId = SessionListResponseSchema.parse(await host.json(base + '/sessions')).items.find(
 		(session) => session.id === sessionId,

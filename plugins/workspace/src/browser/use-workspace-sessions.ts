@@ -19,7 +19,6 @@ import type { WorkspaceSessionPresentation } from '../shared/workspace-layout-ty
 export function useWorkspaceSessions(props: {
 	ctx: PluginContextApi;
 	view: PluginWindowApi;
-	filesOnly?: boolean;
 	hasTransfers?: (id?: string) => boolean;
 	prepareSuspend?: (id: string) => WorkspaceSessionPresentation | undefined;
 }) {
@@ -39,7 +38,6 @@ export function useWorkspaceSessions(props: {
 		signal = AbortSignal.any([controller.signal, props.view.signal, props.ctx.signal]);
 	const client = new WorkspaceClient(props.ctx, signal);
 	const { request, report } = client;
-	const mode = props.filesOnly ? 'files' : 'terminal';
 
 	const busySessions = ref<Record<string, boolean>>({});
 	const tabIds = computed(() => new Set(tabs.value.map(({ id }) => id)));
@@ -52,16 +50,10 @@ export function useWorkspaceSessions(props: {
 	const suspendedClose = ref<SessionInfo>();
 	const removingSuspended = ref(false);
 	let resolveConfirmation: ((value: boolean) => void) | undefined;
-	let activateConnection = true;
 
 	function hasTransfers(id?: string): boolean {
 		const owned = id ? [id] : tabs.value.map((tab) => tab.id);
-		return owned.some(
-			(sessionId) =>
-				props.hasTransfers?.(sessionId) ||
-				busySessions.value[sessionId] ||
-				(sessionsById.value.get(sessionId)?.transfers ?? 0) > 0,
-		);
+		return owned.some((sessionId) => props.hasTransfers?.(sessionId) || busySessions.value[sessionId]);
 	}
 
 	function confirmTransfers(id?: string) {
@@ -92,7 +84,7 @@ export function useWorkspaceSessions(props: {
 		if (document.hidden) rememberForeground();
 	}
 
-	if (mode === 'terminal' && typeof document !== 'undefined') {
+	if (typeof document !== 'undefined') {
 		document.addEventListener('visibilitychange', visibilityChanged);
 		window.addEventListener('pagehide', rememberForeground);
 		onScopeDispose(() => {
@@ -202,7 +194,7 @@ export function useWorkspaceSessions(props: {
 			deferredSnapshot = items;
 			return;
 		}
-		sessions.value = items.filter(matchesMode);
+		sessions.value = items;
 		tabs.value = tabs.value.flatMap((tab) => {
 			const current = sessionsById.value.get(tab.id);
 			if (!current) return [];
@@ -218,10 +210,6 @@ export function useWorkspaceSessions(props: {
 			if (!tabIds.value.has(id)) delete busySessions.value[id];
 		}
 		if (active.value !== 'home' && !tabIds.value.has(active.value)) active.value = tabs.value[0]?.id ?? 'home';
-	}
-
-	function matchesMode(session: SessionInfo): boolean {
-		return session.mode === mode;
 	}
 
 	const stopState = props.ctx.app.state.subscribe(
@@ -273,7 +261,7 @@ export function useWorkspaceSessions(props: {
 		}
 	}
 
-	function start(id: string, activate = true) {
+	function start(id: string) {
 		if (connecting.value || closingWindow.value || suspending.value) return;
 		const connection = savedConnections.value.find((c) => c.id === id);
 		if (!connection || connection.type !== 'ssh') return;
@@ -283,7 +271,6 @@ export function useWorkspaceSessions(props: {
 		}
 		selected.value = id;
 		trust = {};
-		activateConnection = activate;
 		void connect();
 	}
 
@@ -300,17 +287,10 @@ export function useWorkspaceSessions(props: {
 		}
 	}
 
-	function add(session: SessionInfo, activate = true) {
-		if (
-			!matchesMode(session) ||
-			closingWindow.value ||
-			suspending.value ||
-			removingSuspended.value ||
-			suspendedClose.value
-		)
-			return;
+	function add(session: SessionInfo) {
+		if (closingWindow.value || suspending.value || removingSuspended.value || suspendedClose.value) return;
 		if (!tabs.value.some((s) => s.id === session.id)) tabs.value.push(session);
-		if (activate) active.value = session.id;
+		active.value = session.id;
 	}
 
 	async function connect() {
@@ -322,7 +302,6 @@ export function useWorkspaceSessions(props: {
 				'POST',
 				{
 					connectionId: selected.value,
-					...(mode === 'files' && { mode }),
 					...trust,
 				},
 				SessionCreateResultSchema,
@@ -334,7 +313,7 @@ export function useWorkspaceSessions(props: {
 			}
 			host.value = undefined;
 			trust = {};
-			add(value.session, activateConnection);
+			add(value.session);
 		} catch (cause) {
 			if (cause instanceof PluginHttpError && cause.code === 'WORKSPACE_CREDENTIAL_REQUIRED')
 				await editCredential(selected.value);
@@ -356,7 +335,7 @@ export function useWorkspaceSessions(props: {
 	}
 
 	async function releaseTab(id: string) {
-		const presentation = mode === 'terminal' ? props.prepareSuspend?.(id) : undefined;
+		const presentation = props.prepareSuspend?.(id);
 		const attachmentId = tabs.value.find((tab) => tab.id === id)?.attachmentId;
 		signal.throwIfAborted();
 		await request('sessions/' + id + '/release', 'POST', { presentation, attachmentId });

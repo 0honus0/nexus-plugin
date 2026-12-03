@@ -1,0 +1,18 @@
+import { z } from 'zod';
+import { RemotePathSchema } from './workspace-file-types.js';
+
+export const FavoriteInputSchema = z.strictObject({ name: z.string().trim().min(1).max(120), path: RemotePathSchema });
+
+export const FavoriteSchema = FavoriteInputSchema.extend({
+	id: z.uuid(),
+	version: z.number().int().positive(),
+	lastUsedAt: z.number().nullable(),
+});
+
+export const FilePreferencesSchema = z.strictObject({ confirmDeletion: z.boolean() });
+
+export const FileFavoritesSchema = z.strictObject({ items: z.array(FavoriteSchema) });
+
+export type Favorite = z.output<typeof FavoriteSchema>;
+
+export type FavoriteInput = z.output<typeof FavoriteInputSchema>;

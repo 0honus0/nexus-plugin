@@ -4,26 +4,25 @@ import type { SessionInfo } from '../src/shared/workspace-types';
 import { summarizeWorkspaceSessions } from '../src/browser/workspace-tile-state';
 import { WorkspaceI18n, workspaceTitle } from '../src/browser/workspace-i18n';
 
-it('summarizes confirmed session states and active transfers without inventing sessions', () => {
+it('summarizes confirmed session states without inventing sessions', () => {
 	const items = [
-		{ state: 'attached', transfers: 2, createdAt: 20, name: 'Workstation' },
-		{ state: 'attached', transfers: 0, createdAt: 10, name: 'Database' },
-		{ state: 'attached', terminal: 'lost', transfers: 0, createdAt: 30, name: 'Unavailable' },
-		{ state: 'suspended', transfers: 0 },
-		{ state: 'disconnected', transfers: 0 },
+		{ state: 'attached', createdAt: 20, name: 'Workstation' },
+		{ state: 'attached', createdAt: 10, name: 'Database' },
+		{ state: 'attached', terminal: 'lost', createdAt: 30, name: 'Unavailable' },
+		{ state: 'suspended' },
+		{ state: 'disconnected' },
 	] as SessionInfo[];
 	expect(summarizeWorkspaceSessions(items)).toEqual({
 		attached: 2,
 		suspended: 1,
 		disconnected: 2,
-		transfers: 2,
+
 		latestConnectedName: 'Workstation',
 	});
 	expect(summarizeWorkspaceSessions([])).toEqual({
 		attached: 0,
 		suspended: 0,
 		disconnected: 0,
-		transfers: 0,
 		latestConnectedName: undefined,
 	});
 });

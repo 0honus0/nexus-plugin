@@ -7,7 +7,7 @@
 	import { isTerminalFindShortcut } from './terminal-search';
 
 	const props = defineProps<{ addon: SearchAddon; active: boolean; i18n: WorkspaceI18n; highlightLimit: number }>();
-	const emit = defineEmits<{ open: []; clearSelection: []; focusTerminal: [] }>();
+	const emit = defineEmits<{ open: []; clearSelection: []; focusTerminal: []; revealMatch: [] }>();
 	const panelId = useId();
 	const panel = ref<HTMLElement>();
 	const trigger = ref<InstanceType<typeof UiButton>>();
@@ -48,9 +48,12 @@
 
 	function find(direction: 'next' | 'previous' | 'incremental'): void {
 		if (!visible.value || !props.active) return;
-		if (!query.value) clear();
-		else if (direction === 'previous') props.addon.findPrevious(query.value, options);
-		else props.addon.findNext(query.value, { ...options, incremental: direction === 'incremental' });
+		if (!query.value) return clear();
+		const found =
+			direction === 'previous'
+				? props.addon.findPrevious(query.value, options)
+				: props.addon.findNext(query.value, { ...options, incremental: direction === 'incremental' });
+		if (found) emit('revealMatch');
 	}
 
 	function open(terminalShortcut = false): void {

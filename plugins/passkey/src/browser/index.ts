@@ -1,4 +1,4 @@
-import { attachPluginStylesheet } from '../../../../shared/browser/plugin-stylesheet.mjs';
+import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
 import { Fingerprint } from '@lucide/vue';
 import type { PluginModuleApi } from 'nexus-terminal/browser';
 import { defineAsyncComponent } from 'vue';
@@ -21,6 +21,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 				component: defineAsyncComponent(preload),
 				preload,
 				scrollMode: 'window',
+				defaultWindowSize: { width: 540, height: 400 },
 			},
 		],
 		login: [

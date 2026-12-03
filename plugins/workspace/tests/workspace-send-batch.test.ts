@@ -47,7 +47,7 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 	const host = await startHost(
 		resources,
 		plugin,
-		['ssh', 'credentials', 'connections', 'remote-tools', 'workspace'].map((name) =>
+		['ssh', 'credentials', 'connections', 'remote-tools', 'file-manager', 'workspace'].map((name) =>
 			pluginFixture(new URL(`../../${name}/`, import.meta.url), '@nexus-terminal/' + name),
 		),
 	);
@@ -152,7 +152,7 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 	await vi.waitFor(() => expect([firstSsh, secondSsh, missingSsh].map(({ peers }) => peers.size)).toEqual([0, 0, 0]));
 	for (const target of [firstSsh, secondSsh, missingSsh])
 		expect(target.terminalRequests).toEqual({ pty: 0, shell: 0, exec: 0 });
-	const sessions = (await host.json(path('workspace') + '/sessions')) as { items: { id: string; name: string }[] };
+	const sessions = (await host.json(path('file-manager') + '/sessions')) as { items: { id: string; name: string }[] };
 	expect(sessions.items.map(({ name }) => name)).toEqual(['Transfer source']);
 
 	await center.getByRole('button', { name: 'Collapse', exact: true }).click();
@@ -182,7 +182,7 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 
 	async function enqueue(file: string, names: string[]) {
 		const result = (await host.json(
-			path('workspace') + '/sessions/' + sessions.items[0].id + '/files/send',
+			path('file-manager') + '/sessions/' + sessions.items[0].id + '/files/send',
 			{
 				batchId: randomUUID(),
 				paths: ['/' + file],

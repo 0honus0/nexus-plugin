@@ -1,4 +1,4 @@
-import { attachPluginStylesheet } from '../../../../shared/browser/plugin-stylesheet.mjs';
+import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
 import { KeyRound } from '@lucide/vue';
 import { defineAsyncComponent, defineComponent, h } from 'vue';
 import type { PluginModuleApi, PluginWindowProps } from 'nexus-terminal/browser';
@@ -43,7 +43,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 
 				component,
 				preload,
-				tile: { component: CredentialsTile, showAtIconSize: true },
+				tile: { component: CredentialsTile },
 				scrollbarGutter: 'stable',
 			},
 		],

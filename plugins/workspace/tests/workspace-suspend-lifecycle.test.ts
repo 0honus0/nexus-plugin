@@ -6,17 +6,6 @@ import { WorkspaceService } from '../src/node/workspace-service';
 import { sessionTabStatus } from '../src/browser/session-tab-status';
 import type { SessionInfo } from '../src/shared/workspace-types';
 
-vi.mock('../src/node/workspace-storage.js', () => ({
-	WorkspaceStorage: class {
-		getHostKey() {
-			return {
-				fingerprint:
-					'SHA256:' + createHash('sha256').update('fixture-key').digest('base64').replace(/=+$/u, ''),
-			};
-		}
-	},
-}));
-
 class Socket extends EventEmitter {
 	readyState = 1;
 	bufferedAmount = 0;
@@ -65,7 +54,6 @@ function fixture() {
 		}),
 	};
 	const args = [
-		{},
 		{
 			get: async () => ({
 				id,
@@ -76,10 +64,12 @@ function fixture() {
 				credentialId: randomUUID(),
 			}),
 
-			dialSsh: async (_config: unknown, options: { hostVerifier: (key: Buffer) => boolean }) => {
-				expect(options.hostVerifier(Buffer.from('fixture-key'))).toBe(true);
-				return { connection, username: 'fixture' };
-			},
+			dialTrustedSsh: async () => ({
+				connection,
+				username: 'fixture',
+				hostKey: Buffer.from('fixture-key'),
+				fingerprint: 'SHA256:' + createHash('sha256').update('fixture-key').digest('base64url'),
+			}),
 		},
 		{ get: async () => ({ updatedAt: 0 }) },
 		new AbortController().signal,
@@ -100,7 +90,7 @@ function fixture() {
 		channel,
 		attach,
 
-		create: () => service.create({ connectionId: id, mode: 'terminal' }),
+		create: () => service.create({ connectionId: id }),
 	};
 }
 

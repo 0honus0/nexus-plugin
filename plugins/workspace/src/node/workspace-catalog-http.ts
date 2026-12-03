@@ -69,17 +69,6 @@ export function registerWorkspaceCatalogHttp(
 		},
 		{
 			method: 'post',
-			path: '/catalog/favorites/:id/use',
-			input: catalogItemInput,
-			output: WorkspaceCatalogSchema,
-			status: 200,
-			lifetime,
-
-			handler: ({ id }: z.output<typeof catalogItemInput>, signal: AbortSignal) =>
-				workspaceHttp(log, signal, () => catalog.useFavorite(id)),
-		},
-		{
-			method: 'post',
 			path: '/catalog/:kind',
 			input: postCatalogKindInput,
 			output: WorkspaceCatalogSchema,

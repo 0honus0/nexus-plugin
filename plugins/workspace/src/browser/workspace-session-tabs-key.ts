@@ -1,6 +1,8 @@
-import type { InjectionKey } from 'vue';
+import type { DefineComponent, InjectionKey } from 'vue';
 
-export type WorkspaceTabsComponent = typeof import('./WorkspaceSessionTabs.vue').default;
+type TabsView = InstanceType<typeof import('./WorkspaceSessionTabs.vue').default>;
+
+export type WorkspaceTabsComponent = DefineComponent<Omit<TabsView['$props'], 'terminalPane'>>;
 
 export const workspaceSessionTabsKey: InjectionKey<{
 	component: WorkspaceTabsComponent;

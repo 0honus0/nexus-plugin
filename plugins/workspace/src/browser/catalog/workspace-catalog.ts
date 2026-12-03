@@ -34,7 +34,6 @@ export class WorkspaceCatalog extends OptimisticDocument<CatalogSnapshot> {
 		const client = new WorkspaceClient(ctx, ctx.signal);
 		super(
 			{
-				favorites: [],
 				commands: [],
 				themes: [],
 				preferences: { ...createDefaultWorkspacePreferences(), version: 0 },
@@ -93,10 +92,6 @@ export class WorkspaceCatalog extends OptimisticDocument<CatalogSnapshot> {
 
 	used(id: string): Promise<boolean> {
 		return this.#mutate('commands/' + id + '/use', 'POST');
-	}
-
-	useFavorite(id: string): Promise<boolean> {
-		return this.#mutate('favorites/' + id + '/use', 'POST');
 	}
 
 	#mutate(path: string, method: string, data?: unknown): Promise<boolean> {

@@ -63,7 +63,7 @@ it('reconnects routed SSH in place, preserves scrollback and supports cancellati
 	const host = await startHost(
 		resources,
 		id,
-		['ssh', 'credentials', 'connections', 'remote-tools', 'workspace'].map((name) =>
+		['ssh', 'credentials', 'connections', 'remote-tools', 'file-manager', 'workspace'].map((name) =>
 			pluginFixture(new URL('../../' + name + '/', import.meta.url), '@nexus-terminal/' + name),
 		),
 	);
@@ -145,11 +145,15 @@ it('reconnects routed SSH in place, preserves scrollback and supports cancellati
 		SessionListResponseSchema.parse(await host.json(resource('workspace') + '/sessions')).items;
 
 	const [session] = await list();
+	const retainedFile = workspace.getByRole('button', { name: 'retained.txt', exact: true });
+	await browserExpect(retainedFile).toBeVisible();
 	expect(ssh.channels).toHaveLength(1);
-	expect(proxy.tunnels).toEqual([proxy.authority, proxy.authority]);
+	expect(proxy.tunnels).toEqual([proxy.authority, proxy.authority, proxy.authority]);
 
-	function disconnect() {
-		for (const peer of ssh.peers) peer.end();
+	function disconnectTerminal() {
+		const peer = ssh.shellPeers.get(ssh.channels.at(-1)!);
+		expect(peer).toBeDefined();
+		peer!.end();
 	}
 
 	for (const width of [320, 390, 1280]) {
@@ -179,7 +183,7 @@ it('reconnects routed SSH in place, preserves scrollback and supports cancellati
 		const toolSize = width < 700 ? await nav.boundingBox() : null;
 		const oldChannels = ssh.channels.length;
 		const oldTunnels = proxy.tunnels.length;
-		disconnect();
+		disconnectTerminal();
 		const waiting = notice.getByRole('status', { name: 'SSH disconnected. Waiting to reconnect.' });
 		await browserExpect(waiting).toBeVisible();
 		await browserExpect(waiting).toHaveText('');
@@ -215,7 +219,7 @@ it('reconnects routed SSH in place, preserves scrollback and supports cancellati
 		await browserExpect.poll(() => input).toBe('q');
 		if (output) await page.screenshot({ path: join(output, `${width}-ssh-recovered.png`) });
 	}
-	await browserExpect(workspace.getByRole('button', { name: 'retained.txt', exact: true })).toBeVisible();
+	await browserExpect(retainedFile).toBeVisible();
 	await browserExpect(workspace.locator('.metric-row')).toHaveCount(5);
 
 	await page.setViewportSize({ width: 320, height: 800 });
@@ -225,19 +229,19 @@ it('reconnects routed SSH in place, preserves scrollback and supports cancellati
 		started.resolve();
 		return finish.promise;
 	};
-	disconnect();
+	disconnectTerminal();
 	await reconnect.click();
 	try {
 		await started.promise;
 		await cancel.click();
-		await until(async () => ssh.peers.size === 0 || undefined);
+		await until(async () => ssh.peers.size === 1 || undefined);
 	} finally {
 		finish.resolve(true);
 	}
 	await browserExpect(reconnect).toBeVisible();
 	if (output) await page.screenshot({ path: join(output, '320-ssh-canceled.png') });
 	expect(ssh.channels).toHaveLength(4);
-	expect(proxy.tunnels).toHaveLength(6);
+	expect(proxy.tunnels).toHaveLength(7);
 	expect((await list())[0].terminal).toBe('lost');
 
 	authenticate = () => false;
@@ -246,7 +250,7 @@ it('reconnects routed SSH in place, preserves scrollback and supports cancellati
 	await browserExpect(reconnect).toBeVisible();
 	if (output) await page.screenshot({ path: join(output, '320-ssh-authentication.png') });
 	expect(ssh.channels).toHaveLength(4);
-	expect(proxy.tunnels).toHaveLength(7);
+	expect(proxy.tunnels).toHaveLength(8);
 
 	authenticate = () => true;
 	const touchContext = await page
@@ -296,7 +300,7 @@ it('reconnects routed SSH in place, preserves scrollback and supports cancellati
 	await browserExpect(touchKeyboard).toBeVisible();
 
 	authenticate = () => false;
-	disconnect();
+	disconnectTerminal();
 	await browserExpect(up).toBeDisabled();
 	await browserExpect(hideKeyboard).toBeEnabled();
 	await hideKeyboard.tap();

@@ -99,8 +99,6 @@ test(
 		const tile = page.locator('[data-tile="@nexus-terminal/credentials:applications:main"]');
 		const launch = tile.getByRole('button', { name: 'Credentials', exact: true });
 		await expect(launch).toBeVisible();
-		await expect(launch.getByText('Password', { exact: true })).toBeVisible();
-		await expect(launch.getByText('SSH key', { exact: true })).toBeVisible();
 		assert.equal(catalogRequests, 0);
 		await launch.press('Enter');
 		const app = page.getByRole('region', { name: 'Credentials', exact: true });
@@ -144,6 +142,10 @@ test(
 		assert.equal(nameBounds.x, usernameBounds.x);
 		assert.equal(nameBounds.width, usernameBounds.width);
 		assert.ok(usernameBounds.y >= nameBounds.y + nameBounds.height);
+		const cancelBounds = (await dialog.getByRole('button', { name: 'Cancel', exact: true }).boundingBox())!;
+		const saveBounds = (await dialog.getByRole('button', { name: 'Save', exact: true }).boundingBox())!;
+		assert.ok(Math.abs(cancelBounds.width - saveBounds.width) <= 1);
+		assert.equal(cancelBounds.y, saveBounds.y);
 		await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Browser credential');
 		await dialog.getByRole('textbox', { name: 'Username', exact: true }).fill('browser-user');
 		await dialog.locator('input[type=password]').fill('browser-fixture-password');

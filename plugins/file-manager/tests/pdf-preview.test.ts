@@ -72,7 +72,7 @@ test('PDF preview loads on demand and preserves its document position', { timeou
 	await writeFile(join(directory, 'invalid.pdf'), 'invalid PDF');
 	const server = await startWorkspaceSsh(resources, directory);
 	const host = await startHost(resources, '@nexus-terminal/file-manager', [
-		...['ssh', 'credentials', 'connections', 'remote-tools', 'workspace'].map((name) =>
+		...['ssh', 'credentials', 'connections', 'remote-tools'].map((name) =>
 			pluginFixture(new URL('../../' + name + '/', import.meta.url), '@nexus-terminal/' + name),
 		),
 		pluginFixture(new URL('../', import.meta.url), '@nexus-terminal/file-manager'),

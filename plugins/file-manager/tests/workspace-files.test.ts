@@ -31,7 +31,7 @@ test(
 		const host = await startHost(
 			resources,
 			'@nexus-terminal/file-manager',
-			['ssh', 'credentials', 'connections', 'remote-tools', 'workspace', 'file-manager'].map((plugin) =>
+			['ssh', 'credentials', 'connections', 'remote-tools', 'file-manager'].map((plugin) =>
 				pluginFixture(new URL('../../' + plugin + '/', import.meta.url), '@nexus-terminal/' + plugin),
 			),
 		);

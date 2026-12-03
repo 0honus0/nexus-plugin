@@ -21,11 +21,24 @@ export interface ConnectionSshDialResult {
 	readonly username: string;
 }
 
+export interface TrustedSshDialOptions extends Omit<ConnectionSshDialOptions, 'hostVerifier'> {
+	/** Explicit acceptance of the fingerprint shown in the host confirmation. */
+	readonly hostKeyFingerprint?: string;
+	/** Pin the server when reopening an existing session. */
+	readonly previousFingerprint?: string;
+}
+
+export interface TrustedSshDialResult extends ConnectionSshDialResult {
+	readonly hostKey: Buffer;
+	readonly fingerprint: string;
+}
+
 /** 会话由消费者管理，Connections 可提供带路由的 SSH 传输。 */
 export interface ConnectionsApi {
 	list(): Promise<ConnectionCatalog>;
 	get(id: string): Promise<Connection | undefined>;
 	dialSsh(connection: Connection, options: ConnectionSshDialOptions): Promise<ConnectionSshDialResult>;
+	dialTrustedSsh(connection: Connection, options: TrustedSshDialOptions): Promise<TrustedSshDialResult>;
 	create(input: ConnectionInput, signal?: AbortSignal): Promise<Connection>;
 	update(id: string, input: ConnectionInput, signal?: AbortSignal): Promise<Connection>;
 	remove(id: string, signal?: AbortSignal): Promise<void>;

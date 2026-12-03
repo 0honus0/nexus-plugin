@@ -9,7 +9,7 @@
 	import { usePresentation } from './use-presentation';
 	import WorkspaceNavigation from './WorkspaceNavigation.vue';
 	import TerminalPane from '../TerminalPane.vue';
-	import FilePane from '../FilePane.vue';
+	import WorkspaceFilePane from '../WorkspaceFilePane.vue';
 	import QuickCommands from '../commands/QuickCommands.vue';
 	import ServerStatus from '../status/ServerStatus.vue';
 	import TerminalAppearance from '../appearance/TerminalAppearance.vue';
@@ -63,19 +63,15 @@
 			id: 'files',
 			kind: 'region',
 			className: 'workspace-file-slot',
-			component: FilePane,
+			component: WorkspaceFilePane,
 
 			props() {
-				const { ctx, view, i18n, session, transport, openFile, busy, active } = props.context;
+				const { ctx, view, session, transport, busy, active } = props.context;
 				return {
 					ctx,
-					view,
-					i18n,
-					key: transport.generation.value,
-					sessionId: session.id,
-					enabled: active && visible('files') && transport.connected.value,
-					connected: transport.connected.value,
-					openFile,
+					session,
+					active: active && visible('files') && view.state.value.mode !== 'minimized',
+					terminalAvailable: transport.connected.value && !transport.terminalClosed.value,
 					onFileOpened: fileOpened,
 					onBusy: busy,
 				};

@@ -1,7 +1,7 @@
 import { PluginHttpError, type PluginContextApi, type PluginViewApi } from 'nexus-terminal/browser';
 import { readonly, ref, shallowRef } from 'vue';
 import { z } from 'zod';
-import { waitForSharedRead } from '../../../../shared/browser/wait-for-shared-read.mjs';
+import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
 import {
 	CredentialInputSchema,
 	CredentialSchema,

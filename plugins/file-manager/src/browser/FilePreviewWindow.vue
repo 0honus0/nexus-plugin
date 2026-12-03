@@ -12,7 +12,7 @@
 		UiSelect,
 	} from 'nexus-terminal/browser/ui';
 	import type { PluginBrowserLogApi, PluginWindowApi } from 'nexus-terminal/browser';
-	import type { FileManagerFile } from '@nexus-terminal/workspace/file-manager-api';
+	import type { FileManagerFile } from './file-document-types.js';
 	import { File, Settings2 } from '@lucide/vue';
 	import type { EditorPreferences } from './editor-preferences.js';
 	import { isDirty, type PreviewDocument } from './preview-document.js';

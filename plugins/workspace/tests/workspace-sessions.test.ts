@@ -74,11 +74,9 @@ it('does not delete a suspended session until confirmation and releases marked t
 		id: randomUUID(),
 		connectionId: randomUUID(),
 		name: 'Suspended',
-		mode: 'terminal',
 		state: 'suspended',
 		markedForSuspend: true,
 		terminal: 'running',
-		transfers: 0,
 		createdAt: 1,
 	};
 	let update!: (value: { items: SessionInfo[] }) => void;
@@ -177,11 +175,9 @@ it('applies the confirmed suspend mark without waiting for a state frame, preser
 		id: randomUUID(),
 		connectionId: randomUUID(),
 		name: 'Attached',
-		mode: 'terminal',
 		state: 'attached',
 		markedForSuspend: false,
 		terminal: 'running',
-		transfers: 0,
 		createdAt: 1,
 	};
 	let update!: (value: { items: SessionInfo[] }) => void;
@@ -219,10 +215,10 @@ it('applies the confirmed suspend mark without waiting for a state frame, preser
 		const marking = model.toggleSuspend(session.id);
 		expect(model.marking.value).toBe(session.id);
 		expect(model.tabs.value[0]?.markedForSuspend).toBe(false);
-		update({ items: [{ ...session, transfers: 2 }] });
+		update({ items: [{ ...session, name: 'Updated' }] });
 		marked.resolve({ ...session, markedForSuspend: true });
 		await marking;
-		expect(model.tabs.value[0]).toMatchObject({ markedForSuspend: true, transfers: 2 });
+		expect(model.tabs.value[0]).toMatchObject({ markedForSuspend: true, name: 'Updated' });
 		expect(model.marking.value).toBeUndefined();
 		json.mockRejectedValueOnce(new Error('fixture request failure'));
 		await model.toggleSuspend(session.id);
@@ -230,7 +226,7 @@ it('applies the confirmed suspend mark without waiting for a state frame, preser
 		expect(report).toHaveBeenCalledOnce();
 		json.mockResolvedValueOnce({ ...session, markedForSuspend: false });
 		await model.toggleSuspend(session.id);
-		expect(model.tabs.value[0]).toMatchObject({ markedForSuspend: false, transfers: 2 });
+		expect(model.tabs.value[0]).toMatchObject({ markedForSuspend: false, name: 'Updated' });
 		expect(JSON.parse(json.mock.calls[2]![2].body)).toEqual({ marked: false });
 		const retired = Promise.withResolvers<SessionInfo>();
 		json.mockReturnValueOnce(retired.promise);

@@ -8,7 +8,6 @@
     "outDir": "dist/types",
     "allowArbitraryExtensions": true,
     "paths": {
-      "@nexus-terminal/workspace/file-manager-api": ["./src/browser/file-manager-api.ts"],
       "@nexus-terminal/ssh/ssh-api": ["../ssh/dist/node/ssh-contract.d.ts"],
       "@nexus-terminal/credentials/credentials-api": ["../credentials/dist/types/node/credentials-contract.d.ts"],
       "@nexus-terminal/connections/connections-api": ["../connections/dist/types/node/connections-contract.d.ts"],
@@ -23,7 +22,8 @@
       ],
       "@nexus-terminal/credentials/credentials-client-api": [
         "../credentials/dist/types/browser/credentials-client-contract.d.ts"
-      ]
+      ],
+      "@nexus-terminal/file-manager/file-manager-api": ["../file-manager/dist/types/browser/file-manager-api.d.ts"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.vue"]

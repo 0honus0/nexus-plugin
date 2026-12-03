@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { FileEntrySchema } from '../shared/workspace-file-types';
 import { PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
 import { describeWorkspaceError } from './workspace-error.js';
 
@@ -40,16 +39,6 @@ export class WorkspaceClient {
 						headers: { 'content-type': 'application/json' },
 					}),
 		});
-	}
-
-	resolveFile(sessionId: string, path: string, signal: AbortSignal) {
-		return this.ctx.app.http.json(
-			'sessions/' + sessionId + '/files/resolve?' + new URLSearchParams({ path }),
-			FileEntrySchema,
-			{
-				signal: AbortSignal.any([this.signal, signal]),
-			},
-		);
 	}
 
 	async binary(path: string, options: RequestInit): Promise<Response> {

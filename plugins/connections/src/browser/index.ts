@@ -1,4 +1,4 @@
-import { attachPluginStylesheet } from '../../../../shared/browser/plugin-stylesheet.mjs';
+import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
 import { Server } from '@lucide/vue';
 import { defineAsyncComponent, defineComponent, h, provide, ref } from 'vue';
 import type { PluginApplicationTileProps, PluginModuleApi, PluginWindowProps } from 'nexus-terminal/browser';

@@ -1,6 +1,6 @@
 import { onMounted, onScopeDispose, ref, watch, type Ref } from 'vue';
 import { useClipboard, useEventListener, useResizeObserver, useDocumentVisibility } from '@vueuse/core';
-import { useInputScale } from '../input/input-scale-api.js';
+import { useInputScale } from '../../../../../shared/browser/composables/use-input-scale.mjs';
 import { useInputGestures } from '../input/input-gesture-api.js';
 import type { Terminal } from '@xterm/xterm';
 import { defaultTerminalFontSize } from '../../shared/workspace-terminal-types';

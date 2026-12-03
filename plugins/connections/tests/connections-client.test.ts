@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import { ConnectionsClient } from '../src/browser/connections-client-api.js';
-import { parseQuickAddress } from '../../../shared/browser/ssh-address.mjs';
+import { parseQuickAddress } from '../../../shared/browser/connections/ssh-address.mjs';
 import type { ConnectionCatalog } from '../src/shared/connection-types.js';
 
 test('合并目录请求并丢弃读取期间被新修订替代的结果', async () => {

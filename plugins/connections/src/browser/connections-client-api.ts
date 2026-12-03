@@ -2,7 +2,7 @@ import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentia
 import { PluginHttpError, type PluginContextApi, type PluginViewApi } from 'nexus-terminal/browser';
 import { computed, readonly, ref, shallowReactive, shallowReadonly, shallowRef } from 'vue';
 import { z } from 'zod';
-import { waitForSharedRead } from '../../../../shared/browser/wait-for-shared-read.mjs';
+import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
 import {
 	ConnectionCatalogResponseSchema,
 	ConnectionTestResponseSchema,

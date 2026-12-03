@@ -10,6 +10,7 @@ import {
 	PasskeyListSchema,
 	PasskeyRegistrationFinishSchema,
 	PasskeyRegistrationOptionsSchema,
+	PasskeyRenameSchema,
 	PasskeySchema,
 } from '../shared/passkey-http-types.js';
 import { passkeyCeremonyLifetime, type PasskeyService } from './passkey-service.js';
@@ -85,6 +86,18 @@ export function registerPasskeyHttp(context: PluginContextApi, service: PasskeyS
 
 			handler: ({ transaction, credential }: z.output<typeof PasskeyRegistrationFinishSchema>, signal) =>
 				service.finishRegistration(transaction, credential, signal),
+		},
+		{
+			method: 'patch',
+			path: '/passkeys/:id',
+			input: PasskeyRenameSchema,
+			output: PasskeySchema,
+
+			async handler({ id, name }: z.output<typeof PasskeyRenameSchema>, signal) {
+				const item = await service.storage.rename(id, name, signal);
+				if (!item) throw new HttpFailure(404, 'PASSKEY_NOT_FOUND');
+				return item;
+			},
 		},
 		{
 			method: 'delete',

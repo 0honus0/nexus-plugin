@@ -108,6 +108,19 @@ export class PasskeyStorage {
 		});
 	}
 
+	rename(id: string, name: string, signal: AbortSignal): Promise<Passkey | undefined> {
+		return this.database.withClient((db) => {
+			signal.throwIfAborted();
+			return db
+				.$extendTables<PasskeyTables>()
+				.updateTable(table)
+				.set({ name })
+				.where('id', '=', id)
+				.returning(metadata)
+				.executeTakeFirst();
+		});
+	}
+
 	async advanceCounter(id: string, previous: number, counter: number, signal: AbortSignal): Promise<boolean> {
 		return this.database.withClient(async (db) => {
 			signal.throwIfAborted();

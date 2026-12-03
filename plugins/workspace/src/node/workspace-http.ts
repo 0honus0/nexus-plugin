@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { Readable } from 'node:stream';
-import { TransferCancelSchema, TransferRetrySchema } from '../shared/workspace-transfer-http-types';
-import { TransferTaskSchema } from '../shared/workspace-transfer-types';
+import { TerminalDirectorySchema } from '../shared/terminal-directory-types.js';
 import {
 	SessionCreateSchema,
 	SessionListResponseSchema,
@@ -19,11 +18,11 @@ import { SessionCreateResultSchema } from '../shared/workspace-types.js';
 import { WorkspaceError } from './workspace-error.js';
 import { WorkspaceSessionPresentationSchema } from '../shared/workspace-layout-types';
 
-const postTransfersIdCancelInput = z.object({ id: z.uuid() });
+const empty = z.strictObject({});
 
-const postTransfersIdRetryInput = TransferRetrySchema.safeExtend({ id: z.uuid() });
+const getSessionsIdTerminalDirectoryInput = z.object({ id: z.uuid() });
 
-const deleteTransfersHistoryInput = z.strictObject({});
+const postSessionsIdTerminalDirectoryInput = TerminalDirectorySchema.safeExtend({ id: z.uuid() });
 
 const suspendSessionInput = z.object({
 	id: z.uuid(),
@@ -57,85 +56,41 @@ export function registerWorkspaceSessionHttp(
 ): void {
 	http.register([
 		{
-			method: 'post',
-			path: '/transfers/cancel',
-			input: TransferCancelSchema,
-			output: z.strictObject({}),
-			status: 204,
+			method: 'get',
+			path: '/sessions/:id/terminal-directory',
+			input: getSessionsIdTerminalDirectoryInput,
+			output: TerminalDirectorySchema,
+			status: 200,
 			lifetime,
 
-			handler: (input: z.output<typeof TransferCancelSchema>, signal: AbortSignal) =>
-				workspaceHttp(log, signal, () => {
-					service.transfers.cancelMany(input.ids);
-					return {};
-				}),
-		},
-		{
-			method: 'post',
-			path: '/transfers/:id/cancel',
-			input: postTransfersIdCancelInput,
-			output: z.strictObject({}),
-			status: 204,
-			lifetime,
-
-			handler: (input: z.output<typeof postTransfersIdCancelInput>, signal: AbortSignal) =>
+			handler: (input: z.output<typeof getSessionsIdTerminalDirectoryInput>, signal: AbortSignal) =>
 				workspaceHttp(log, signal, async () => {
-					service.transfers.cancel(input.id);
-
-					return {};
+					return service.terminalDirectory(input.id).read(signal);
 				}),
 		},
 		{
 			method: 'post',
-			path: '/transfers/:id/skip',
-			input: postTransfersIdCancelInput,
-			output: z.strictObject({}),
-			status: 204,
+			path: '/sessions/:id/terminal-directory',
+			input: postSessionsIdTerminalDirectoryInput,
+			output: TerminalDirectorySchema,
+			status: 200,
 			lifetime,
 
-			handler: (input: z.output<typeof postTransfersIdCancelInput>, signal: AbortSignal) =>
-				workspaceHttp(log, signal, () => {
-					service.transfers.skipUpload(input.id);
-					return {};
-				}),
-		},
-		{
-			method: 'post',
-			path: '/transfers/:id/retry',
-			input: postTransfersIdRetryInput,
-			output: TransferTaskSchema,
-			status: 202,
-			lifetime,
-
-			handler: (input: z.output<typeof postTransfersIdRetryInput>, signal: AbortSignal) =>
+			handler: (input: z.output<typeof postSessionsIdTerminalDirectoryInput>, signal: AbortSignal) =>
 				workspaceHttp(log, signal, async () => {
-					return service.transfers.retry(input.id, input.overwrite, input.fingerprint);
-				}),
-		},
-		{
-			method: 'delete',
-			path: '/transfers/history',
-			input: deleteTransfersHistoryInput,
-			output: z.strictObject({}),
-			status: 204,
-			lifetime,
-
-			handler: (_input: z.output<typeof deleteTransfersHistoryInput>, signal: AbortSignal) =>
-				workspaceHttp(log, signal, async () => {
-					service.transfers.clear();
-
-					return {};
+					const { path } = input;
+					return service.terminalDirectory(input.id).change(path, signal);
 				}),
 		},
 		{
 			method: 'get',
 			path: '/sessions',
-			input: deleteTransfersHistoryInput,
+			input: empty,
 			output: SessionListResponseSchema,
 			status: 200,
 			lifetime,
 
-			handler: (_input: z.output<typeof deleteTransfersHistoryInput>, signal: AbortSignal) =>
+			handler: (_input: z.output<typeof empty>, signal: AbortSignal) =>
 				workspaceHttp(log, signal, async () => {
 					return { items: service.list() };
 				}),
@@ -178,12 +133,12 @@ export function registerWorkspaceSessionHttp(
 		{
 			method: 'delete',
 			path: '/sessions/:id',
-			input: postTransfersIdCancelInput,
+			input: getSessionsIdTerminalDirectoryInput,
 			output: z.strictObject({}),
 			status: 204,
 			lifetime,
 
-			handler: (input: z.output<typeof postTransfersIdCancelInput>, signal: AbortSignal) =>
+			handler: (input: z.output<typeof getSessionsIdTerminalDirectoryInput>, signal: AbortSignal) =>
 				workspaceHttp(log, signal, async () => {
 					await service.close(input.id);
 

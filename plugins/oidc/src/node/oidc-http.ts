@@ -1,16 +1,19 @@
 import { parseCookie } from 'cookie';
-import type { PluginContextApi } from 'nexus-terminal/node';
-import { z } from 'zod';
+import { HttpFailure, type PluginContextApi } from 'nexus-terminal/node';
+import type { z } from 'zod';
 import {
 	EmptySchema,
 	OidcAuthorizationSchema,
 	OidcBindingAuthorizationSchema,
 	OidcBindingFinishSchema,
 	OidcBindingInputSchema,
+	OidcFinishSchema,
 	OidcStartSchema,
 	OidcStatusSchema,
+	oidcCallbackPath,
+	oidcFlowLifetime,
 } from '../shared/oidc-http-types.js';
-import { oidcFlowLifetime, type OidcService } from './oidc-service.js';
+import type { OidcService } from './oidc-service.js';
 
 const cookieName = 'nexus.oidc';
 
@@ -18,6 +21,12 @@ const cookieAttributes = { httpOnly: true, sameSite: 'lax' } as const;
 
 export function registerOidcHttp(context: PluginContextApi, service: OidcService) {
 	if (!context.authMethods) throw new Error('OIDC_AUTH_METHOD_UNAVAILABLE');
+
+	const status = (): z.output<typeof OidcStatusSchema> => ({
+		config: service.config,
+		callbackPath: oidcCallbackPath,
+	});
+
 	const method = context.authMethods.register({
 		id: 'oidc',
 		label: 'oidc',
@@ -29,10 +38,10 @@ export function registerOidcHttp(context: PluginContextApi, service: OidcService
 				output: OidcAuthorizationSchema,
 
 				async handler({ origin }: z.output<typeof OidcStartSchema>, signal, request) {
-					const { authorizationUrl, transaction } = await service.start(origin, callbackPath, signal);
+					const { authorizationUrl, transaction } = await service.start(origin, signal);
 					request.setCookie(cookieName, transaction, {
 						...cookieAttributes,
-						path: callbackPath,
+						path: finishPath,
 						secure: origin.startsWith('https:'),
 						maxAge: oidcFlowLifetime,
 					});
@@ -40,37 +49,34 @@ export function registerOidcHttp(context: PluginContextApi, service: OidcService
 				},
 			},
 			{
-				method: 'get',
-				path: '/callback',
-				callback: true,
-				input: z.object({}),
+				method: 'post',
+				path: '/finish',
+				input: OidcFinishSchema,
 				output: EmptySchema,
 
-				async handler(_input, signal, request) {
+				async handler({ query }: z.output<typeof OidcFinishSchema>, signal, request) {
 					const transaction = parseCookie(request.cookieHeader ?? '')[cookieName];
-					const verified = await service.verify(transaction, request.url, signal);
-					if (verified) {
-						const { origin, revision } = verified;
-						service.assertCurrent(revision);
-						request.setCookie(cookieName, '', {
-							...cookieAttributes,
-							path: callbackPath,
-							secure: origin.startsWith('https:'),
-							maxAge: 0,
-						});
-						await request.completeLogin();
-						service.assertCurrent(revision);
-						request.redirect('/');
-					} else {
+					const verified = await service.verify(transaction, query, signal);
+					if (!verified) {
 						context.app.log.report({ level: 'warn', code: 'OIDC_LOGIN_FAILED' });
-						request.redirect('/login?oidc=failed');
+						throw new HttpFailure(401, 'OIDC_LOGIN_FAILED');
 					}
+					const { origin, revision } = verified;
+					service.assertCurrent(revision);
+					request.setCookie(cookieName, '', {
+						...cookieAttributes,
+						path: finishPath,
+						secure: origin.startsWith('https:'),
+						maxAge: 0,
+					});
+					await request.completeLogin();
+					service.assertCurrent(revision);
 					return {};
 				},
 			},
 		],
 	});
-	const callbackPath = method.baseURL + 'callback';
+	const finishPath = method.baseURL + 'finish';
 
 	context.app.http.register([
 		{
@@ -89,7 +95,7 @@ export function registerOidcHttp(context: PluginContextApi, service: OidcService
 
 			async handler({ transaction, query }: z.output<typeof OidcBindingFinishSchema>, signal) {
 				await service.finishBinding(transaction, query, signal);
-				return { config: service.config, callbackPath };
+				return status();
 			},
 		},
 		{
@@ -98,7 +104,7 @@ export function registerOidcHttp(context: PluginContextApi, service: OidcService
 			input: EmptySchema,
 			output: OidcStatusSchema,
 
-			handler: () => ({ config: service.config, callbackPath }),
+			handler: status,
 		},
 		{
 			method: 'delete',
@@ -108,7 +114,7 @@ export function registerOidcHttp(context: PluginContextApi, service: OidcService
 
 			async handler(_input, signal) {
 				await service.remove(signal);
-				return { config: null, callbackPath };
+				return status();
 			},
 		},
 	]);

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 	import { computed, onScopeDispose, shallowRef, watch } from 'vue';
-	import { ArrowLeftRight, Pause, Terminal, Unplug } from '@lucide/vue';
+	import { Pause, Terminal, Unplug } from '@lucide/vue';
 	import { UiActionCard } from 'nexus-terminal/browser/ui';
 	import type { PluginApplicationTileProps } from 'nexus-terminal/browser';
 	import { useI18n } from 'vue-i18n';
@@ -26,7 +26,6 @@
 	const metrics = [
 		{ id: 'suspended', icon: Pause },
 		{ id: 'disconnected', icon: Unplug },
-		{ id: 'transfers', icon: ArrowLeftRight },
 	] as const;
 	const connected = computed(() => (counts.value ? i18n.n(counts.value.attached) : '—'));
 	const summary = computed(() => {

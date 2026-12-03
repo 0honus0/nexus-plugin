@@ -6,201 +6,184 @@
 	import { useI18n } from 'vue-i18n';
 	import { messages } from './messages.js';
 
-	defineProps<PluginApplicationTileProps>();
+	const props = defineProps<PluginApplicationTileProps>();
 
 	const { locale } = useI18n({ useScope: 'global' });
 	const copy = computed(() => (locale.value.startsWith('zh') ? messages.zh : messages.en));
+	const portrait = computed(() => props.size.rows > props.size.columns);
 </script>
 
 <template>
-	<UiActionCard class="app-tile credentials-index" :label="copy.title" :title="copy.title" @click="open">
-		<span class="credentials-index__page">
-			<strong class="credentials-index__title" aria-hidden="true">{{ copy.title }}</strong>
-			<strong class="credentials-index__title credentials-index__title-short" aria-hidden="true">
-				{{ copy.tileTitle }}
-			</strong>
-			<span class="credentials-index__entries">
-				<span class="credentials-index__row">
+	<UiActionCard
+		class="app-tile credentials-tile"
+		:data-portrait="portrait || undefined"
+		:label="copy.title"
+		:title="copy.title"
+		@click="open"
+	>
+		<span class="credentials-tile__layout">
+			<span class="credentials-tile__identity">
+				<span class="credentials-tile__icon" aria-hidden="true">
+					<KeyRound :stroke-width="1.65" />
+				</span>
+				<span class="credentials-tile__title">
+					<span class="credentials-tile__full-title">{{ copy.title }}</span>
+					<span class="credentials-tile__short-title">{{ copy.tileTitle }}</span>
+				</span>
+			</span>
+			<span class="credentials-tile__art" aria-hidden="true">
+				<KeyRound :stroke-width="1.15" />
+			</span>
+			<span class="credentials-tile__summary">
+				<span class="credentials-tile__item">
 					<LockKeyhole aria-hidden="true" />
 					<span>{{ copy.password }}</span>
 				</span>
-				<span class="credentials-index__row">
+				<span class="credentials-tile__item">
 					<KeyRound aria-hidden="true" />
-					<span class="credentials-index__key">{{ copy.tileKey }}</span>
-					<span class="credentials-index__key-short">{{ copy.tile.privateKey }}</span>
+					<span class="credentials-tile__key-full">{{ copy.tileKey }}</span>
+					<span class="credentials-tile__key-short">{{ copy.tile.privateKey }}</span>
 				</span>
 			</span>
-			<span class="credentials-index__glyph" aria-hidden="true"><KeyRound /></span>
 		</span>
 	</UiActionCard>
 </template>
 
-<style src="../../../../shared/browser/app-tile.css"></style>
+<style src="../../../../shared/browser/styles/app-tile.css"></style>
 
 <style scoped>
-	.credentials-index {
-		--tile-bg: color-mix(in srgb, var(--ui-surface) 85%, #a256d7);
-		--tile-ink: color-mix(in srgb, var(--ui-text) 91%, #632c89);
-		--_accent: color-mix(in srgb, var(--tile-ink) 54%, #944bc9);
-		--_rule: color-mix(in srgb, var(--_accent) 35%, var(--tile-bg));
-		--_binding: color-mix(in srgb, #853bc5 88%, var(--tile-ink));
+	.credentials-tile {
+		--tile-bg: light-dark(#eae5f2, #2d2738);
+		--tile-ink: light-dark(#3b3152, #eae5f5);
+		--tile-muted: light-dark(#61567a, #b6accb);
+		--tile-art: light-dark(#9585b5, #9a8ab8);
+		--tile-edge: color-mix(in srgb, var(--tile-ink) 13%, transparent);
+		--_padding: clamp(7px, 7cqmin, 20px);
 	}
-	.credentials-index__page {
-		--_spine: clamp(7px, 7cqi, 18px);
-		--_inset: clamp(6px, 7cqmin, 22px);
-		display: grid;
-		grid-template-rows: auto minmax(0, 1fr);
-		align-content: center;
-		gap: clamp(5px, 5cqmin, 18px);
+	.credentials-tile__layout {
 		position: relative;
-		box-sizing: border-box;
+		isolation: isolate;
+		display: flex;
+		flex-direction: column;
+		justify-content: space-between;
+		gap: clamp(5px, 5cqb, 12px);
 		inline-size: 100%;
 		block-size: 100%;
-		padding: var(--_inset) var(--_inset) var(--_inset) calc(var(--_spine) + var(--_inset));
-		background: linear-gradient(137deg, color-mix(in srgb, var(--_binding) 12%, transparent), transparent 67%);
+		padding: var(--_padding);
+		box-sizing: border-box;
+		overflow: hidden;
 	}
-	.credentials-index__page::before {
-		content: '';
-		position: absolute;
-		inset-block: 0;
-		inset-inline-start: 0;
-		inline-size: var(--_spine);
-		background:
-			radial-gradient(circle, #fff8 0 1px, transparent 1.5px) center 4px / 100% 13px repeat-y,
-			linear-gradient(90deg, transparent 65%, #20033625),
-			var(--_binding);
-	}
-	.credentials-index__title {
-		min-inline-size: 0;
-		font-size: clamp(11px, 8.9cqmin, 32px);
-		font-weight: 660;
-		letter-spacing: -0.035em;
-		line-height: 1.1;
-		overflow-wrap: anywhere;
-	}
-	.credentials-index__entries {
-		display: grid;
-		grid-template-rows: repeat(2, minmax(0, 1fr));
-		align-self: end;
-		inline-size: 100%;
-		block-size: min(100%, clamp(34px, 48cqb, 150px));
-		border-block-end: 1px solid var(--_rule);
-	}
-	.credentials-index__row {
-		display: grid;
-		grid-template-columns: auto minmax(0, 1fr);
+	.credentials-tile__identity {
+		z-index: 1;
+		display: flex;
 		align-items: center;
-		column-gap: clamp(3px, 4cqi, 14px);
-		min-block-size: 0;
-		padding-inline: clamp(1px, 2cqi, 6px);
-		border-block-start: 1px solid var(--_rule);
-		font-size: clamp(10px, 6.9cqmin, 18px);
-		font-weight: 590;
-		line-height: 1.08;
+		gap: clamp(5px, 6cqmin, 11px);
+		min-inline-size: 0;
 	}
-	.credentials-index__row > span {
-		text-align: end;
-		text-wrap: balance;
+	.credentials-tile__icon {
+		display: grid;
+		flex: none;
+		place-items: center;
+		inline-size: clamp(22px, 24cqmin, 42px);
+		aspect-ratio: 1;
+		border: 1px solid var(--tile-edge);
+		border-radius: clamp(6px, 9cqmin, 12px);
+		background: color-mix(in srgb, var(--tile-ink) 10%, transparent);
+		color: var(--tile-ink);
+		transition: filter var(--ui-motion-duration, 140ms) ease;
 	}
-	.credentials-index__row > svg {
-		inline-size: clamp(11px, 10.5cqmin, 30px);
-		block-size: auto;
-		stroke-width: 1.6;
-		color: var(--_accent);
+	.credentials-tile__icon > svg {
+		inline-size: 62%;
+		block-size: 62%;
 	}
-	.credentials-index__key-short,
-	.credentials-index__title-short,
-	.credentials-index__glyph {
+	.credentials-tile:hover .credentials-tile__icon {
+		filter: brightness(1.06);
+	}
+	.credentials-tile__title {
+		display: -webkit-box;
+		min-inline-size: 0;
+		max-inline-size: 100%;
+		overflow: hidden;
+		font-size: clamp(11px, 8cqi, 16px);
+		font-weight: 650;
+		line-height: 1.3;
+		text-overflow: ellipsis;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+	}
+	.credentials-tile__short-title,
+	.credentials-tile__key-short {
 		display: none;
 	}
-
-	@container (min-aspect-ratio: 8/5) and (min-width: 150px) {
-		.credentials-index__page {
-			grid-template-columns: minmax(0, 1fr) minmax(0, 1.16fr);
-			grid-template-rows: minmax(0, 1fr);
-			align-items: center;
-			gap: clamp(8px, 7cqmin, 22px);
-		}
-		.credentials-index__entries {
-			align-self: center;
-			block-size: 100%;
-		}
+	.credentials-tile__art {
+		position: absolute;
+		z-index: 0;
+		inset-block-start: 48%;
+		inset-inline-end: var(--_padding);
+		transform: translateY(-50%);
+		display: grid;
+		place-items: center;
+		inline-size: min(36cqi, 46cqb, 120px);
+		aspect-ratio: 1;
+		color: var(--tile-art);
+		opacity: 0.24;
+		pointer-events: none;
 	}
-
-	@container (max-width: 93px) {
-		.credentials-index__page {
-			--_inset: 6px;
-			--_spine: 6px;
-		}
+	.credentials-tile__art > svg {
+		inline-size: 100%;
+		block-size: 100%;
 	}
-
-	@container (width < 88px) {
-		.credentials-index__page {
-			--_inset: 4px;
-			--_spine: 4px;
-			gap: 4px;
-		}
-		.credentials-index__title {
-			font-size: clamp(8.5px, 12.5cqi, 10.5px);
-		}
-		.credentials-index__row {
-			column-gap: 2px;
-			padding-inline: 0;
-			font-size: 8.5px;
-			letter-spacing: -0.02em;
-		}
-		.credentials-index__row > svg {
-			inline-size: 8px;
-		}
+	.credentials-tile[data-portrait] .credentials-tile__art {
+		inset-block-start: 53%;
+		inset-inline: auto max(3px, 5cqi);
+		inline-size: min(56cqi, 30cqb, 124px);
+		opacity: 0.26;
 	}
-
-	@container (width < 69px) {
-		.credentials-index__page {
-			--_inset: 3px;
-		}
-		.credentials-index__title:not(.credentials-index__title-short),
-		.credentials-index__key {
+	.credentials-tile__summary {
+		z-index: 1;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: clamp(6px, 4cqmin, 14px);
+		min-inline-size: 0;
+	}
+	.credentials-tile__item {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		min-inline-size: 0;
+		max-inline-size: 100%;
+		color: var(--tile-muted);
+		font-size: clamp(10px, 6cqi, 14px);
+		font-weight: 590;
+		line-height: 1.2;
+		overflow-wrap: anywhere;
+	}
+	.credentials-tile__item > svg {
+		flex: none;
+		inline-size: 1em;
+		block-size: 1em;
+	}
+	@container (max-width: 109px) {
+		.credentials-tile__full-title,
+		.credentials-tile__key-full {
 			display: none;
 		}
-		.credentials-index__title-short,
-		.credentials-index__key-short {
-			display: block;
+		.credentials-tile__short-title,
+		.credentials-tile__key-short {
+			display: inline;
 		}
-		.credentials-index__row {
-			margin-inline-start: -4px;
-			column-gap: 2px;
-			font-size: 8px;
-		}
-		.credentials-index__row > svg {
-			inline-size: 7px;
-		}
-	}
-
-	@container (width < 58px) or (height < 58px) {
-		.credentials-index__page {
-			display: grid;
-			place-items: center;
-			grid-template: 1fr / 1fr;
-			padding: 3px;
-		}
-		.credentials-index__page::before,
-		.credentials-index__title,
-		.credentials-index__entries {
+		.credentials-tile__item > svg {
 			display: none;
 		}
-		.credentials-index__glyph {
-			display: grid;
-			place-items: center;
-			inline-size: min(70cqmin, 36px);
-			aspect-ratio: 1;
-			border: 1px solid var(--_accent);
-			border-inline-start-width: 4px;
-			border-radius: 22%;
-			color: var(--_accent);
+	}
+	@container (max-width: 219px) and (min-height: 156px) {
+		.credentials-tile__summary {
+			flex-direction: column;
+			align-items: flex-start;
 		}
-		.credentials-index__glyph > svg {
-			inline-size: 68%;
-			block-size: auto;
+		.credentials-tile__item > svg {
+			display: none;
 		}
 	}
 </style>

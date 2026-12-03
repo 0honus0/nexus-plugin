@@ -2,7 +2,7 @@
 	import { computed, defineAsyncComponent, onScopeDispose, ref, shallowRef, watch } from 'vue';
 	import { useEventListener } from '@vueuse/core';
 	import { useI18n } from 'vue-i18n';
-	import type { FileManagerFile } from '@nexus-terminal/workspace/file-manager-api';
+	import type { FileManagerFile } from './file-document-types.js';
 	import type { PluginBrowserLogApi } from 'nexus-terminal/browser';
 	import {
 		ArrowDownToLine,
@@ -50,7 +50,7 @@
 		type EncodingChoice,
 	} from './text-encoding.js';
 
-	import { usePinchZoom } from '../../../../shared/browser/use-pinch-zoom.mjs';
+	import { usePinchZoom } from '../../../../shared/browser/composables/use-pinch-zoom.mjs';
 	import './preview-scrollport.css';
 
 	const CodeEditor = defineAsyncComponent(() => import('./CodeEditor.vue'));
@@ -417,7 +417,7 @@
 	}
 
 	function download() {
-		void props.tab.file.download().catch(() => report('FILE_PREVIEW_DOWNLOAD_FAILED'));
+		void props.tab.file.download(active).catch(() => report('FILE_PREVIEW_DOWNLOAD_FAILED'));
 	}
 
 	onScopeDispose(() => {

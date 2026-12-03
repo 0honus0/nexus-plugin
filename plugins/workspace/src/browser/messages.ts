@@ -1,5 +1,3 @@
-import { transferMessages } from './transfers/transfer-messages';
-import { fileMessages, fileErrors } from './files/file-messages';
 import { interactionMessages, interactionErrors } from './terminal/interaction-messages';
 import { backgroundMessages, backgroundErrors } from './appearance/background-messages';
 import { statusMessages } from './status/status-messages';
@@ -8,9 +6,7 @@ import { displayMessages } from './appearance/display-messages';
 
 export const messages = {
 	'zh-CN': {
-		transferCenter: transferMessages['zh-CN'],
 		display: displayMessages['zh-CN'],
-		filesMenu: fileMessages['zh-CN'],
 		selection: interactionMessages['zh-CN'],
 		status: '服务器状态',
 		monitor: statusMessages['zh-CN'],
@@ -140,7 +136,7 @@ export const messages = {
 		fileName: '名称',
 		directory: '目录',
 		emptyDirectory: '空目录',
-		transfers: '传输任务',
+		transfers: '传输中心',
 		cancelTransfer: '取消传输',
 		removeHint: '删除「{name}」？目录必须为空，符号链接仅删除链接本身。',
 		transfer: { failed: '失败', canceled: '已取消' },
@@ -235,7 +231,6 @@ export const messages = {
 		reconnecting: '正在重新连接',
 		closeSession: '关闭会话',
 		errors: {
-			...fileErrors['zh-CN'],
 			...toolErrors['zh-CN'],
 			WORKSPACE_PATH_COPY_FAILED: '无法复制路径。',
 			WORKSPACE_HOST_COPIED: '服务器地址已复制。',
@@ -292,9 +287,7 @@ export const messages = {
 		},
 	},
 	en: {
-		transferCenter: transferMessages.en,
 		display: displayMessages.en,
-		filesMenu: fileMessages.en,
 		selection: interactionMessages.en,
 		status: 'Server status',
 		monitor: statusMessages.en,
@@ -519,7 +512,6 @@ export const messages = {
 		reconnecting: 'Reconnecting',
 		closeSession: 'Close session',
 		errors: {
-			...fileErrors.en,
 			...toolErrors.en,
 			WORKSPACE_PATH_COPY_FAILED: 'Unable to copy the path.',
 			WORKSPACE_HOST_COPIED: 'Server address copied.',

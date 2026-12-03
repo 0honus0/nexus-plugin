@@ -4,7 +4,7 @@
 	import { UiActionCard } from 'nexus-terminal/browser/ui';
 	import { computed } from 'vue';
 	import { useI18n } from 'vue-i18n';
-	import '../../../../shared/browser/app-tile.css';
+	import '../../../../shared/browser/styles/app-tile.css';
 	import { language, messages } from './messages.js';
 
 	defineProps<PluginApplicationTileProps>();

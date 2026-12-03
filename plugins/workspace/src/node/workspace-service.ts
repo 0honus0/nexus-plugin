@@ -1,7 +1,4 @@
-import { WorkspaceTransfers, type TransferProgress } from './workspace-transfers';
-import type { FileTransfer, SendFiles } from '../shared/workspace-file-operation-types';
-import type { SendMethod } from '../shared/workspace-transfer-types';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { addAbortListener, EventEmitter } from 'node:events';
 import { Terminal } from '@xterm/headless';
@@ -12,21 +9,19 @@ import type { ClientChannel } from 'ssh2';
 import type { SshConnectionApi } from '@nexus-terminal/ssh/ssh-api';
 import type { Connection, ConnectionsApi } from '@nexus-terminal/connections/connections-api';
 import type { CredentialsApi } from '@nexus-terminal/credentials/credentials-api';
-import type { PluginDatabaseApi } from 'nexus-terminal/node';
 import {
+	JumpHostConfirmationSchema,
 	TerminalInputSchema,
 	type SessionCreate,
 	type SessionInfo,
 	type SessionReconnect,
 } from '../shared/workspace-types';
 import type { WorkspaceSessionPresentation } from '../shared/workspace-layout-types';
-import { WorkspaceStorage } from './workspace-storage.js';
-import { WorkspaceSessionScope } from './workspace-session-scope.js';
+import { SshSessionScope } from '../../../../shared/node/lifecycle/ssh-session-scope.mjs';
 import { WorkspaceError, describeWorkspaceError } from './workspace-error';
-import type { RemoteToolsApi, RemoteToolsSessionApi } from '@nexus-terminal/remote-tools/remote-tools-api';
+import type { RemoteToolsApi } from '@nexus-terminal/remote-tools/remote-tools-api';
 import { WorkspaceStatus } from './workspace-status';
 import type { PluginLogApi } from 'nexus-terminal/node';
-import { WorkspaceFiles } from './workspace-files';
 import { WorkspaceDirectory } from './workspace-directory';
 import { TerminalBackpressure } from './terminal-backpressure';
 import { WorkspaceSuspendedOutput } from './workspace-suspended-output';
@@ -41,8 +36,7 @@ interface LiveTerminal {
 }
 
 interface LiveSession {
-	scope: WorkspaceSessionScope;
-	serverIdentity: string;
+	scope: SshSessionScope;
 	endpoint: {
 		host: string;
 		port: number;
@@ -54,9 +48,7 @@ interface LiveSession {
 		routeIdentity?: string;
 	};
 	connection: SshConnectionApi;
-	remote: RemoteToolsSessionApi;
 	terminal?: LiveTerminal;
-	files: WorkspaceFiles;
 	unsubscribe?: () => void;
 }
 
@@ -90,16 +82,6 @@ function routeIdentity(config: Connection) {
 	return config.route && config.route.kind !== 'direct' ? JSON.stringify(config.route) : undefined;
 }
 
-function fileServerIdentity(endpoint: LiveSession['endpoint']) {
-	return JSON.stringify([
-		endpoint.host.toLowerCase(),
-		endpoint.port,
-		endpoint.fingerprint,
-		endpoint.username,
-		endpoint.routeIdentity,
-	]);
-}
-
 function monitorSocket(socket: WebSocket) {
 	let alive = true;
 	socket.on('pong', () => {
@@ -119,30 +101,19 @@ function monitorSocket(socket: WebSocket) {
 
 /** Marked sessions survive frontend detach; unmarked sessions retain the existing reconnect grace. */
 export class WorkspaceService {
-	readonly #storage: WorkspaceStorage;
 	readonly #sessions = new Map<string, Session>();
 	readonly #events = new EventEmitter();
 	readonly #closing = new Map<string, Promise<void>>();
-	readonly transfers: WorkspaceTransfers;
 	#creating = 0;
 
 	constructor(
-		database: PluginDatabaseApi,
 		private readonly connections: ConnectionsApi,
 		private readonly credentials: CredentialsApi,
 		private readonly signal: AbortSignal,
 		private readonly log: PluginLogApi,
 		private readonly remoteTools: RemoteToolsApi,
 	) {
-		this.#storage = new WorkspaceStorage(database);
 		this.#events.setMaxListeners(0);
-		this.transfers = new WorkspaceTransfers(signal, (task) =>
-			log.report({
-				level: task.state === 'failed' || task.state === 'unknown' ? 'error' : 'info',
-				code: 'WORKSPACE_TRANSFER_STATE_CHANGED',
-				params: { taskId: task.id, kind: task.kind, state: task.state, method: task.method ?? '' },
-			}),
-		);
 	}
 
 	#changed(): void {
@@ -182,7 +153,7 @@ export class WorkspaceService {
 			s.attaching?.close(1000);
 			await s.recovery?.task.catch(() => {});
 			try {
-				await (live ? this.#closeLive(s, live) : s.cleanup);
+				await (live ? this.#closeLive(live) : s.cleanup);
 			} finally {
 				await s.queue.catch(() => {});
 				s.terminal?.dispose();
@@ -333,17 +304,15 @@ export class WorkspaceService {
 		return s.terminal;
 	}
 
-	async #closeLive(s: Session, live: LiveSession) {
+	async #closeLive(live: LiveSession) {
 		const failures: unknown[] = [];
-		// Let transfer rollback use the old SSH connection before closing it.
+		// Drain resources that use the terminal connection before closing it.
 		for (const release of [
 			() => live.unsubscribe?.(),
 			() => live.terminal?.output.dispose(),
 			() => live.terminal?.status.dispose(),
 			() => live.terminal?.directory.close(),
-			() => this.transfers.cancelSession(s.info.id),
 			() => live.scope.close(),
-			() => live.files.dispose(),
 			() => live.terminal?.channel.destroy(),
 			() => live.connection.close(),
 		]) {
@@ -371,33 +340,16 @@ export class WorkspaceService {
 		signal: AbortSignal,
 		previousFingerprint?: string,
 	) {
-		const known = await this.#storage.getHostKey(config.host, config.port);
-		signal.throwIfAborted();
-		const trusted = previousFingerprint ?? known?.fingerprint;
-		let observed: string | undefined;
-		let hostKey: Buffer | undefined;
-		const options = {
-			keepaliveInterval: 15000,
-			keepaliveCountMax: 3,
-			readyTimeout: 20000,
-			signal,
-
-			hostVerifier(key: Buffer) {
-				hostKey = Buffer.from(key);
-				observed = 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '');
-				return observed === (input.hostKeyFingerprint ?? trusted);
-			},
-		};
 		try {
-			const matched = await this.connections.dialSsh(config, {
-				...options,
+			const matched = await this.connections.dialTrustedSsh(config, {
+				hostKeyFingerprint: input.hostKeyFingerprint,
 				jumpHostFingerprints: input.jumpHostFingerprints,
+				previousFingerprint,
+				keepaliveInterval: 15000,
+				keepaliveCountMax: 3,
+				readyTimeout: 20000,
+				signal,
 			});
-			if (!observed || observed !== (input.hostKeyFingerprint ?? trusted) || !hostKey || signal.aborted) {
-				await matched.connection.close().catch(() => {});
-				signal.throwIfAborted();
-				throw new WorkspaceError('WORKSPACE_CONNECTION_REQUIRED', 409);
-			}
 			return {
 				connection: matched.connection,
 				endpoint: {
@@ -406,47 +358,41 @@ export class WorkspaceService {
 					username: matched.username,
 					credentialId: config.credentialId,
 					credentialUpdatedAt: config.credentialUpdatedAt,
-					hostKey,
-					fingerprint: observed,
+					hostKey: matched.hostKey,
+					fingerprint: matched.fingerprint,
 					routeIdentity: routeIdentity(config),
 				},
 			};
 		} catch (cause) {
 			signal.throwIfAborted();
 			if (
-				cause &&
-				typeof cause === 'object' &&
-				'code' in cause &&
-				(cause.code === 'CONNECTIONS_JUMP_HOST_KEY_CONFIRM' ||
-					cause.code === 'CONNECTIONS_JUMP_HOST_KEY_CHANGED') &&
-				'connectionId' in cause &&
-				typeof cause.connectionId === 'string' &&
-				'fingerprint' in cause &&
-				typeof cause.fingerprint === 'string' &&
-				'host' in cause &&
-				typeof cause.host === 'string' &&
-				'port' in cause &&
-				typeof cause.port === 'number'
+				!cause ||
+				typeof cause !== 'object' ||
+				!('code' in cause) ||
+				!('fingerprint' in cause) ||
+				typeof cause.fingerprint !== 'string'
 			)
-				throw new WorkspaceError(
-					cause.code === 'CONNECTIONS_JUMP_HOST_KEY_CHANGED'
-						? 'WORKSPACE_HOST_KEY_CHANGED'
-						: 'WORKSPACE_HOST_KEY_CONFIRM',
-					409,
-					cause.fingerprint,
-					'previousFingerprint' in cause && typeof cause.previousFingerprint === 'string'
-						? cause.previousFingerprint
-						: undefined,
-					{ connectionId: cause.connectionId, host: cause.host, port: cause.port },
-				);
-			if (observed && observed !== (input.hostKeyFingerprint ?? trusted))
-				throw new WorkspaceError(
-					trusted ? 'WORKSPACE_HOST_KEY_CHANGED' : 'WORKSPACE_HOST_KEY_CONFIRM',
-					409,
-					observed,
-					trusted,
-				);
-			throw cause;
+				throw cause;
+			const changed =
+				cause.code === 'CONNECTIONS_TARGET_HOST_KEY_CHANGED' ||
+				cause.code === 'CONNECTIONS_JUMP_HOST_KEY_CHANGED';
+			const jump =
+				cause.code === 'CONNECTIONS_JUMP_HOST_KEY_CHANGED' ||
+				cause.code === 'CONNECTIONS_JUMP_HOST_KEY_CONFIRM';
+			if (!changed && !jump && cause.code !== 'CONNECTIONS_TARGET_HOST_KEY_CONFIRM') throw cause;
+			const previous =
+				'previousFingerprint' in cause && typeof cause.previousFingerprint === 'string'
+					? cause.previousFingerprint
+					: undefined;
+			const target = jump ? JumpHostConfirmationSchema.safeParse(cause) : undefined;
+			if (target && !target.success) throw cause;
+			throw new WorkspaceError(
+				changed ? 'WORKSPACE_HOST_KEY_CHANGED' : 'WORKSPACE_HOST_KEY_CONFIRM',
+				409,
+				cause.fingerprint,
+				previous,
+				target?.data,
+			);
 		}
 	}
 
@@ -461,7 +407,7 @@ export class WorkspaceService {
 		using cancel = addAbortListener(lifetime, () => controller.abort(lifetime.reason));
 		let connection: SshConnectionApi | undefined;
 		let channel: ClientChannel | undefined;
-		const scope = new WorkspaceSessionScope();
+		const scope = new SshSessionScope();
 		try {
 			lifetime.throwIfAborted();
 			const match = await this.#dial(config, input, controller.signal, s.endpoint?.fingerprint);
@@ -476,35 +422,19 @@ export class WorkspaceService {
 				});
 				lifetime.throwIfAborted();
 			}
-			if (input.hostKeyFingerprint) {
-				await this.#storage.saveHostKey(config.host, config.port, input.hostKeyFingerprint, lifetime);
-				lifetime.throwIfAborted();
-			}
 			if (connection.getState().state !== 'connected' || channel?.destroyed)
 				throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
 			const remote = this.remoteTools.bind(connection, scope);
-			const serverIdentity = fileServerIdentity(endpoint);
 			const live: LiveSession = {
 				connection,
 				scope,
 				endpoint,
-				serverIdentity,
-				remote,
 				terminal: channel && {
 					channel,
 					output: new TerminalBackpressure(channel, () => s.socket),
 					directory: new WorkspaceDirectory(remote, channel),
 					status: new WorkspaceStatus(remote, this.log),
 				},
-				files: new WorkspaceFiles(
-					connection,
-					(count) => {
-						if (s.live !== live) return;
-						s.info.transfers = count;
-						this.#changed();
-					},
-					serverIdentity,
-				),
 			};
 			return live;
 		} catch (cause) {
@@ -605,7 +535,6 @@ export class WorkspaceService {
 		if (!s.terminal) return this.#closeInBackground(s.info.id);
 		s.live = undefined;
 		s.info.terminal = 'lost';
-		s.info.transfers = 0;
 		s.socket?.resume();
 		if (s.info.markedForSuspend) {
 			clearTimeout(s.timer);
@@ -614,7 +543,7 @@ export class WorkspaceService {
 			s.socket = undefined;
 			socket?.close(1001);
 		}
-		s.cleanup = this.#closeLive(s, live).catch((cause) => {
+		s.cleanup = this.#closeLive(live).catch((cause) => {
 			this.log.report({
 				level: 'error',
 				code: 'WORKSPACE_SESSION_CLOSE_FAILED',
@@ -637,20 +566,17 @@ export class WorkspaceService {
 		try {
 			const config = await this.#configuration(input.connectionId);
 			lifetime.throwIfAborted();
-			const { mode } = input;
 			const s: Session = {
 				info: {
 					id: randomUUID(),
 					connectionId: config.id,
-					mode,
 					name: config.name,
 					state: 'disconnected',
 					markedForSuspend: false,
-					terminal: mode === 'terminal' ? 'running' : 'closed',
-					transfers: 0,
+					terminal: 'running',
 					createdAt: Date.now(),
 				},
-				terminal: mode === 'terminal' ? new WorkspaceTerminal() : undefined,
+				terminal: new WorkspaceTerminal(),
 				queue: Promise.resolve(),
 				generation: 0,
 				closed: false,
@@ -667,7 +593,7 @@ export class WorkspaceService {
 			this.#changed();
 			return { ...s.info };
 		} catch (cause) {
-			if (session && live) await this.#closeLive(session, live).catch(() => {});
+			if (session && live) await this.#closeLive(live).catch(() => {});
 			session?.terminal?.dispose();
 			throw cause;
 		} finally {
@@ -736,7 +662,7 @@ export class WorkspaceService {
 				s.queue = restoring.catch(() => {});
 				await restoring;
 			} catch (cause) {
-				if (s.live !== live) await this.#closeLive(s, live).catch(() => {});
+				if (s.live !== live) await this.#closeLive(live).catch(() => {});
 				throw cause;
 			}
 		});
@@ -847,23 +773,6 @@ export class WorkspaceService {
 		monitorSocket(socket);
 	}
 
-	attachFileSession(id: string, socket: WebSocket): void {
-		const s = this.#get(id);
-		if (s.info.mode !== 'files') throw new WorkspaceError('WORKSPACE_INVALID_REQUEST', 409);
-		if (s.socket) throw new WorkspaceError('WORKSPACE_ALREADY_ATTACHED', 409);
-		this.#getLive(s);
-		if (socket.readyState !== 1) return;
-		clearTimeout(s.timer);
-		s.socket = socket;
-		socket.once('close', () => {
-			if (!s.closed && s.socket === socket) this.#closeInBackground(id);
-		});
-		socket.on('message', () => socket.close(1008));
-		monitorSocket(socket);
-		s.info.state = 'attached';
-		this.#changed();
-	}
-
 	async suspend(id: string, presentation?: WorkspaceSessionPresentation, expected?: { attachmentId?: string }) {
 		const s = this.#get(id);
 		this.#getTerminal(s);
@@ -880,8 +789,6 @@ export class WorkspaceService {
 		terminal.status.stop();
 		clearTimeout(s.timer);
 		try {
-			await this.transfers.cancelSession(id);
-			await live.files.cancelTransfers();
 			if (s.live !== live) throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
 			if (s.closed) throw new WorkspaceError('WORKSPACE_SESSION_NOT_FOUND', 404);
 			if (presentation) s.info.presentation = presentation;
@@ -913,216 +820,7 @@ export class WorkspaceService {
 	async dispose(): Promise<void> {
 		const releases = [...this.#sessions.keys()].map((id) => this.close(id));
 		await Promise.allSettled([...releases, ...this.#closing.values()]);
-		try {
-			await this.transfers.dispose();
-		} finally {
-			this.#events.removeAllListeners();
-		}
-	}
-
-	#transferSession(id: string) {
-		const session = this.#get(id);
-		if (session.suspending || session.info.state === 'suspended')
-			throw new WorkspaceError('WORKSPACE_SESSION_SUSPENDED', 409);
-		return { session, live: this.#getLive(session) };
-	}
-
-	async startFileTransfer(destinationId: string, input: FileTransfer, signal?: AbortSignal) {
-		signal?.throwIfAborted();
-		const from = this.#transferSession(input.sourceSessionId);
-		const to = this.#transferSession(destinationId);
-		// Fast root-level conflict check preserves the existing explicit overwrite confirmation.
-		if (!input.overwrite) {
-			const names = new Set(input.paths.map((path) => path.slice(path.lastIndexOf('/') + 1)));
-			if (
-				await to.live.files.hasDirectoryMatch(
-					input.destination,
-					(name, directory) => !directory && names.has(name),
-					signal,
-				)
-			)
-				throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
-		}
-		signal?.throwIfAborted();
-		if (from.session.live !== from.live || to.session.live !== to.live)
-			throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
-		return this.transfers.start(
-			{
-				kind: input.move ? 'move' : 'copy',
-				label: input.paths[0].split('/').pop() ?? '',
-				source: from.session.info.name,
-				destination: to.session.info.name,
-				paths: input.paths,
-				destinationPath: input.destination,
-				sessionIds: [...new Set([from.session.info.id, to.session.info.id])],
-			},
-			(progress, overwrite) => {
-				const source = this.#transferSession(input.sourceSessionId);
-				const destination = this.#transferSession(destinationId);
-				return this.#copyFiles(
-					source.live,
-					destination.live,
-					{ ...input, overwrite: input.overwrite || overwrite },
-					progress,
-				);
-			},
-			{ retryable: true },
-		).task;
-	}
-
-	async startSavedFileTransfer(sourceSessionId: string, input: SendFiles, signal: AbortSignal) {
-		signal.throwIfAborted();
-		const { batchId, targets, paths, destination, method } = input;
-		const identity = createHash('sha256')
-			.update(JSON.stringify([sourceSessionId, [...targets].sort(), paths, destination, method]))
-			.digest('hex');
-		const previous = this.transfers.replayBatch(batchId, identity);
-		if (previous) return previous;
-		const { session } = this.#transferSession(sourceSessionId);
-		if (targets.includes(session.info.connectionId)) throw new WorkspaceError('WORKSPACE_TRANSFER_SAME_PATH', 409);
-		const catalog = await this.connections.list();
-		signal.throwIfAborted();
-		this.#transferSession(sourceSessionId);
-		const names = new Map(catalog.connections.map(({ id, name }) => [id, name]));
-		return this.transfers.startBatch(
-			batchId,
-			identity,
-			targets.map((targetId) => ({
-				input: {
-					kind: 'copy',
-					label: paths[0].split('/').pop() ?? '',
-					source: session.info.name,
-					destination: names.get(targetId) ?? targetId,
-					paths,
-					destinationPath: destination,
-					sessionIds: [sourceSessionId],
-				},
-
-				action: async (progress, overwrite, trust) => {
-					const source = this.#transferSession(sourceSessionId);
-					progress.update({ state: 'connecting' });
-					const config = await this.#configuration(targetId);
-					progress.signal.throwIfAborted();
-					const { connection, endpoint } = await this.#dialTransferTarget(config, trust, progress.signal);
-					const serverIdentity = fileServerIdentity(endpoint);
-					const files = new WorkspaceFiles(connection);
-					try {
-						progress.signal.throwIfAborted();
-						if (trust.hostKeyFingerprint)
-							await this.#storage.saveHostKey(
-								config.host,
-								config.port,
-								trust.hostKeyFingerprint,
-								progress.signal,
-							);
-						if (source.session.live !== source.live)
-							throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
-						await this.#copyFiles(
-							source.live,
-							{ files, endpoint, serverIdentity },
-							{ sourceSessionId, paths, destination, overwrite, move: false },
-							progress,
-							method,
-						);
-					} finally {
-						try {
-							await files.dispose();
-						} finally {
-							await connection.close().catch((cause) =>
-								this.log.report({
-									level: 'warn',
-									code: 'WORKSPACE_SESSION_CLOSE_FAILED',
-									params: {
-										causeCode: String(
-											describeWorkspaceError(cause, 'transfer', 'WORKSPACE_SESSION_CLOSE_FAILED')
-												.code,
-										),
-									},
-								}),
-							);
-						}
-					}
-				},
-			})),
-		);
-	}
-
-	async #dialTransferTarget(
-		config: Connection & { credentialId: string; credentialUpdatedAt: number },
-		trust: Pick<SessionCreate, 'hostKeyFingerprint' | 'jumpHostFingerprints'>,
-		signal: AbortSignal,
-	) {
-		// After dialing, the task owns the connection until SFTP and remote staging have drained.
-		const pending = new AbortController();
-		using cancel = addAbortListener(signal, () => pending.abort(signal.reason));
-		signal.throwIfAborted();
-		return await this.#dial(config, trust, pending.signal);
-	}
-
-	async #copyFiles(
-		source: LiveSession,
-		target: Pick<LiveSession, 'files' | 'endpoint' | 'serverIdentity'>,
-		input: FileTransfer,
-		progress: TransferProgress,
-		method: SendMethod = 'auto',
-	) {
-		const sameServer = source.serverIdentity === target.serverIdentity;
-		const requireNative = method === 'rsync' || method === 'scp';
-		const native = method !== 'sftp' && !target.endpoint.routeIdentity;
-		if (requireNative && !native) throw new WorkspaceError('WORKSPACE_TRANSFER_METHOD_UNAVAILABLE', 409);
-		await source.files.transferTo(
-			target.files,
-			input,
-			progress.signal,
-			sameServer,
-			progress,
-			!native
-				? undefined
-				: async (stage, paths, filesOnly, onProgress) => {
-						// Resolve credentials only for this execution, never retain them in task history.
-						const endpoint = sameServer && !requireNative ? undefined : target.endpoint;
-						const authentication = endpoint
-							? await this.credentials.resolve(endpoint.credentialId)
-							: undefined;
-						progress.signal.throwIfAborted();
-						if (endpoint && (!authentication || authentication.username !== endpoint.username))
-							throw new WorkspaceError('WORKSPACE_CREDENTIAL_REQUIRED', 409);
-						return source.remote.copyFiles(
-							{
-								paths,
-								destination: stage,
-								filesOnly,
-								method,
-								...(endpoint && authentication
-									? {
-											target: {
-												...endpoint,
-												hostKey: Uint8Array.from(endpoint.hostKey),
-												authentication:
-													authentication.type === 'password'
-														? {
-																type: 'password' as const,
-																password: authentication.password,
-															}
-														: {
-																type: 'key' as const,
-																privateKey: authentication.privateKey,
-																passphrase: authentication.passphrase,
-															},
-											},
-										}
-									: {}),
-							},
-							{
-								signal: progress.signal,
-								onProgress,
-
-								onMethod: (method) => progress.update({ state: 'transferring', method }),
-							},
-						);
-					},
-			requireNative || undefined,
-		);
+		this.#events.removeAllListeners();
 	}
 
 	attachStatus(id: string, socket: WebSocket): void {
@@ -1136,26 +834,12 @@ export class WorkspaceService {
 	}
 
 	terminalDirectory(id: string) {
-		const { directory } = this.sessionFiles(id);
-		if (!directory) throw new WorkspaceError('WORKSPACE_INVALID_REQUEST', 409);
-		return directory;
-	}
-
-	sessionFiles(id: string) {
 		const session = this.#get(id);
 		if (session.suspending || session.info.state === 'suspended')
 			throw new WorkspaceError('WORKSPACE_SESSION_SUSPENDED', 409);
-		const live = this.#getLive(session);
-		return {
-			name: session.info.name,
-			files: live.files,
-			remote: live.remote,
-			directory: live.terminal?.directory,
-		};
-	}
-
-	files(id: string) {
-		return this.sessionFiles(id).files;
+		const { terminal } = this.#getLive(session);
+		if (!terminal) throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
+		return terminal.directory;
 	}
 
 	subscribe(fn: () => void) {

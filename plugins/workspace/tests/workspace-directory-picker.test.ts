@@ -6,7 +6,7 @@ import { expect, it } from 'vitest';
 import { startBrowser } from '../../test/tests/browser-session.js';
 import { collectBrowserErrors } from '../../test/tests/browser-checks.js';
 import { pluginFixture, startHost } from '../../test/tests/host.js';
-import type { FileEntry } from '../src/shared/workspace-file-types.js';
+import type { FileEntry } from '../../file-manager/src/shared/workspace-file-types.js';
 import { startWorkspaceSsh } from './fixtures/workspace-ssh.js';
 
 const plugin = '@nexus-terminal/workspace';
@@ -18,7 +18,7 @@ it('keeps the destination list bounded and reaches folders by keyboard and touch
 	const host = await startHost(
 		resources,
 		plugin,
-		['ssh', 'credentials', 'connections', 'remote-tools', 'workspace'].map((name) =>
+		['ssh', 'credentials', 'connections', 'remote-tools', 'file-manager', 'workspace'].map((name) =>
 			pluginFixture(new URL(`../../${name}/`, import.meta.url), '@nexus-terminal/' + name),
 		),
 	);
@@ -79,9 +79,7 @@ it('keeps the destination list bounded and reaches folders by keyboard and touch
 	const lastPath = folders.at(-1)!.path;
 	const browsedSessions = new Set<string>();
 	await page.route(
-		(url) =>
-			decodeURIComponent(url.pathname).startsWith('/api/plugins/@nexus-terminal/workspace/sessions/') &&
-			url.pathname.endsWith('/directory'),
+		(url) => url.pathname.startsWith(path('file-manager') + '/sessions/') && url.pathname.endsWith('/directory'),
 		async (route) => {
 			const url = new URL(route.request().url());
 			const requested = url.searchParams.get('path');
@@ -166,5 +164,7 @@ it('keeps the destination list bounded and reaches folders by keyboard and touch
 	expect(browsedSessions.size).toBe(2);
 	await send.getByRole('button', { name: 'Cancel', exact: true }).click();
 	await browserExpect(send).toHaveCount(0);
+	await browserExpect.poll(() => target.peers.size).toBe(0);
+	expect(target.terminalRequests).toEqual({ pty: 0, shell: 0, exec: 0 });
 	expect(errors).toEqual([]);
 }, 60_000);

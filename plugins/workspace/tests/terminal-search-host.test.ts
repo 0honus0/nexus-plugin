@@ -15,7 +15,7 @@ it('searches live SSH scrollback with keyboard and touch without sending search 
 	const host = await startHost(
 		resources,
 		'@nexus-terminal/workspace',
-		['ssh', 'credentials', 'connections', 'remote-tools', 'workspace'].map((name) =>
+		['ssh', 'credentials', 'connections', 'remote-tools', 'file-manager', 'workspace'].map((name) =>
 			pluginFixture(new URL('../../' + name + '/', import.meta.url), '@nexus-terminal/' + name),
 		),
 	);
@@ -120,8 +120,11 @@ it('searches live SSH scrollback with keyboard and touch without sending search 
 	await browserExpect(result).toHaveText(/^[12] of 2$/u);
 	await query.press('Escape');
 
+	const screen = terminal.locator('.xterm-screen');
+	const wideWidth = await screen.evaluate((element) => element.clientWidth);
 	await page.setViewportSize({ width: 320, height: 800 });
 	await browserExpect(workspace.locator('.workspace-surface:visible')).toHaveAttribute('data-profile', 'compact');
+	await browserExpect.poll(() => screen.evaluate((element) => element.clientWidth)).toBeLessThan(wideWidth);
 	const terminalRows = rows.locator(':scope > div');
 	const closedRows = await terminalRows.count();
 	const closedHeight = (await terminal.boundingBox())!.height;
@@ -129,8 +132,9 @@ it('searches live SSH scrollback with keyboard and touch without sending search 
 	await browserExpect(query).toBeFocused();
 	await browserExpect.poll(() => terminalRows.count()).toBeLessThan(closedRows);
 	await query.fill(needle);
-	const firstMatch = terminalRows.filter({ hasText: `${needle} first` });
+	const firstMatch = terminalRows.filter({ hasText: needle });
 	await browserExpect(result).toHaveText('1 of 2');
+	await browserExpect(rows).toContainText(`${needle} first`);
 	await browserExpect(firstMatch).toBeVisible();
 	await browserExpect
 		.poll(async () => {
@@ -164,6 +168,7 @@ it('searches live SSH scrollback with keyboard and touch without sending search 
 	await browserExpect(connectionSearch).toBeFocused();
 	await browserExpect(searchPanel).toBeHidden();
 	await workspace.getByRole('button', { name: 'Search SSH Beta', exact: true }).click();
+	await page.getByRole('button', { name: 'Trust and connect', exact: true }).click();
 	const beta = workspace.getByRole('tab', { name: 'Search SSH Beta', exact: true });
 	await browserExpect(beta).toHaveAttribute('aria-description', 'Connected');
 	expect(ssh.channels).toHaveLength(2);

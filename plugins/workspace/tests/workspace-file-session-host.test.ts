@@ -7,12 +7,16 @@ import { expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { z } from 'zod';
 import { pluginFixture, setEnabled, startHost, until } from '../../test/tests/host';
-import { SessionCreateResultSchema, SessionListResponseSchema } from '../src/shared/workspace-types';
-import { ArchiveDownloadTicketSchema } from '../src/shared/workspace-transfer-http-types';
-import { treeForm } from '../src/browser/files/transfer-tree';
+import {
+	FileSessionListSchema,
+	OpenFileSessionResultSchema,
+} from '../../file-manager/src/shared/file-session-types.js';
+import { SessionCreateResultSchema } from '../src/shared/workspace-types.js';
+import { ArchiveDownloadTicketSchema } from '../../file-manager/src/shared/workspace-transfer-http-types';
+import { treeForm } from '../../file-manager/src/browser/files/transfer-tree';
 import { startWorkspaceSsh } from './fixtures/workspace-ssh';
 
-const id = '@nexus-terminal/workspace';
+const id = '@nexus-terminal/file-manager';
 
 const resource = (name: string) => '/api/plugins/' + encodeURIComponent('@nexus-terminal/' + name);
 
@@ -20,8 +24,8 @@ it('uses an SFTP-only server and releases file sessions on every attachment exit
 	await using resources = new AsyncDisposableStack();
 	const host = await startHost(
 		resources,
-		id,
-		['ssh', 'credentials', 'connections', 'remote-tools', 'workspace'].map((name) =>
+		'@nexus-terminal/workspace',
+		['ssh', 'credentials', 'connections', 'remote-tools', 'file-manager', 'workspace'].map((name) =>
 			pluginFixture(new URL('../../' + name + '/', import.meta.url), '@nexus-terminal/' + name),
 		),
 	);
@@ -72,25 +76,41 @@ it('uses an SFTP-only server and releases file sessions on every attachment exit
 	const cookie = login.headers.get('set-cookie')?.split(';', 1)[0];
 	await login.body?.cancel();
 	if (!cookie) throw new Error('Missing test WebSocket authentication cookie');
-	const base = resource('workspace');
+	const base = resource('file-manager');
 	const sessions = base + '/sessions';
+	expect(await host.json(base + '/preferences')).toEqual({ confirmDeletion: true });
+	expect(await host.json(base + '/preferences', { confirmDeletion: false }, 'PUT')).toEqual({
+		confirmDeletion: false,
+	});
+	const favorites = base + '/favorites';
+	const favorite = z
+		.object({ items: z.array(z.object({ id: z.uuid(), version: z.number() })) })
+		.parse(await host.json(favorites, { name: 'Saved source', path: '/source' })).items[0];
+	expect(await host.json(favorites + '/' + favorite.id + '/use', undefined, 'POST')).toMatchObject({
+		items: [{ id: favorite.id, lastUsedAt: expect.any(Number) }],
+	});
+	expect(
+		await host.json(favorites + '/' + favorite.id + '?version=' + favorite.version, undefined, 'DELETE'),
+	).toEqual({
+		items: [],
+	});
 
-	const list = async () => SessionListResponseSchema.parse(await host.json(sessions)).items;
+	const list = async () => FileSessionListSchema.parse(await host.json(sessions)).items;
 
 	const createSession = async (hostKeyFingerprint?: string) =>
-		SessionCreateResultSchema.parse(
-			await host.json(sessions, { connectionId: connection.id, mode: 'files', hostKeyFingerprint }),
+		OpenFileSessionResultSchema.parse(
+			await host.json(sessions, { connectionId: connection.id, hostKeyFingerprint }),
 		).result;
 
 	async function createFiles(hostKeyFingerprint?: string) {
 		const result = await createSession(hostKeyFingerprint);
-		if (result.state !== 'created') throw new Error('Expected the trusted file session to be created');
-		expect(result.session).toMatchObject({ mode: 'files', state: 'disconnected', terminal: 'closed' });
+		if (result.state !== 'opened') throw new Error('Expected the trusted file session to be created');
+		expect(result.session.connectionId).toBe(connection.id);
 		return result.session.id;
 	}
 
 	function openSocket(path: string, sessionId: string) {
-		const url = new URL(base + path, host.origin);
+		const url = new URL((path === '/file-session' ? base : resource('workspace')) + path, host.origin);
 		url.protocol = 'ws:';
 		url.searchParams.set('sessionId', sessionId);
 		const socket = new WebSocket(url, { headers: { cookie }, handshakeTimeout: 5000 });
@@ -101,7 +121,7 @@ it('uses an SFTP-only server and releases file sessions on every attachment exit
 	async function attach(sessionId: string) {
 		const socket = openSocket('/file-session', sessionId);
 		await once(socket, 'open', { signal: AbortSignal.timeout(5000) });
-		await until(async () => (await list()).find((item) => item.id === sessionId && item.state === 'attached'));
+		await until(async () => (await list()).find((item) => item.id === sessionId));
 		return socket;
 	}
 
@@ -128,8 +148,8 @@ it('uses an SFTP-only server and releases file sessions on every attachment exit
 	await assertSocketRejected('/terminal', first);
 	await assertSocketRejected('/status', first);
 	expect(firstSocket.readyState).toBe(WebSocket.OPEN);
-	const terminalDirectory = await host.request(path + '/terminal-directory');
-	expect(terminalDirectory.status).toBe(409);
+	const terminalDirectory = await host.request(resource('workspace') + '/sessions/' + first + '/terminal-directory');
+	expect(terminalDirectory.status).toBe(404);
 	await terminalDirectory.body?.cancel();
 	const downloaded = await host.request(path + '/file?path=%2Fexisting.txt');
 	expect(downloaded.status).toBe(200);
@@ -229,16 +249,12 @@ it('uses an SFTP-only server and releases file sessions on every attachment exit
 	await host.json(archiveUrl, undefined, 'GET', 404);
 	expect(ssh.terminalRequests).toEqual({ pty: 0, shell: 0, exec: 0 });
 	const firstClosed = once(firstSocket, 'close', { signal: AbortSignal.timeout(5000) });
-	const released = await host.request(path + '/release', {
-		method: 'POST',
-		headers: { 'content-type': 'application/json' },
-		body: '{}',
-	});
+	const released = await host.request(path, { method: 'DELETE' });
 	expect(released.status).toBe(204);
 	await firstClosed;
 	await assertRetired(first);
 
-	const terminal = await host.request(sessions, {
+	const terminal = await host.request(resource('workspace') + '/sessions', {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
 		body: JSON.stringify({ connectionId: connection.id }),
@@ -267,6 +283,48 @@ it('uses an SFTP-only server and releases file sessions on every attachment exit
 	const unattached = await createFiles();
 	await assertRetired(unattached);
 	await assertSocketRejected('/file-session', unattached);
+
+	const normal = await startWorkspaceSsh(resources, directory);
+	const dual = z.object({ id: z.uuid() }).parse(
+		await host.json(
+			resource('connections') + '/connections',
+			{
+				connection: {
+					name: 'Terminal and files',
+					host: 'sdk-repository.test',
+					port: normal.port,
+					type: 'ssh',
+					credentialId: credential.id,
+				},
+			},
+			'POST',
+			201,
+		),
+	);
+	const terminalResult = SessionCreateResultSchema.parse(
+		await host.json(resource('workspace') + '/sessions', {
+			connectionId: dual.id,
+			hostKeyFingerprint: normal.fingerprint,
+		}),
+	).result;
+	if (terminalResult.state !== 'created') throw new Error('Expected the terminal session');
+	const dualTerminal = openSocket('/terminal', terminalResult.session.id);
+	await once(dualTerminal, 'open', { signal: AbortSignal.timeout(5000) });
+	const dualFiles = OpenFileSessionResultSchema.parse(await host.json(sessions, { connectionId: dual.id })).result;
+	if (dualFiles.state !== 'opened') throw new Error('Expected the files session to reuse terminal host trust');
+	await attach(dualFiles.session.id);
+	expect(normal.peers.size).toBe(2);
+	expect(normal.terminalRequests).toMatchObject({ pty: 1, shell: 1 });
+	const stopped = await host.request(sessions + '/' + dualFiles.session.id, { method: 'DELETE' });
+	expect(stopped.status).toBe(204);
+	await until(async () => (normal.peers.size === 1 ? true : undefined));
+	expect(dualTerminal.readyState).toBe(WebSocket.OPEN);
+	const outputFrame = once(dualTerminal, 'message', { signal: AbortSignal.timeout(5000) });
+	normal.channels.at(-1)!.write('terminal still connected');
+	const [output, isBinary] = await outputFrame;
+	expect(isBinary).toBe(true);
+	expect(output.toString()).toBe('terminal still connected');
+	await host.request(resource('workspace') + '/sessions/' + terminalResult.session.id, { method: 'DELETE' });
 
 	const disabled = await createFiles();
 	const disabledSocket = await attach(disabled);

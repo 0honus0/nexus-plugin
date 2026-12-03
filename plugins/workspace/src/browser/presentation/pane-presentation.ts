@@ -1,5 +1,5 @@
 import { computed, inject, ref, type InjectionKey, type Ref } from 'vue';
-import { useInputScale } from '../input/input-scale-api.js';
+import { useInputScale } from '../../../../../shared/browser/composables/use-input-scale.mjs';
 import type { WorkspacePane } from '../../shared/workspace-layout-types';
 
 export interface PaneMinimum {

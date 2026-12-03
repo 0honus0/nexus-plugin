@@ -8,32 +8,33 @@ const hostTrust = {
 	jumpHostFingerprints: z.record(z.uuid(), fingerprint).optional(),
 };
 
-const sessionMode = z.enum(['terminal', 'files']);
-
 export const SessionCreateSchema = z.strictObject({
 	connectionId: z.uuid(),
-	mode: sessionMode.default('terminal'),
 	...hostTrust,
 });
 
 export const SessionReconnectSchema = z.strictObject({ manual: z.boolean(), ...hostTrust });
 
+export const JumpHostConfirmationSchema = z.object({
+	connectionId: z.uuid(),
+	host: z.string(),
+	port: z.number().int(),
+});
+
 export const HostConfirmationSchema = z.object({
 	fingerprint,
 	previousFingerprint: fingerprint.optional(),
-	jump: z.object({ connectionId: z.uuid(), host: z.string(), port: z.number().int() }).optional(),
+	jump: JumpHostConfirmationSchema.optional(),
 });
 
 export const SessionSchema = z.object({
 	id: z.uuid(),
 	connectionId: z.uuid(),
-	mode: sessionMode,
 	name: z.string(),
 	state: z.enum(['attached', 'suspended', 'disconnected']),
 	markedForSuspend: z.boolean(),
 	createdAt: z.number(),
 	terminal: z.enum(['running', 'closed', 'lost']),
-	transfers: z.number().int().nonnegative(),
 	attachmentId: z.uuid().optional(),
 	outputLogId: z.uuid().optional(),
 	presentation: WorkspaceSessionPresentationSchema.optional(),

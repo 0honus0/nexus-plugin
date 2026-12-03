@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CredentialsApi } from '@nexus-terminal/credentials/credentials-api';
 import type { SshApi } from '@nexus-terminal/ssh/ssh-api';
 import type { PluginDatabaseApi } from 'nexus-terminal/node';
-import { WriteQueue } from '../../../../shared/node/write-queue.mjs';
+import { WriteQueue } from '../../../../shared/node/async/write-queue.mjs';
 import type { ConnectionTestInput } from '../shared/connection-http-types.js';
 import {
 	ConnectionInputSchema,
@@ -15,7 +15,13 @@ import { ConnectionDialError, ConnectionError } from './connections-errors.js';
 import { ConnectionsStorage } from './connections-storage.js';
 import { fingerprint, SshRouting } from './ssh-routing.js';
 
-import type { ConnectionsApi, ConnectionSshDialOptions, ConnectionSshDialResult } from './connections-contract.js';
+import type {
+	ConnectionsApi,
+	ConnectionSshDialOptions,
+	ConnectionSshDialResult,
+	TrustedSshDialOptions,
+	TrustedSshDialResult,
+} from './connections-contract.js';
 
 export class Connections implements ConnectionsApi {
 	#revision = 0;
@@ -71,6 +77,58 @@ export class Connections implements ConnectionsApi {
 
 	dialSsh(connection: Connection, options: ConnectionSshDialOptions): Promise<ConnectionSshDialResult> {
 		return this.#routing.dial(connection, options);
+	}
+
+	async dialTrustedSsh(
+		target: Connection,
+		{ signal: request, hostKeyFingerprint, previousFingerprint, ...options }: TrustedSshDialOptions,
+	): Promise<TrustedSshDialResult> {
+		const signal = request ? AbortSignal.any([request, this.#signal]) : this.#signal;
+		signal.throwIfAborted();
+		const previous = await this.#storage.hostKey(target, 'target');
+		signal.throwIfAborted();
+		const trusted = previousFingerprint ?? previous;
+		const expected = hostKeyFingerprint ?? trusted;
+		let hostKey: Buffer | undefined;
+		let observed: string | undefined;
+		let opened: ConnectionSshDialResult | undefined;
+		try {
+			opened = await this.dialSsh(target, {
+				...options,
+				signal,
+
+				hostVerifier(key) {
+					observed = fingerprint(key);
+					if (observed !== expected) return false;
+					hostKey = Buffer.from(key);
+					return true;
+				},
+			});
+			signal.throwIfAborted();
+			if (!hostKey || !observed || observed !== expected)
+				throw new ConnectionError('CONNECTIONS_INVALID_REQUEST');
+			if (hostKeyFingerprint && observed !== previous)
+				await this.#storage.rememberHostKeys([{ hop: target, observed, previous }], signal, 'target');
+			signal.throwIfAborted();
+			return { ...opened, hostKey, fingerprint: observed };
+		} catch (cause) {
+			await opened?.connection.close().catch(() => {});
+			signal.throwIfAborted();
+			if (observed && observed !== expected)
+				throw new ConnectionDialError(
+					{
+						stage: 'target',
+						code: trusted ? 'CONNECTIONS_TARGET_HOST_KEY_CHANGED' : 'CONNECTIONS_TARGET_HOST_KEY_CONFIRM',
+						connectionId: target.id,
+						host: target.host,
+						port: target.port,
+						fingerprint: observed,
+						previousFingerprint: trusted,
+					},
+					{ cause },
+				);
+			throw cause;
+		}
 	}
 
 	async testSsh(input: ConnectionTestInput, signal: AbortSignal): Promise<ConnectionTestResult> {

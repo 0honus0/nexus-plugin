@@ -1,7 +1,7 @@
 <script setup lang="ts">
-	import '../../../../shared/browser/catalog.css';
+	import '../../../../shared/browser/styles/catalog.css';
 	import { ref, computed, onMounted } from 'vue';
-	import { KeyRound, LockKeyhole, Plus, Search, Trash2, RefreshCw } from '@lucide/vue';
+	import { KeyRound, LockKeyhole, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2 } from '@lucide/vue';
 	import { UiInput, UiButton, UiCard, UiEmptyState, UiDialog } from 'nexus-terminal/browser/ui';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
 	import { useI18n } from 'vue-i18n';
@@ -10,9 +10,16 @@
 	import type { Credential } from '../shared/credentials-types';
 	import CredentialEditor from './CredentialEditor.vue';
 	const props = defineProps<PluginWindowProps & { runtime: CredentialsClient }>();
-	const { t, n } = useI18n({ useScope: 'local', messages });
+	const { t, n, locale } = useI18n({ useScope: 'local', messages });
 	const { items, loaded, pending: requests } = props.runtime;
 	const loading = computed(() => requests.value > 0);
+	const dateFormatter = computed(
+		() => new Intl.DateTimeFormat(locale.value, { year: 'numeric', month: '2-digit', day: '2-digit' }),
+	);
+
+	function formatDate(timestamp: number): string {
+		return timestamp > 0 ? dateFormatter.value.format(new Date(timestamp)) : '';
+	}
 
 	function refresh() {
 		void props.runtime.refresh(props.view.signal).catch((cause) => props.runtime.report(cause, props.view.signal));
@@ -139,18 +146,39 @@
 				@select="editor = { credential: item }"
 			>
 				<template #title-end>
-					<span class="credentials-type">{{ t(item.type + 'Type') }}</span>
+					<span class="credentials-badges">
+						<span class="credentials-type">{{ t(item.type + 'Type') }}</span>
+						<span v-if="item.type === 'privateKey' && item.hasPassphrase" class="credentials-passphrase">
+							<ShieldCheck :size="11" aria-hidden="true" />{{ t('passphraseProtected') }}
+						</span>
+					</span>
 				</template>
-				<template #actions>
-					<UiButton
-						appearance="ghost"
-						tone="danger"
-						icon-only
-						:title="t('delete')"
-						:aria-label="t('delete') + ' · ' + item.name"
-						@click="pending = item"
-						><Trash2 :size="16"
-					/></UiButton>
+				<template #footer>
+					<div class="credentials-card__footer">
+						<span class="credentials-card__updated">
+							{{
+								formatDate(item.updatedAt || item.createdAt)
+									? t('updatedAt', { date: formatDate(item.updatedAt || item.createdAt) })
+									: ''
+							}}
+						</span>
+						<div class="credentials-card__actions">
+							<UiButton appearance="ghost" density="compact" @click="editor = { credential: item }">
+								<template #leading><Pencil :size="14" aria-hidden="true" /></template>
+								{{ t('editShort') }}
+							</UiButton>
+							<UiButton
+								appearance="ghost"
+								density="compact"
+								tone="danger"
+								icon-only
+								:title="t('delete')"
+								:aria-label="t('delete') + ' · ' + item.name"
+								@click="pending = item"
+								><Trash2 :size="15"
+							/></UiButton>
+						</div>
+					</div>
 				</template>
 			</UiCard>
 			<UiEmptyState
@@ -158,7 +186,6 @@
 				v-if="loaded && !entries.length"
 				:icon="items.length ? Search : KeyRound"
 				:title="t(items.length ? 'noResults' : 'empty')"
-				:description="items.length ? '' : t('emptyHint')"
 			>
 				<UiButton v-if="!items.length" tone="primary" appearance="solid" @click="editor = {}">
 					<template #leading><Plus :size="15" /></template>{{ t('add') }}

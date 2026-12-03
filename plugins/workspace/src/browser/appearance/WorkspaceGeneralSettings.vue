@@ -4,8 +4,10 @@
 	import { LocalEchoModeSchema } from '../../shared/workspace-catalog-types';
 	import { useWorkspaceCatalog } from '../catalog/workspace-catalog';
 	import type { WorkspaceI18n } from '../workspace-i18n';
+	import { useWorkspaceFileWindow } from '../workspace-file-window.js';
 	defineProps<{ i18n: WorkspaceI18n }>();
 	const catalog = useWorkspaceCatalog();
+	const files = useWorkspaceFileWindow();
 </script>
 <template>
 	<div class="workspace-tool-panel workspace-general-panel">
@@ -41,10 +43,10 @@
 			<label class="workspace-display-toggle">
 				<span>{{ i18n.t('general.confirmFileDeletion') }}</span>
 				<UiSwitch
-					:model-value="catalog.state.value.preferences.confirmFileDeletion"
+					:model-value="files?.confirmDeletion.value ?? true"
 					:aria-label="i18n.t('general.confirmFileDeletion')"
-					:disabled="!catalog.loaded.value"
-					@update:model-value="catalog.preferences({ confirmFileDeletion: $event })"
+					:disabled="!files?.preferencesLoaded.value"
+					@update:model-value="files?.setConfirmDeletion($event)"
 				/>
 			</label>
 		</section>

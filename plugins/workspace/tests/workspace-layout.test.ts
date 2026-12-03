@@ -55,9 +55,8 @@ it('drops runtime panel params and never persists popouts', () => {
 	expect(parsed.dock.panels.terminal).not.toHaveProperty('title');
 	expect(parsed.dock).not.toHaveProperty('popoutGroups');
 });
-it('backs up layouts and portable preferences while keeping host trust local', () => {
+it('backs up terminal layouts, settings and commands', () => {
 	expect(backup.map(({ table }) => table)).toEqual([
-		'favorites',
 		'commands',
 		'themes',
 		'preferences',
@@ -65,7 +64,6 @@ it('backs up layouts and portable preferences while keeping host trust local', (
 		'background_presets',
 		'background_images',
 		'layouts',
-		'path_history',
 	]);
 	expect(backup.find(({ table }) => table === 'layouts')?.keys).toEqual(['profile']);
 });

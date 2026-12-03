@@ -1,20 +1,18 @@
 <script setup lang="ts">
 	import { useWindowSize } from '@vueuse/core';
-	import { Terminal, Home, Pause, Play, ArrowDownUp, FolderOpen } from '@lucide/vue';
+	import { Terminal, Home, Pause, Play, ArrowDownUp } from '@lucide/vue';
 	import { UiButton, UiDialog, UiField, UiInput } from 'nexus-terminal/browser/ui';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
 	import type { WorkspaceI18n } from './workspace-i18n';
-	import type { FileManagerOpenFile } from './file-manager-api.js';
-	import { computed, inject, onScopeDispose, provide, defineComponent, h, ref, watch } from 'vue';
-	import { WorkspaceFilesState, workspaceFilesStateKey } from './files/workspace-files-state';
-	import { WorkspaceTransfers, workspaceTransfersKey } from './transfers/workspace-transfers';
-	import TransferCenter from './transfers/TransferCenter.vue';
+	import type { FileManagerWindowApi } from '@nexus-terminal/file-manager/file-manager-api';
+	import { workspaceFileWindowKey } from './workspace-file-window.js';
+	import { computed, inject, onScopeDispose, provide, defineComponent, h, ref, shallowRef, watch } from 'vue';
 	import { LayoutProfiles } from '../shared/layout-types.js';
 	import { workspaceSessionTabsKey } from './workspace-session-tabs-key';
-	import WorkspaceHome from './WorkspaceHome.vue';
-	import WorkspaceHostTrust from './WorkspaceHostTrust.vue';
-	import WorkspaceConnectionDialog from './WorkspaceConnectionDialog.vue';
+	import WorkspaceHome from '../../../../shared/browser/connections/ConnectionDirectory.vue';
+	import WorkspaceHostTrust from '../../../../shared/browser/connections/SshHostTrust.vue';
+	import WorkspaceConnectionDialog from '../../../../shared/browser/connections/CreateSshConnection.vue';
 	import WorkspaceSuspendedSessions from './WorkspaceSuspendedSessions.vue';
 	import WorkspaceRetainedOutput from './WorkspaceRetainedOutput.vue';
 	import { useWorkspaceSessions } from './use-workspace-sessions';
@@ -25,18 +23,14 @@
 		PluginWindowProps & {
 			ctx: PluginContextApi;
 			i18n: WorkspaceI18n;
-			filesOnly?: boolean;
-			openFile?: FileManagerOpenFile;
 		}
 	>();
 	const { t } = props.i18n;
 	const layouts = inject(workspaceLayoutStateKey)!;
 	onScopeDispose(layouts.saveInBackground);
 	const { component: WorkspaceSessionTabs, preload: preloadTabs } = inject(workspaceSessionTabsKey)!;
-	let filesState: WorkspaceFilesState | undefined;
-	const transfers = new WorkspaceTransfers(props.ctx, props.view.signal, () => filesState?.changed());
-	provide(workspaceTransfersKey, transfers);
-	onScopeDispose(transfers.dispose);
+	const fileWindow = shallowRef<FileManagerWindowApi>();
+	provide(workspaceFileWindowKey, fileWindow);
 	const { width: viewportWidth } = useWindowSize();
 	const narrowTransfers = computed(() => viewportWidth.value < LayoutProfiles.wide.minWidth);
 	const suspendedOpen = ref(false);
@@ -44,13 +38,15 @@
 		() => () =>
 			h('span', { class: 'workspace-transfer-action-icon' }, [
 				h(ArrowDownUp, { size: 16 }),
-				...(transfers.active.value.length ? [h('small', String(transfers.active.value.length))] : []),
+				...(fileWindow.value?.activeTransfers.value
+					? [h('small', String(fileWindow.value.activeTransfers.value))]
+					: []),
 			]),
 	);
 	watch(
 		() => props.view.state.value.mode,
 		(mode) => {
-			if (mode === 'minimized') transfers.open.value = false;
+			if (mode === 'minimized') fileWindow.value?.hideTransfers();
 		},
 	);
 
@@ -91,20 +87,39 @@
 		cancelHost,
 		close,
 		toggleSuspend,
-	} = useWorkspaceSessions({ ...props, hasTransfers: transfers.hasPending, prepareSuspend: layouts.prepareSuspend });
+	} = useWorkspaceSessions({
+		...props,
+
+		hasTransfers: (id) => fileWindow.value?.hasTransfers(id) ?? false,
+
+		prepareSuspend: layouts.prepareSuspend,
+	});
+
+	onScopeDispose(
+		props.ctx.use({ files: ['@nexus-terminal/file-manager', 'files'] }, (scope) => {
+			if (props.view.signal.aborted) return;
+			const bound = scope.plugin.files.bindWindow(props.view, scope);
+			fileWindow.value = bound;
+			scope.signal.addEventListener(
+				'abort',
+				() => {
+					if (fileWindow.value === bound) fileWindow.value = undefined;
+				},
+				{ once: true },
+			);
+		}),
+	);
 
 	onScopeDispose(
 		props.view.registerActions({
 			items: computed(() => [
-				...(props.filesOnly || !markedSessions.value.length
-					? []
-					: [{ id: 'suspended', label: t('sessions'), icon: Pause }]),
-				{ id: 'transfers', label: t('transferCenter.title'), icon: TransferIcon },
+				...(!markedSessions.value.length ? [] : [{ id: 'suspended', label: t('sessions'), icon: Pause }]),
+				{ id: 'transfers', label: t('transfers'), icon: TransferIcon },
 			]),
 
 			onSelect(id) {
 				if (id === 'suspended') suspendedOpen.value = true;
-				else transfers.open.value = !transfers.open.value;
+				else fileWindow.value?.toggleTransfers();
 			},
 		}),
 	);
@@ -116,9 +131,6 @@
 	const historyTarget = ref<SessionInfo>();
 	const suspendedCloseTitle = computed(() =>
 		t(suspendedClose.value?.terminal === 'lost' ? 'suspendedSession.removeRecord' : 'closeSession'),
-	);
-	const homeConnections = computed(() =>
-		props.filesOnly ? savedConnections.value.filter((item) => item.type === 'ssh') : savedConnections.value,
 	);
 	const addresses = computed(
 		() =>
@@ -156,7 +168,7 @@
 	}
 
 	function openConnection(id: string): void {
-		if (homeConnections.value.find((item) => item.id === id)?.type === 'ssh') {
+		if (savedConnections.value.find((item) => item.id === id)?.type === 'ssh') {
 			start(id);
 			return;
 		}
@@ -192,17 +204,11 @@
 		},
 	);
 
-	filesState = new WorkspaceFilesState(
-		tabs,
-		savedConnections,
-		(id) => start(id, false),
-		computed(() => connecting.value || !!host.value),
-	);
-	provide(workspaceFilesStateKey, filesState);
 	const attachment = ref<Record<string, AttachmentStatus>>({});
 	watch(
 		() => new Set(tabs.value.map(({ id }) => id)),
-		(ids) => {
+		(ids, previous) => {
+			for (const id of previous) if (!ids.has(id)) void fileWindow.value?.closeSession(id);
 			for (const id of Object.keys(attachment.value)) {
 				if (!ids.has(id)) delete attachment.value[id];
 			}
@@ -229,26 +235,24 @@
 			return {
 				id: tab.id,
 				label: tabLabels.value[index],
-				icon: props.filesOnly ? FolderOpen : Terminal,
+				icon: Terminal,
 				closable: true,
 				status: { tone, busy, label: t('sessionStatus.' + key) },
-				menu: props.filesOnly
-					? []
-					: [
-							{
-								id: 'suspend',
-								label: t(tab.markedForSuspend ? 'unmarkSuspend' : 'suspend'),
-								icon: tab.markedForSuspend ? Play : Pause,
-								disabled:
-									!!suspending.value ||
-									!!marking.value ||
-									closingWindow.value ||
-									tab.state !== 'attached' ||
-									!tab.attachmentId ||
-									attachment.value[tab.id] !== 'connected' ||
-									tab.terminal !== 'running',
-							},
-						],
+				menu: [
+					{
+						id: 'suspend',
+						label: t(tab.markedForSuspend ? 'unmarkSuspend' : 'suspend'),
+						icon: tab.markedForSuspend ? Play : Pause,
+						disabled:
+							!!suspending.value ||
+							!!marking.value ||
+							closingWindow.value ||
+							tab.state !== 'attached' ||
+							!tab.attachmentId ||
+							attachment.value[tab.id] !== 'connected' ||
+							tab.terminal !== 'running',
+					},
+				],
 			};
 		}),
 		...(active.value === 'home'
@@ -291,8 +295,7 @@
 	<section class="workspace-app" data-ui-selection="none">
 		<WorkspaceHome
 			v-show="active === 'home'"
-			:connections="homeConnections"
-			:files-only="filesOnly"
+			:connections="savedConnections"
 			:connections-available="!!connections"
 			:desktop-available="desktopAvailable"
 			:connections-loaded="connectionsLoaded"
@@ -306,7 +309,7 @@
 			@retry="retryConnections"
 		>
 			<template #suspended>
-				<section v-if="!filesOnly && suspended.length" class="workspace-suspended" :aria-label="t('sessions')">
+				<section v-if="suspended.length" class="workspace-suspended" :aria-label="t('sessions')">
 					<h3>{{ t('sessions') }}</h3>
 					<WorkspaceSuspendedSessions
 						:sessions="suspended"
@@ -327,7 +330,6 @@
 				:tabs="tabs"
 				:active="active"
 				:connections="savedConnections"
-				:open-file="openFile"
 				:ctx="ctx"
 				:view="view"
 				:i18n="i18n"
@@ -337,7 +339,7 @@
 		</div>
 	</section>
 
-	<TransferCenter :transfers="transfers" :i18n="i18n" :narrow="narrowTransfers" />
+	<component v-if="fileWindow" :is="fileWindow.transferCenter" :narrow="narrowTransfers" />
 	<WorkspaceConnectionDialog
 		v-model:open="createOpen"
 		:connections="connections"

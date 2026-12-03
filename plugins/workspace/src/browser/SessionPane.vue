@@ -6,12 +6,9 @@
 	import type { PluginWindowApi } from 'nexus-terminal/browser';
 	import type { SessionInfo } from '../shared/workspace-types';
 	import type { WorkspaceI18n } from './workspace-i18n';
-	import type { FileManagerOpenFile } from './file-manager-api.js';
 	import { useSshRecovery } from './use-ssh-recovery';
-	import WorkspaceHostTrust from './WorkspaceHostTrust.vue';
+	import WorkspaceHostTrust from '../../../../shared/browser/connections/SshHostTrust.vue';
 	import { useSessionTransport } from './use-session-transport';
-	import { useWorkspaceTransfers } from './transfers/workspace-transfers';
-	import { useWorkspaceFilesState } from './files/workspace-files-state';
 	import { TerminalInput } from './terminal/terminal-input';
 	import WorkspaceSurface from './presentation/WorkspaceSurface.vue';
 	const props = defineProps<{
@@ -21,7 +18,6 @@
 		ctx: PluginContextApi;
 		view: PluginWindowApi;
 		i18n: WorkspaceI18n;
-		openFile?: FileManagerOpenFile;
 	}>();
 	const emit = defineEmits<{ busy: [value: boolean]; attachment: [value: AttachmentStatus] }>();
 	const transport = useSessionTransport(props.ctx, props.session.id, props.view.signal, {
@@ -45,16 +41,6 @@
 	watch(
 		[() => props.active, () => props.session.state, () => props.view.state.value.mode, transport.attached],
 		recoverAttachment,
-	);
-	const transfers = useWorkspaceTransfers();
-	const files = useWorkspaceFilesState();
-	watch(
-		transport.generation,
-		() => {
-			transfers?.abortUploads(props.session.id);
-			files.dropClipboard(props.session.id);
-		},
-		{ flush: 'sync' },
 	);
 	const recovery = useSshRecovery(
 		props.ctx,

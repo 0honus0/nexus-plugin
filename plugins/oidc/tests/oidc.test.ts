@@ -2,11 +2,7 @@ import { chromium, expect } from '@playwright/test';
 import { it } from 'vitest';
 import { pluginFixture, reload, startHost } from '../../test/tests/host.js';
 import { collectBrowserErrors, expectFormFields } from '../../test/tests/browser-checks.js';
-import {
-	OidcBindingAuthorizationSchema,
-	OidcStatusSchema,
-	oidcBindingCallbackPath,
-} from '../src/shared/oidc-http-types.js';
+import { OidcBindingAuthorizationSchema, OidcStatusSchema, oidcCallbackPath } from '../src/shared/oidc-http-types.js';
 import { startProvider } from './fixtures/oidc-provider.js';
 
 const id = '@nexus-terminal/oidc';
@@ -60,50 +56,61 @@ it('binds an account before configuration and accepts only a valid signature for
 	}
 	const clientFields = app.locator('.oidc-fields').first();
 	const form = app.locator('form');
-	const save = form.getByRole('button', { name: 'Save configuration', exact: true });
-	const callback = app.getByLabel('Binding redirect URI', { exact: true });
+	const save = form.getByRole('button', { name: 'Verify and save', exact: true });
+	const callback = app.getByLabel('Redirect URI', { exact: true });
 	await expect(form.locator('[data-ui="section"][data-appearance="panel"]')).toHaveCount(0);
 	await expect(form.getByRole('heading', { name: 'Identity provider' })).toBeVisible();
 	await expect(form.getByRole('heading', { name: 'Sign-in and redirect' })).toBeVisible();
 	await expect(form.locator('button[type="submit"]')).toHaveCount(1);
 
-	const fieldsShareRow = () =>
+	const fieldsLayout = () =>
 		clientFields.evaluate((row) => {
-			const [first, second] = [...row.children].map((field) => field.getBoundingClientRect());
-			return first!.top === second!.top && first!.right <= second!.left;
-		});
-
-	const saveAlignsWithFields = () =>
-		callback.evaluate((input) => {
-			const field = input.closest('[data-ui="input"]')!.getBoundingClientRect();
-			const button = input.closest('form')!.querySelector('button[type="submit"]')!.getBoundingClientRect();
+			const [issuer, clientId, authMethod] = [...row.children].map((field) => field.getBoundingClientRect());
 			return {
-				left: button.left - field.left,
-				right: button.right - field.right,
-				below: button.top > field.bottom,
+				issuerFullRow: issuer!.width > clientId!.width,
+				pairedShareRow: clientId!.top === authMethod!.top && clientId!.right <= authMethod!.left,
 			};
 		});
 
-	await expect.poll(fieldsShareRow).toBe(true);
-	await expect.poll(saveAlignsWithFields).toEqual({ left: 0, right: 0, below: true });
+	const saveAlignment = () =>
+		callback.evaluate((input) => {
+			const field = input.closest('[data-ui="input"]')!.getBoundingClientRect();
+			const form = input.closest('form')!;
+			const footer = form.querySelector('.oidc-footer')!.getBoundingClientRect();
+			const button = form.querySelector('button[type="submit"]')!.getBoundingClientRect();
+			return {
+				flushWithFooter: Math.abs(button.left - footer.left) <= 1 && Math.abs(button.right - footer.right) <= 1,
+				insideFooter: button.top >= footer.top && button.bottom <= footer.bottom && footer.top > field.bottom,
+			};
+		});
+
+	await expect.poll(fieldsLayout).toEqual({ issuerFullRow: true, pairedShareRow: true });
+	await expect.poll(saveAlignment).toEqual({ flushWithFooter: true, insideFooter: true });
 	const wideViewport = page.viewportSize()!;
 	await page.setViewportSize({ width: 420, height: 800 });
-	await expect.poll(fieldsShareRow).toBe(false);
+	await expect.poll(fieldsLayout).toEqual({ issuerFullRow: false, pairedShareRow: false });
 	await expect(save).toBeVisible();
-	await expect.poll(saveAlignsWithFields).toEqual({ left: 0, right: 0, below: true });
+	await expect.poll(saveAlignment).toEqual({ flushWithFooter: true, insideFooter: true });
 	await page.setViewportSize(wideViewport);
 
 	await expect(save).toBeDisabled();
-	await app.getByLabel('Issuer URL', { exact: true }).fill(provider.issuer);
-	await app.getByLabel('Client ID', { exact: true }).fill(provider.clientId);
-	await app.getByLabel('Client secret', { exact: true }).fill(provider.secret);
+	const discoveryUrl = provider.issuer + '/.well-known/openid-configuration';
+	const issuer = app.getByLabel('Issuer URL', { exact: true });
+	const clientId = app.getByLabel('Client ID', { exact: true });
+	const clientSecret = app.getByLabel('Client secret', { exact: true });
+	await issuer.fill(discoveryUrl);
+	await clientId.fill(provider.clientId);
+	await clientSecret.fill(provider.secret);
 	await expect(app.getByLabel('Allowed subject (sub)', { exact: true })).toHaveCount(0);
 	const before = OidcStatusSchema.parse(await host.json(path + '/configuration'));
 	expect(before.config).toBeNull();
-	const callbackUrl = host.origin + before.callbackPath;
-	const bindingUrl = host.origin + oidcBindingCallbackPath;
-	await expect(app.getByLabel('Redirect URI', { exact: true })).toHaveValue(callbackUrl);
-	await expect(callback).toHaveValue(bindingUrl);
+	expect(before.callbackPath).toBe(oidcCallbackPath);
+	const callbackUrl = host.origin + oidcCallbackPath;
+	await expect(callback).toHaveCount(1);
+	await expect(callback).toHaveValue(callbackUrl);
+	await expect(callback).toBeEnabled();
+	await expect(callback).not.toBeEditable();
+	await expect(form.getByRole('button', { name: 'Copy Redirect URI', exact: true })).toBeEnabled();
 	await expect(save).toBeEnabled();
 	await expectFormFields(form);
 
@@ -121,23 +128,44 @@ it('binds an account before configuration and accepts only a valid signature for
 	});
 	expect(unverified.status()).toBe(404);
 	const started = await page.request.post(startUrl, { data: config });
-	const { transaction } = OidcBindingAuthorizationSchema.parse(await started.json());
+	const { transaction, authorizationUrl } = OidcBindingAuthorizationSchema.parse(await started.json());
+	expect(new URL(authorizationUrl).searchParams.get('redirect_uri')).toBe(callbackUrl);
 	const wrongState = await page.request.post(finishUrl, { data: { transaction, query: '?state=wrong&code=unused' } });
 	expect(wrongState.status()).toBe(400);
 	expect(OidcStatusSchema.parse(await host.json(path + '/configuration')).config).toBeNull();
 
-	const [completed] = await Promise.all([page.waitForResponse(finishUrl), save.click()]);
+	provider.setAuthorizationDenied(true);
+	const [deniedPopup, denied] = await Promise.all([
+		page.context().waitForEvent('page'),
+		page.waitForResponse(finishUrl),
+		save.click(),
+	]);
+	expect(denied.status()).toBe(400);
+	await expect.poll(() => deniedPopup.isClosed()).toBe(true);
+	await expect(page).toHaveURL(host.origin + '/');
+	await expect(issuer).toHaveValue(discoveryUrl);
+	await expect(clientId).toHaveValue(provider.clientId);
+	await expect(clientSecret).toHaveValue(provider.secret);
+	await expect(save).toBeEnabled();
+	expect(OidcStatusSchema.parse(await host.json(path + '/configuration')).config).toBeNull();
+
+	provider.setAuthorizationDenied(false);
+	const [popup, completed] = await Promise.all([
+		page.context().waitForEvent('page'),
+		page.waitForResponse(finishUrl),
+		save.click(),
+	]);
 	expect(completed.status()).toBe(200);
+	await expect.poll(() => popup.isClosed()).toBe(true);
 	const replayBinding = await page.request.post(finishUrl, { data: completed.request().postDataJSON() });
 	expect(replayBinding.status()).toBe(400);
 	await expect(page).toHaveURL(host.origin + '/');
-	await page.getByRole('button', { name: 'OpenID Connect', exact: true }).click();
 	await expect(app.getByText('Configured', { exact: true })).toBeVisible();
 	await expect(app.getByLabel('Allowed subject (sub)', { exact: true })).toHaveCount(0);
 	await expect(save).toBeVisible();
 	await expect(form.locator('button[type="submit"]')).toHaveCount(1);
 	await expect(app.getByRole('button', { name: 'Clear configuration', exact: true })).toBeVisible();
-	await expect(app.getByLabel('Client secret', { exact: true })).toHaveValue('');
+	await expect(clientSecret).toHaveValue('');
 	const saved = await host.json(path + '/configuration');
 	expect(saved).not.toHaveProperty('config.clientSecret');
 	expect(OidcStatusSchema.parse(saved).config?.subject).toBe(provider.ownerSubject);
@@ -147,33 +175,71 @@ it('binds an account before configuration and accepts only a valid signature for
 	expect((await page.request.post(host.origin + '/api/auth/logout', { data: {} })).ok()).toBe(true);
 	await page.goto(host.origin);
 	const login = page.getByRole('button', { name: 'OpenID Connect', exact: true });
+
+	const loginResult = () =>
+		page.waitForResponse(
+			(response) =>
+				response.url().startsWith(host.origin + '/api/auth/plugins/') &&
+				response.url().endsWith('/oidc/finish'),
+		);
+
 	provider.setSubject('unbound-subject');
-	const rejected = page.waitForResponse((response) => response.url().startsWith(callbackUrl + '?'));
-	await login.click();
-	expect((await rejected).headers().location).toBe('/login?oidc=failed');
+	const [providerRequest, rejected] = await Promise.all([
+		page.waitForRequest((request) => request.url().startsWith(provider.issuer + '/authorize?')),
+		loginResult(),
+		login.click(),
+	]);
+	expect(new URL(providerRequest.url()).searchParams.get('redirect_uri')).toBe(callbackUrl);
+	expect(rejected.status()).toBe(401);
+	expect(await rejected.json()).toMatchObject({ code: 'OIDC_LOGIN_FAILED' });
+	await expect(page).toHaveURL(host.origin + '/login');
 	await expect(page.getByText('OpenID Connect sign-in could not be verified.', { exact: true })).toBeVisible();
 	await expect(login).toBeVisible();
 
 	provider.setSubject(provider.ownerSubject);
 	provider.setValidSignature(false);
-	const invalidSignature = page.waitForResponse((response) => response.url().startsWith(callbackUrl + '?'));
-	await login.click();
-	expect((await invalidSignature).headers().location).toBe('/login?oidc=failed');
+	const [invalidSignature] = await Promise.all([loginResult(), login.click()]);
+	expect(invalidSignature.status()).toBe(401);
 	await expect(login).toBeVisible();
 
 	provider.setValidSignature(true);
-	const accepted = page.waitForResponse((response) => response.url().startsWith(callbackUrl + '?'));
-	await login.click();
+	const finish = Promise.withResolvers<void>();
+
+	const loginFinishUrl = (url: URL) =>
+		url.pathname.startsWith('/api/auth/plugins/') && url.pathname.endsWith('/oidc/finish');
+
+	await page.route(
+		loginFinishUrl,
+		async (route) => {
+			await finish.promise;
+			await route.continue();
+		},
+		{ times: 1 },
+	);
+	const accepted = loginResult();
+	try {
+		await Promise.all([page.waitForRequest((request) => loginFinishUrl(new URL(request.url()))), login.click()]);
+		await expect(page).toHaveURL(callbackUrl);
+		await expect(page.locator('.app-startup')).toBeVisible();
+		await expect(login).toHaveCount(0);
+		await page.evaluate(() => (document.documentElement.dataset.oidcReturnDocument = 'true'));
+	} finally {
+		finish.resolve();
+	}
 	const acceptedResponse = await accepted;
 	const cookie = (await acceptedResponse.request().allHeaders()).cookie;
 	expect(cookie?.includes('nexus.oidc='), 'OIDC browser transaction cookie is present').toBe(true);
 	expect(provider.tokensIssued, 'each callback exchanged its authorization code').toBe(4);
-	expect(acceptedResponse.headers().location).toBe('/');
+	expect(acceptedResponse.status()).toBe(200);
 	await expect(page).toHaveURL(host.origin + '/');
 	await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
+	await expect(page.locator('html')).toHaveAttribute('data-oidc-return-document', 'true');
 
-	const replay = await page.request.get(acceptedResponse.url(), { maxRedirects: 0 });
-	expect(replay.headers().location).toBe('/login?oidc=failed');
+	const replay = await page.request.post(acceptedResponse.url(), {
+		headers: { cookie },
+		data: acceptedResponse.request().postDataJSON(),
+	});
+	expect(replay.status()).toBe(401);
 	expect(provider.tokensIssued).toBe(4);
 	expect(provider.discoveries - discoveriesBeforeReload).toBe(1);
 	expect(errors).toEqual([]);

@@ -16,7 +16,7 @@
 		type ConnectionEditorRequest,
 	} from '../shared/connection-types';
 	import { TestCredentialSchema, type SshRoute } from '../shared/ssh-route-types.js';
-	import { parseQuickAddress } from '../../../../shared/browser/ssh-address.mjs';
+	import { parseQuickAddress } from '../../../../shared/browser/connections/ssh-address.mjs';
 	import { connectionEndpoint } from './connection-presentation.js';
 	import { useConnections } from './connections-view.js';
 	import TagPicker from './TagPicker.vue';

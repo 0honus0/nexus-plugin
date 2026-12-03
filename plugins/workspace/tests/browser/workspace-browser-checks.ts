@@ -6,13 +6,14 @@ import type { startHost } from '../../../test/tests/host.js';
 import { BackgroundSnapshotSchema } from '../../src/shared/workspace-background-types.js';
 import { WorkspaceLayoutResponseSchema } from '../../src/shared/workspace-layout-types.js';
 import { dockStructure } from '../../src/browser/presentation/dock-layout.js';
-import { WorkspacePathHistorySchema } from '../../src/shared/workspace-path-history-types.js';
-import { TransferTaskSchema } from '../../src/shared/workspace-transfer-types.js';
+import { WorkspacePathHistorySchema } from '../../../file-manager/src/shared/workspace-path-history-types.js';
+import { TransferTaskSchema } from '../../../file-manager/src/shared/workspace-transfer-types.js';
 import { SessionListResponseSchema } from '../../src/shared/workspace-types.js';
 
 type Host = Awaited<ReturnType<typeof startHost>>;
 
 const base = '/api/plugins/' + encodeURIComponent('@nexus-terminal/workspace');
+const fileBase = '/api/plugins/' + encodeURIComponent('@nexus-terminal/file-manager');
 
 async function exported(page: Page, trigger: Locator, filename: string) {
 	// CDP Chrome runs on another OS; Playwright's runner-side artifact directory
@@ -488,7 +489,7 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 	await expect(files.locator('.workspace-file-icon img')).toHaveCount(0);
 	const releaseDirectory = Promise.withResolvers<void>();
 
-	const history = async () => WorkspacePathHistorySchema.parse(await host.json(base + '/path-history')).paths;
+	const history = async () => WorkspacePathHistorySchema.parse(await host.json(fileBase + '/path-history')).paths;
 
 	await expect.poll(history).toEqual(['/']);
 	let reads = 0;
@@ -1254,7 +1255,7 @@ export async function verifyWorkspaceTransfers(
 ): Promise<void> {
 	const start = async (name: string) => {
 		const response = await page.request.post(
-			new URL(base + '/sessions/' + fixture.destinationId + '/files/transfer', page.url()).href,
+			new URL(fileBase + '/sessions/' + fixture.destinationId + '/files/transfer', page.url()).href,
 			{
 				data: {
 					sourceSessionId: fixture.sourceId,

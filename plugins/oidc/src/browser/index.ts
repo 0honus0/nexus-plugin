@@ -1,10 +1,9 @@
-import { attachPluginStylesheet } from '../../../../shared/browser/plugin-stylesheet.mjs';
+import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
 import { ShieldCheck } from '@lucide/vue';
 import type { PluginModuleApi } from 'nexus-terminal/browser';
 import { defineAsyncComponent } from 'vue';
-import OidcTile from './OidcTile.vue';
 import { messages, notices } from './messages.js';
-import { finishOidcBinding, reportOidcFailure, signInWithOidc } from './oidc-client-api.js';
+import { finishOidcBindingCallback, reportOidcFailure, resumeOidcSignIn, signInWithOidc } from './oidc-client-api.js';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
 	context.app.log.registerMessages(notices);
@@ -18,10 +17,9 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 				id: 'main',
 				icon: ShieldCheck,
 				label: messages.en.title,
-				tile: { component: OidcTile, showAtIconSize: true },
 				component: defineAsyncComponent(preload),
 				preload,
-				defaultWindowSize: { width: 840, height: 700 },
+				defaultWindowSize: { width: 680, height: 700 },
 				scrollMode: 'window',
 			},
 		],
@@ -38,15 +36,17 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 						reportOidcFailure(context, cause, action.signal);
 					}
 				},
+
+				async resume(action, query) {
+					try {
+						await resumeOidcSignIn(action, query);
+					} catch (cause) {
+						reportOidcFailure(context, cause, action.signal);
+					}
+				},
 			},
 		],
 	});
 	context.self.readiness.set({ state: 'ready' });
-	void finishOidcBinding(context);
-	const url = new URL(location.href);
-	if (url.pathname === '/login' && url.searchParams.get('oidc') === 'failed') {
-		url.searchParams.delete('oidc');
-		history.replaceState(history.state, '', url);
-		reportOidcFailure(context, new Error('OIDC_LOGIN_FAILED'));
-	}
+	finishOidcBindingCallback(context);
 };

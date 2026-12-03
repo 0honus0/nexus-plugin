@@ -28,7 +28,7 @@ it.skipIf(!process.env.NEXUS_TEST_NATIVE_IMAGE)(
 	async () => {
 		await using resources = new AsyncDisposableStack();
 		const host = await startHost(resources, id, [
-			...['ssh', 'credentials', 'connections', 'remote-tools'].map((name) =>
+			...['ssh', 'credentials', 'connections', 'remote-tools', 'file-manager'].map((name) =>
 				pluginFixture(new URL('../../' + name + '/', import.meta.url), '@nexus-terminal/' + name),
 			),
 			pluginFixture(new URL('../', import.meta.url), id),
@@ -289,9 +289,11 @@ it.skipIf(!process.env.NEXUS_TEST_NATIVE_IMAGE)(
 		await browserExpect(extract).toHaveCount(0);
 		await workspace.getByRole('button', { name: 'Transfers', exact: true }).click();
 		await center.getByRole('tab', { name: 'History', exact: true }).click();
-		await browserExpect(
-			center.locator('.workspace-transfer-task[data-state="failed"]').filter({ hasText: 'qa.tar.gz' }),
-		).toContainText('The destination already exists.');
+		const failedArchive = center
+			.locator('.workspace-transfer-task[data-state="failed"]')
+			.filter({ hasText: 'qa.tar.gz' });
+		await failedArchive.getByRole('button', { name: 'qa.tar.gz', exact: true }).click();
+		await browserExpect(failedArchive).toContainText('The destination already exists.');
 		expect((await docker('cat', directory + '/output/source.txt')).stdout).toBe('keep existing');
 		await center.getByRole('button', { name: 'Collapse', exact: true }).click();
 		await file('qa.tar.gz').click({ button: 'right' });

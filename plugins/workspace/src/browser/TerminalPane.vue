@@ -142,6 +142,17 @@
 		};
 	}
 
+	function revealSearchMatch(): void {
+		requestAnimationFrame(() => {
+			if (!active.value || !terminal || !search.value?.visible) return;
+			const row = terminal.getSelectionPosition()?.start.y;
+			const { viewportY } = terminal.buffer.active;
+			// The search add-on scrolls relative to the previous viewport during a resize.
+			if (row !== undefined && (row < viewportY || row >= viewportY + terminal.rows))
+				terminal.scrollToLine(Math.max(0, row - Math.floor(terminal.rows / 2)));
+		});
+	}
+
 	watch([selectedTheme, hasBackground], applyTheme);
 	watch(
 		() => catalog.state.value.preferences.localEcho,
@@ -283,6 +294,7 @@
 			@open="interactions.close()"
 			@clear-selection="terminal?.clearSelection()"
 			@focus-terminal="terminal?.focus()"
+			@reveal-match="revealSearchMatch"
 		/>
 		<div
 			ref="root"

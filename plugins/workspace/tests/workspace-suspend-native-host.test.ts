@@ -21,7 +21,7 @@ it.skipIf(!process.env.NEXUS_TEST_NATIVE_IMAGE)(
 		const host = await startHost(
 			resources,
 			'@nexus-terminal/workspace',
-			['ssh', 'credentials', 'connections', 'remote-tools', 'workspace'].map((name) =>
+			['ssh', 'credentials', 'connections', 'remote-tools', 'file-manager', 'workspace'].map((name) =>
 				pluginFixture(new URL('../../' + name + '/', import.meta.url), '@nexus-terminal/' + name),
 			),
 		);

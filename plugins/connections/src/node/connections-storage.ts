@@ -11,6 +11,8 @@ export interface HostKeyAcceptance {
 	readonly previous: string | undefined;
 }
 
+const hostKeyTables = { jump: 'connection_ssh_host_keys', target: 'connection_ssh_target_keys' } as const;
+
 type ProxyRoute = Extract<SshRoute, { kind: 'proxy' }>;
 
 interface ConnectionRow {
@@ -40,6 +42,7 @@ type ConnectionTables = {
 	};
 	connection_jump_hosts: { connection_id: string; position: number; jump_id: string };
 	connection_ssh_host_keys: { connection_id: string; host: string; port: number; fingerprint: string };
+	connection_ssh_target_keys: { connection_id: string; host: string; port: number; fingerprint: string };
 };
 
 export const migrations: NonNullable<PluginModuleApi['migrations']> = {
@@ -104,15 +107,16 @@ export const migrations: NonNullable<PluginModuleApi['migrations']> = {
 						.column('jump_id')
 						.execute();
 
-					await db.schema
-						.createTable('connection_ssh_host_keys')
-						.addColumn('connection_id', 'text', (column) =>
-							column.primaryKey().references('connections.id').onDelete('cascade'),
-						)
-						.addColumn('host', 'text', (column) => column.notNull())
-						.addColumn('port', 'integer', (column) => column.notNull())
-						.addColumn('fingerprint', 'text', (column) => column.notNull())
-						.execute();
+					for (const table of Object.values(hostKeyTables))
+						await db.schema
+							.createTable(table)
+							.addColumn('connection_id', 'text', (column) =>
+								column.primaryKey().references('connections.id').onDelete('cascade'),
+							)
+							.addColumn('host', 'text', (column) => column.notNull())
+							.addColumn('port', 'integer', (column) => column.notNull())
+							.addColumn('fingerprint', 'text', (column) => column.notNull())
+							.execute();
 				},
 			},
 		};
@@ -365,17 +369,18 @@ export class ConnectionsStorage {
 
 					await this.#saveTags(transaction, id, tags);
 					await this.#saveRoute(transaction, id, route);
-					await transaction
-						.deleteFrom('connection_ssh_host_keys')
-						.where('connection_id', '=', id)
-						.where((eb) =>
-							eb.or([
-								eb('host', '!=', values.host),
-								eb('port', '!=', values.port),
-								eb.val(values.type !== 'ssh'),
-							]),
-						)
-						.execute();
+					for (const table of Object.values(hostKeyTables))
+						await transaction
+							.deleteFrom(table)
+							.where('connection_id', '=', id)
+							.where((eb) =>
+								eb.or([
+									eb('host', '!=', values.host),
+									eb('port', '!=', values.port),
+									eb.val(values.type !== 'ssh'),
+								]),
+							)
+							.execute();
 					signal.throwIfAborted();
 
 					// A failed read after a write must roll back the entire transaction.
@@ -393,11 +398,14 @@ export class ConnectionsStorage {
 		);
 	}
 
-	hostKey(connection: Pick<Connection, 'id' | 'host' | 'port'>): Promise<string | undefined> {
+	hostKey(
+		connection: Pick<Connection, 'id' | 'host' | 'port'>,
+		purpose: keyof typeof hostKeyTables = 'jump',
+	): Promise<string | undefined> {
 		return this.#database.withClient(async (db) => {
 			const result = await db
 				.$extendTables<ConnectionTables>()
-				.selectFrom('connection_ssh_host_keys')
+				.selectFrom(hostKeyTables[purpose])
 				.select('fingerprint')
 				.where('connection_id', '=', connection.id)
 				.where('host', '=', connection.host)
@@ -407,7 +415,12 @@ export class ConnectionsStorage {
 		});
 	}
 
-	rememberHostKeys(entries: readonly HostKeyAcceptance[], signal: AbortSignal): Promise<void> {
+	rememberHostKeys(
+		entries: readonly HostKeyAcceptance[],
+		signal: AbortSignal,
+		purpose: keyof typeof hostKeyTables = 'jump',
+	): Promise<void> {
+		const table = hostKeyTables[purpose];
 		return this.#database.withClient((db) =>
 			db
 				.$extendTables<ConnectionTables>()
@@ -423,18 +436,23 @@ export class ConnectionsStorage {
 							.where('port', '=', port)
 							.where('type', '=', 'ssh')
 							.executeTakeFirst();
-						if (!current || (await this.#readRoutes(transaction, [id])).size)
-							throw new ConnectionError('CONNECTIONS_JUMP_INVALID');
+						if (!current || (purpose === 'jump' && (await this.#readRoutes(transaction, [id])).size))
+							throw new ConnectionError(
+								purpose === 'jump' ? 'CONNECTIONS_JUMP_INVALID' : 'CONNECTIONS_NOT_FOUND',
+							);
 						const key = await transaction
-							.selectFrom('connection_ssh_host_keys')
+							.selectFrom(table)
 							.select('fingerprint')
 							.where('connection_id', '=', id)
 							.executeTakeFirst();
 						if (key?.fingerprint === fingerprint) continue;
-						if (key?.fingerprint !== previous) throw new ConnectionError('CONNECTIONS_JUMP_INVALID');
+						if (key?.fingerprint !== previous)
+							throw new ConnectionError(
+								purpose === 'jump' ? 'CONNECTIONS_JUMP_INVALID' : 'CONNECTIONS_INVALID_REQUEST',
+							);
 						signal.throwIfAborted();
 						await transaction
-							.insertInto('connection_ssh_host_keys')
+							.insertInto(table)
 							.values({ connection_id: id, host, port, fingerprint })
 							.onConflict((conflict) =>
 								conflict.column('connection_id').doUpdateSet({ host, port, fingerprint }),

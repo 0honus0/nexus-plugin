@@ -4,7 +4,7 @@ import type { PluginDatabaseApi } from 'nexus-terminal/node';
 import { expect, it } from 'vitest';
 import { migrations, PasskeyStorage } from '../src/node/passkey-storage.js';
 
-it('checks zero counters without rewriting SQLite and still rejects missing or newer records', async () => {
+it('checks zero counters without rewriting SQLite and keeps the credential unchanged when renaming', async () => {
 	const db = new DatabaseSync(':memory:');
 	const client = new Kysely({
 		dialect: new SqliteDialect({
@@ -29,7 +29,7 @@ it('checks zero counters without rewriting SQLite and still rejects missing or n
 	});
 	try {
 		for (const migration of Object.values(await migrations.getMigrations())) await migration.up(client);
-		const storage = new PasskeyStorage({ withClient: (operation) => operation(client) } as PluginDatabaseApi);
+		const storage = new PasskeyStorage({ withClient: async (operation) => operation(client) } as PluginDatabaseApi);
 		const signal = new AbortController().signal;
 		await storage.create(
 			{
@@ -53,8 +53,21 @@ it('checks zero counters without rewriting SQLite and still rejects missing or n
 		expect(await storage.advanceCounter('fixture', 0, 1, signal)).toBe(true);
 		expect(writes()).toBe(2);
 		expect(await storage.advanceCounter('fixture', 0, 0, signal)).toBe(false);
+		const credential = await storage.credential('fixture', 'https://nexus.example');
+		await expect(storage.rename('fixture', 'Cancelled', AbortSignal.abort())).rejects.toMatchObject({
+			name: 'AbortError',
+		});
+		expect(writes()).toBe(2);
+		expect(await storage.rename('fixture', 'Laptop key', signal)).toEqual({
+			id: 'fixture',
+			name: 'Laptop key',
+			origin: 'https://nexus.example',
+			createdAt: 1,
+		});
+		expect(await storage.credential('fixture', 'https://nexus.example')).toEqual(credential);
 		expect(await storage.remove('fixture', signal)).toBe(true);
 		expect(await storage.advanceCounter('fixture', 0, 0, signal)).toBe(false);
+		expect(await storage.rename('fixture', 'Removed', signal)).toBeUndefined();
 	} finally {
 		await client.destroy();
 	}

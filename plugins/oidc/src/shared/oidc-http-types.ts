@@ -2,7 +2,9 @@ import { z } from 'zod';
 
 export const EmptySchema = z.strictObject({});
 
-export const oidcBindingCallbackPath = '/login/oidc/callback';
+export const oidcCallbackPath = '/login/oidc/callback';
+
+export const oidcFlowLifetime = 300_000;
 
 export const OidcOriginSchema = z
 	.string()
@@ -32,8 +34,22 @@ export const OidcSubjectSchema = z
 	.max(255)
 	.regex(/^[\x20-\x7E]+$/u);
 
+const OidcIssuerSchema = OidcHttpsUrlSchema.refine((value) => URL.parse(value)?.search === '');
+
+const discoverySuffix = '/.well-known/openid-configuration';
+
+export const OidcIssuerInputSchema = z
+	.string()
+	.trim()
+	.pipe(OidcIssuerSchema)
+	.transform((value) => {
+		if (value.endsWith(discoverySuffix) && new URL(value).pathname.endsWith(discoverySuffix))
+			return value.slice(0, -discoverySuffix.length);
+		return value;
+	});
+
 export const OidcConfigSchema = z.strictObject({
-	issuer: OidcHttpsUrlSchema.refine((value) => URL.parse(value)?.search === ''),
+	issuer: OidcIssuerSchema,
 	clientId: z.string().trim().min(1).max(255),
 	subject: OidcSubjectSchema,
 	origin: OidcOriginSchema,
@@ -43,6 +59,7 @@ export const OidcConfigSchema = z.strictObject({
 export type OidcConfig = z.infer<typeof OidcConfigSchema>;
 
 export const OidcBindingInputSchema = OidcConfigSchema.omit({ subject: true }).extend({
+	issuer: OidcIssuerInputSchema,
 	clientSecret: z.string().max(4096).optional(),
 });
 
@@ -50,7 +67,7 @@ export type OidcBindingInput = z.infer<typeof OidcBindingInputSchema>;
 
 export const OidcStatusSchema = z.strictObject({
 	config: OidcConfigSchema.nullable(),
-	callbackPath: z.string().startsWith('/api/auth/plugins/'),
+	callbackPath: z.literal(oidcCallbackPath),
 });
 
 export const OidcStartSchema = z.strictObject({ origin: OidcOriginSchema });
@@ -59,4 +76,6 @@ export const OidcAuthorizationSchema = z.strictObject({ authorizationUrl: OidcHt
 
 export const OidcBindingAuthorizationSchema = OidcAuthorizationSchema.extend({ transaction: z.uuid() });
 
-export const OidcBindingFinishSchema = z.strictObject({ transaction: z.uuid(), query: z.string().max(8192) });
+export const OidcFinishSchema = z.strictObject({ query: z.string().max(8192) });
+
+export const OidcBindingFinishSchema = OidcFinishSchema.extend({ transaction: z.uuid() });

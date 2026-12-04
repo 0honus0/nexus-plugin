@@ -113,38 +113,33 @@ test(
 		await size.getByRole('button', { name: '2 × 1', exact: true }).click();
 		await size.getByRole('button', { name: 'Close application' }).click();
 		await expect(tile.locator('[data-type="ssh"] strong')).toHaveText('1');
-		const wideCountOffsets: number[][] = [];
+		await expect(tile.locator('.connections-tile__arc')).toHaveCount(3);
 		for (const width of [2, 3]) {
 			if (width === 3) await tile.getByRole('button', { name: 'Move Connections' }).press('Shift+ArrowRight');
 			await expect(sizeButton).toHaveText(width + ' × 1');
-			wideCountOffsets.push(
-				await tile.locator('.connections-tile').evaluate((element) => {
-					const bottom = element.getBoundingClientRect().bottom;
-					return [...element.querySelectorAll('.connections-tile__group > strong')].map((count) => {
-						const rect = count.getBoundingClientRect();
-						return Math.round(bottom - rect.top - rect.height / 2);
-					});
-				}),
-			);
+			const groups = tile.locator('.connections-tile__group');
+			await expect(groups).toHaveCount(3);
+			const rows = await groups.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().top));
+			expect(Math.max(...rows) - Math.min(...rows)).toBeLessThan(1);
 		}
-		expect(wideCountOffsets[0]).toHaveLength(3);
-		expect(wideCountOffsets[1]).toEqual(wideCountOffsets[0]);
+		const sideSizes = await tile
+			.locator('.connections-tile__icon, .connections-tile__ring')
+			.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().width));
+		expect(sideSizes).toHaveLength(2);
+		expect(sideSizes[0]).toBeCloseTo(sideSizes[1]);
 
 		await sizeButton.click();
 		await size.getByRole('button', { name: '1 × 2', exact: true }).click();
 		await size.getByRole('button', { name: 'Close application' }).click();
-		const tallRowHeights: number[] = [];
 		for (const height of [2, 3]) {
 			if (height === 3) await tile.getByRole('button', { name: 'Move Connections' }).press('Shift+ArrowDown');
 			await expect(sizeButton).toHaveText('1 × ' + height);
 			await expect(tile.locator('.connections-tile')).toHaveAttribute('data-shape', 'tall');
 			const groups = tile.locator('.connections-tile__group');
 			await expect(groups).toHaveCount(3);
-			const heights = await groups.evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
-			expect(Math.max(...heights) - Math.min(...heights)).toBeLessThan(0.1);
-			tallRowHeights.push(heights[0]);
+			const rows = await groups.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().top));
+			expect(Math.max(...rows) - Math.min(...rows)).toBeLessThan(1);
 		}
-		expect(tallRowHeights[1]).toBeGreaterThan(tallRowHeights[0]);
 
 		await sizeButton.click();
 		await size.getByRole('button', { name: '1 × 1', exact: true }).click();
@@ -161,21 +156,42 @@ test(
 		await expect(app.getByText('SSH fixture')).toBeVisible();
 		await expect(app.getByText('RDP fixture')).toBeVisible();
 		await expect(app.getByText('VNC fixture')).toBeVisible();
+		const cover = tile.locator('.connections-tile');
+		const rdpCard = app.locator('.connections-card[data-type="rdp"]');
+		// The development host does not supply the production CSS transform's theme variables.
+		await cover.or(rdpCard).evaluateAll((elements) => {
+			for (const element of elements) {
+				if (!(element instanceof HTMLElement)) continue;
+				element.style.setProperty('--lightningcss-light', 'initial');
+				element.style.setProperty('--lightningcss-dark', 'initial');
+			}
+		});
+		await expect(cover).toHaveCSS('background-image', /linear-gradient/u);
+		await expect(rdpCard).toHaveCSS('border-top-style', 'solid');
 		for (const type of ['SSH', 'RDP', 'VNC']) {
 			const card = app.locator('.connections-card').filter({ hasText: type + ' fixture' });
-			await expect(card.getByText(type, { exact: true })).toHaveCount(1);
-			await expect(card.getByRole('button', { name: 'Edit connection · ' + type + ' fixture' })).toBeVisible();
-			await expect(card.getByRole('button', { name: 'Duplicate · ' + type + ' fixture' })).toBeVisible();
-			await expect(card.getByRole('button', { name: 'Delete · ' + type + ' fixture' })).toBeVisible();
-			await expect(card.locator('.ui-card__description')).toContainText('example.test');
+			await expect(card.getByText(type, { exact: true })).toHaveCount(0);
+			await expect(
+				card.getByRole('button', { name: 'Edit connection · ' + type + ' fixture · ' + type }),
+			).toBeVisible();
+			const actions = card.locator('.ui-card__actions').getByRole('button');
+			await expect(actions.nth(0)).toHaveAccessibleName('Test connection · ' + type + ' fixture');
+			await expect(actions.nth(1)).toHaveAccessibleName('Duplicate · ' + type + ' fixture');
+			await expect(actions.nth(2)).toHaveAccessibleName('Delete · ' + type + ' fixture');
+			await expect(card.locator('.connections-card__address')).toContainText('example.test');
+			await expect(card.locator('.connections-card__meta time')).toBeVisible();
 		}
 		const cards = app.locator('.connections-card');
 		await expect(cards.getByText(catalog.tags[0].name, { exact: true })).toHaveCount(0);
-		const tagFilter = app.getByRole('combobox', { name: 'Tags', exact: true });
+		const tagFilter = app.getByRole('combobox', { name: 'Filter by tag', exact: true });
 		await tagFilter.click();
 		await page.getByRole('option', { name: catalog.tags[0].name, exact: true }).click();
 		await expect(cards).toHaveCount(1);
 		await expect(cards.first()).toContainText('SSH fixture');
+		await tagFilter.click();
+		await page.getByRole('option', { name: 'Untagged', exact: true }).click();
+		await expect(cards).toHaveCount(2);
+		await expect(app.getByText('SSH fixture', { exact: true })).toHaveCount(0);
 		await tagFilter.click();
 		await page.getByRole('option', { name: 'All tags', exact: true }).click();
 		await expect(cards).toHaveCount(3);
@@ -192,6 +208,24 @@ test(
 		await search.clear();
 		await expect(app.getByText('RDP fixture', { exact: true })).toBeVisible();
 		expect(catalogRequests).toBe(1);
+
+		for (const connection of catalog.connections.filter(({ type }) => type !== 'ssh')) {
+			const { id, createdAt: _createdAt, updatedAt: _updatedAt, ...profile } = connection;
+			const reachable = profile.type === 'rdp';
+			const port = reachable ? 8080 : 1;
+			await host.json(connections + '/' + id, { connection: { ...profile, host: '127.0.0.1', port } }, 'PUT');
+			const card = cards.filter({ hasText: profile.name });
+			await expect(card.locator('.connections-card__address')).toHaveText('127.0.0.1:' + port);
+			await card.getByRole('button', { name: 'Test connection · ' + profile.name }).click();
+			const message = reachable
+				? /The RDP port for RDP fixture is reachable \(\d+ ms\)/u
+				: /Connection test failed for VNC fixture\. The destination port refused the connection\./u;
+			const toast = page.locator('[data-ui="toast"]').filter({ hasText: message });
+			await expect(toast).toBeVisible();
+			await expect(page.getByRole('dialog', { name: 'Test connection' })).toHaveCount(0);
+			await toast.locator('.ui-toast__close').click();
+			await expect(toast).toHaveCount(0);
+		}
 
 		const addConnection = app.getByRole('button', { name: 'Add connection', exact: true });
 		await expect(addConnection).toHaveAttribute('title', 'Add connection');

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { connect } from 'node:net';
 import type { CredentialsApi } from '@nexus-terminal/credentials/credentials-api';
 import type { SshApi } from '@nexus-terminal/ssh/ssh-api';
 import type { PluginDatabaseApi } from 'nexus-terminal/node';
@@ -13,6 +15,7 @@ import {
 import type { ConnectionTestResult } from '../shared/ssh-route-types.js';
 import { ConnectionDialError, ConnectionError } from './connections-errors.js';
 import { ConnectionsStorage } from './connections-storage.js';
+import { guardTunnel } from './ssh-proxy.js';
 import { fingerprint, SshRouting } from './ssh-routing.js';
 
 import type {
@@ -22,6 +25,40 @@ import type {
 	TrustedSshDialOptions,
 	TrustedSshDialResult,
 } from './connections-contract.js';
+
+const portTestErrors = new Map([
+	['ECONNREFUSED', 'CONNECTIONS_PORT_REFUSED'],
+	['ENOTFOUND', 'CONNECTIONS_HOST_LOOKUP_FAILED'],
+	['EAI_AGAIN', 'CONNECTIONS_HOST_LOOKUP_FAILED'],
+	['ETIMEDOUT', 'CONNECTIONS_PORT_TIMEOUT'],
+	['ENETUNREACH', 'CONNECTIONS_HOST_UNREACHABLE'],
+	['EHOSTUNREACH', 'CONNECTIONS_HOST_UNREACHABLE'],
+]);
+
+async function testPort(
+	{ host, port }: Pick<ConnectionInput, 'host' | 'port'>,
+	signal: AbortSignal,
+): Promise<ConnectionTestResult> {
+	const address = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+	if (!address) return { ok: false, issue: { stage: 'target', code: 'CONNECTIONS_INVALID_REQUEST', host, port } };
+	const timeout = AbortSignal.timeout(5_000);
+	const start = performance.now();
+	const socket = guardTunnel(connect({ host: address, port }));
+	try {
+		await once(socket, 'connect', { signal: AbortSignal.any([signal, timeout]) });
+		signal.throwIfAborted();
+		return { ok: true, durationMs: Math.round(performance.now() - start) };
+	} catch (cause) {
+		signal.throwIfAborted();
+		const error = cause instanceof Error && 'code' in cause ? String(cause.code) : '';
+		const code = timeout.aborted
+			? 'CONNECTIONS_PORT_TIMEOUT'
+			: (portTestErrors.get(error) ?? 'CONNECTIONS_PORT_PROBE_FAILED');
+		return { ok: false, issue: { stage: 'target', code, host, port } };
+	} finally {
+		socket.destroy();
+	}
+}
 
 export class Connections implements ConnectionsApi {
 	#revision = 0;
@@ -131,7 +168,13 @@ export class Connections implements ConnectionsApi {
 		}
 	}
 
-	async testSsh(input: ConnectionTestInput, signal: AbortSignal): Promise<ConnectionTestResult> {
+	testConnection(input: ConnectionTestInput, request: AbortSignal): Promise<ConnectionTestResult> {
+		const signal = AbortSignal.any([request, this.#signal]);
+		signal.throwIfAborted();
+		return input.connection.type === 'ssh' ? this.#testSsh(input, signal) : testPort(input.connection, signal);
+	}
+
+	async #testSsh(input: ConnectionTestInput, signal: AbortSignal): Promise<ConnectionTestResult> {
 		const {
 			connection,
 			connectionId: id,
@@ -140,6 +183,11 @@ export class Connections implements ConnectionsApi {
 			jumpHostFingerprints,
 			rememberJumpHosts,
 		} = input;
+		const trusted = id
+			? await this.#storage.hostKey({ id, host: connection.host, port: connection.port }, 'target')
+			: undefined;
+		const expected = targetFingerprint ?? trusted;
+		signal.throwIfAborted();
 		const start = performance.now();
 		let observed: string | undefined;
 		try {
@@ -151,7 +199,7 @@ export class Connections implements ConnectionsApi {
 
 					hostVerifier(key) {
 						observed = fingerprint(key);
-						return observed === targetFingerprint;
+						return observed === expected;
 					},
 				},
 				{ credential, rememberJumpHosts },
@@ -162,18 +210,15 @@ export class Connections implements ConnectionsApi {
 			return { ok: true, durationMs };
 		} catch (cause) {
 			signal.throwIfAborted();
-			this.#signal.throwIfAborted();
 			if (!(cause instanceof ConnectionDialError)) throw cause;
 			if (cause.stage === 'target' && cause.code === 'SSH_HOST_KEY_REJECTED' && observed) {
 				return {
 					ok: false,
 					issue: {
 						...cause.issue,
-						code: targetFingerprint
-							? 'CONNECTIONS_TARGET_HOST_KEY_CHANGED'
-							: 'CONNECTIONS_TARGET_HOST_KEY_CONFIRM',
+						code: expected ? 'CONNECTIONS_TARGET_HOST_KEY_CHANGED' : 'CONNECTIONS_TARGET_HOST_KEY_CONFIRM',
 						fingerprint: observed,
-						previousFingerprint: targetFingerprint,
+						previousFingerprint: expected,
 					},
 				};
 			}

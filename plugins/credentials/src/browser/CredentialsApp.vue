@@ -10,7 +10,7 @@
 	import type { Credential } from '../shared/credentials-types';
 	import CredentialEditor from './CredentialEditor.vue';
 	const props = defineProps<PluginWindowProps & { runtime: CredentialsClient }>();
-	const { t, n, locale } = useI18n({ useScope: 'local', messages });
+	const { t, locale } = useI18n({ useScope: 'local', messages });
 	const { items, loaded, pending: requests } = props.runtime;
 	const loading = computed(() => requests.value > 0);
 	const dateFormatter = computed(
@@ -70,64 +70,49 @@
 </script>
 <template>
 	<section class="credentials-app plugin-catalog" data-ui-selection="none">
-		<header class="plugin-catalog__header">
-			<div class="plugin-catalog__identity">
-				<h2>{{ t('catalogTitle') }}</h2>
-				<span
-					v-if="loaded"
-					class="plugin-catalog__count"
-					:aria-label="t('catalogCount', { shown: entries.length, total: items.length })"
+		<header v-if="!loaded || items.length" class="plugin-catalog__header">
+			<div class="plugin-catalog__search">
+				<UiInput v-model="search" :placeholder="t('searchShort')" :aria-label="t('search')">
+					<template #leading><Search :size="16" aria-hidden="true" /></template>
+					<template #trailing>
+						<UiButton
+							class="credentials-refresh"
+							appearance="ghost"
+							icon-only
+							:loading="loading"
+							loading-animation="icon"
+							:aria-label="t('refresh')"
+							:title="t('refresh')"
+							@click="refresh"
+						>
+							<RefreshCw :size="16" aria-hidden="true" />
+						</UiButton>
+					</template>
+				</UiInput>
+			</div>
+			<div class="credentials-options" role="group" :aria-label="t('type')">
+				<button
+					v-for="option in typeOptions"
+					:key="option.value"
+					class="credentials-option"
+					type="button"
+					:aria-pressed="type === option.value"
+					@click="type = option.value"
 				>
-					{{ n(entries.length)
-					}}<template v-if="entries.length !== items.length"> / {{ n(items.length) }}</template>
-				</span>
+					{{ option.label }}
+				</button>
 			</div>
-			<div v-if="!loaded || items.length" class="plugin-catalog__actions">
-				<UiButton
-					class="plugin-catalog__add"
-					tone="primary"
-					appearance="soft"
-					icon-only
-					:aria-label="t('add')"
-					:title="t('add')"
-					@click="editor = {}"
-				>
-					<Plus :size="20" aria-hidden="true" />
-				</UiButton>
-			</div>
-			<div v-if="!loaded || items.length" class="plugin-catalog__tools">
-				<div class="plugin-catalog__search">
-					<UiInput v-model="search" :placeholder="t('searchShort')" :aria-label="t('search')">
-						<template #leading><Search :size="16" aria-hidden="true" /></template>
-						<template #trailing>
-							<UiButton
-								class="credentials-refresh"
-								appearance="ghost"
-								icon-only
-								:loading="loading"
-								loading-animation="icon"
-								:aria-label="t('refresh')"
-								:title="t('refresh')"
-								@click="refresh"
-							>
-								<RefreshCw :size="16" aria-hidden="true" />
-							</UiButton>
-						</template>
-					</UiInput>
-				</div>
-				<div class="credentials-options" role="group" :aria-label="t('type')">
-					<button
-						v-for="option in typeOptions"
-						:key="option.value"
-						class="credentials-option"
-						type="button"
-						:aria-pressed="type === option.value"
-						@click="type = option.value"
-					>
-						{{ option.label }}
-					</button>
-				</div>
-			</div>
+			<UiButton
+				class="plugin-catalog__add"
+				tone="primary"
+				appearance="soft"
+				icon-only
+				:aria-label="t('add')"
+				:title="t('add')"
+				@click="editor = {}"
+			>
+				<Plus :size="20" aria-hidden="true" />
+			</UiButton>
 		</header>
 		<div
 			class="credentials-list plugin-catalog__list"

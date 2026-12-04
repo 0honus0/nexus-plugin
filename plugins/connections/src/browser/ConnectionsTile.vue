@@ -1,11 +1,12 @@
 <script setup lang="ts">
+	import { Server } from '@lucide/vue';
 	import { computed, onMounted, watchEffect, type Ref } from 'vue';
+	import { useI18n } from 'vue-i18n';
 	import { UiActionCard } from 'nexus-terminal/browser/ui';
 	import type { PluginApplicationTileProps } from 'nexus-terminal/browser';
+	import { ConnectionTypeSchema } from '../shared/connection-types';
 	import type { ConnectionsClient } from './connections-client-api.js';
-	import { useI18n } from 'vue-i18n';
 	import { messages } from './messages.js';
-	import { ConnectionTypeSchema, type ConnectionType } from '../shared/connection-types';
 
 	const props = defineProps<PluginApplicationTileProps & { runtime: ConnectionsClient; label: Ref<string> }>();
 	const { t, n } = useI18n({ useScope: 'local', messages });
@@ -13,28 +14,36 @@
 	const { catalog, loaded } = props.runtime;
 	const saved = computed(() => catalog.value.connections.length);
 	const savedCount = computed(() => formatCount(saved.value));
+	const size = computed(() => `${props.size.columns}x${props.size.rows}`);
+	const shape = computed(() => {
+		const { columns, rows } = props.size;
+		if (rows === 1) return columns === 1 ? 'compact' : 'wide';
+		return columns === 1 ? 'tall' : 'large';
+	});
+
+	const groups = computed(() => {
+		const counts = { ssh: 0, rdp: 0, vnc: 0 };
+		for (const { type } of catalog.value.connections) counts[type]++;
+		return ConnectionTypeSchema.options.map((type) => ({ type, count: counts[type] }));
+	});
+
+	const arcs = computed(() => {
+		const visible = groups.value.filter(({ count }) => count > 0);
+		const gap = 5.5;
+		const circumference = 100 - visible.length * gap;
+		let offset = gap / 2;
+		return visible.map(({ type, count }) => {
+			const length = (circumference * count) / saved.value;
+			const arc = { type, length, offset };
+			offset += length + gap;
+			return arc;
+		});
+	});
 
 	function formatCount(count: number) {
 		if (!loaded.value) return '—';
 		return count < 1000 ? n(count) : n(count, { notation: 'compact', maximumFractionDigits: 0 });
 	}
-
-	const shape = computed(() =>
-		props.size.columns === 1 && props.size.rows === 1
-			? 'compact'
-			: props.size.rows === 1
-				? 'wide'
-				: props.size.columns === 1
-					? 'tall'
-					: 'square',
-	);
-
-	const groups = computed(() => {
-		const counts = new Map<ConnectionType, number>();
-		for (const connection of catalog.value.connections)
-			counts.set(connection.type, (counts.get(connection.type) ?? 0) + 1);
-		return ConnectionTypeSchema.options.map((type) => ({ type, count: counts.get(type) ?? 0 }));
-	});
 
 	onMounted(() => {
 		if (!loaded.value)
@@ -48,459 +57,511 @@
 	<UiActionCard
 		class="connections-tile"
 		:data-shape="shape"
+		:data-size="size"
 		:label="t('title')"
 		:title="t('title') + ' · ' + (loaded ? n(saved) : '—') + ' ' + t('tile.saved')"
 		@click="open"
 	>
-		<span class="connections-tile__header">
-			<span class="connections-tile__title">{{ t('title') }}</span>
-			<span class="connections-tile__index-mark" aria-hidden="true" />
+		<span class="connections-tile__info">
+			<span class="connections-tile__identity">
+				<span class="connections-tile__icon"><Server aria-hidden="true" /></span>
+				<span class="connections-tile__title">{{ t('title') }}</span>
+			</span>
+			<span v-if="shape !== 'compact'" class="connections-tile__groups">
+				<span v-for="group in groups" :key="group.type" class="connections-tile__group" :data-type="group.type">
+					<strong :title="loaded ? n(group.count) : undefined">{{ formatCount(group.count) }}</strong>
+					<span>{{ t('types.' + group.type) }}</span>
+				</span>
+			</span>
 		</span>
-		<span class="connections-tile__total">
-			<strong :style="{ '--count-characters': savedCount.length }">{{ savedCount }}</strong>
-			<span>{{ t('tile.saved') }}</span>
-		</span>
-		<span v-if="shape !== 'compact'" class="connections-tile__groups">
-			<span v-for="group in groups" :key="group.type" class="connections-tile__group" :data-type="group.type">
-				<span class="connections-tile__group-label">{{ t(`types.${group.type}`) }}</span>
-				<strong
-					:style="{ '--count-characters': formatCount(group.count).length }"
-					:title="loaded ? n(group.count) : undefined"
-					>{{ formatCount(group.count) }}</strong
-				>
+		<span class="connections-tile__ring">
+			<svg class="connections-tile__arcs" viewBox="0 0 100 100" aria-hidden="true">
+				<g transform="rotate(-90 50 50)">
+					<circle v-if="!arcs.length" class="connections-tile__track" cx="50" cy="50" r="44" />
+					<circle
+						v-for="{ type, length, offset } in arcs"
+						:key="type"
+						class="connections-tile__arc"
+						:data-type="type"
+						cx="50"
+						cy="50"
+						r="44"
+						pathLength="100"
+						:stroke-dasharray="length + ' ' + (100 - length)"
+						:stroke-dashoffset="-offset"
+					/>
+				</g>
+			</svg>
+			<span class="connections-tile__total">
+				<strong :style="{ '--count-characters': savedCount.length }">{{ savedCount }}</strong>
+				<span>{{ t('tile.saved') }}</span>
 			</span>
 		</span>
 	</UiActionCard>
 </template>
 
 <style scoped>
+	/*!
+	 * Copyright 2014 The Nunito Project Authors (https://github.com/googlefonts/nunito)
+	 *
+	 * This Font Software is licensed under the SIL Open Font License, Version 1.1.
+	 * This license is copied below, and is also available with a FAQ at:
+	 * http://scripts.sil.org/OFL
+	 *
+	 *
+	 * -----------------------------------------------------------
+	 * SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+	 * -----------------------------------------------------------
+	 *
+	 * PREAMBLE
+	 * The goals of the Open Font License (OFL) are to stimulate worldwide
+	 * development of collaborative font projects, to support the font creation
+	 * efforts of academic and linguistic communities, and to provide a free and
+	 * open framework in which fonts may be shared and improved in partnership
+	 * with others.
+	 *
+	 * The OFL allows the licensed fonts to be used, studied, modified and
+	 * redistributed freely as long as they are not sold by themselves. The
+	 * fonts, including any derivative works, can be bundled, embedded,
+	 * redistributed and/or sold with any software provided that any reserved
+	 * names are not used by derivative works. The fonts and derivatives,
+	 * however, cannot be released under any other type of license. The
+	 * requirement for fonts to remain under this license does not apply
+	 * to any document created using the fonts or their derivatives.
+	 *
+	 * DEFINITIONS
+	 * "Font Software" refers to the set of files released by the Copyright
+	 * Holder(s) under this license and clearly marked as such. This may
+	 * include source files, build scripts and documentation.
+	 *
+	 * "Reserved Font Name" refers to any names specified as such after the
+	 * copyright statement(s).
+	 *
+	 * "Original Version" refers to the collection of Font Software components as
+	 * distributed by the Copyright Holder(s).
+	 *
+	 * "Modified Version" refers to any derivative made by adding to, deleting,
+	 * or substituting -- in part or in whole -- any of the components of the
+	 * Original Version, by changing formats or by porting the Font Software to a
+	 * new environment.
+	 *
+	 * "Author" refers to any designer, engineer, programmer, technical
+	 * writer or other person who contributed to the Font Software.
+	 *
+	 * PERMISSION & CONDITIONS
+	 * Permission is hereby granted, free of charge, to any person obtaining
+	 * a copy of the Font Software, to use, study, copy, merge, embed, modify,
+	 * redistribute, and sell modified and unmodified copies of the Font
+	 * Software, subject to the following conditions:
+	 *
+	 * 1) Neither the Font Software nor any of its individual components,
+	 * in Original or Modified Versions, may be sold by itself.
+	 *
+	 * 2) Original or Modified Versions of the Font Software may be bundled,
+	 * redistributed and/or sold with any software, provided that each copy
+	 * contains the above copyright notice and this license. These can be
+	 * included either as stand-alone text files, human-readable headers or
+	 * in the appropriate machine-readable metadata fields within text or
+	 * binary files as long as those fields can be easily viewed by the user.
+	 *
+	 * 3) No Modified Version of the Font Software may use the Reserved Font
+	 * Name(s) unless explicit written permission is granted by the corresponding
+	 * Copyright Holder. This restriction only applies to the primary font name as
+	 * presented to the users.
+	 *
+	 * 4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+	 * Software shall not be used to promote, endorse or advertise any
+	 * Modified Version, except to acknowledge the contribution(s) of the
+	 * Copyright Holder(s) and the Author(s) or with their explicit written
+	 * permission.
+	 *
+	 * 5) The Font Software, modified or unmodified, in part or in whole,
+	 * must be distributed entirely under this license, and must not be
+	 * distributed under any other license. The requirement for fonts to
+	 * remain under this license does not apply to any document created
+	 * using the Font Software.
+	 *
+	 * TERMINATION
+	 * This license becomes null and void if any of the above conditions are
+	 * not met.
+	 *
+	 * DISCLAIMER
+	 * THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+	 * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+	 * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+	 * OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+	 * COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+	 * INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+	 * DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+	 * FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+	 * OTHER DEALINGS IN THE FONT SOFTWARE.
+	 */
+	@font-face {
+		font-family: 'Nunito';
+		font-style: normal;
+		font-weight: 600 800;
+		font-display: swap;
+		src: url('./nunito-numerals.woff2') format('woff2');
+		unicode-range: U+0030-0039;
+	}
+
 	.connections-tile {
-		--_ink: var(--ui-connections-tile-text, color-mix(in srgb, var(--ui-text) 92%, #8e673b));
-		--_muted: var(--ui-connections-tile-muted, color-mix(in srgb, var(--ui-text) 74%, #a48359));
-		--_accent: var(--ui-connections-tile-accent, color-mix(in srgb, var(--ui-text) 50%, #b4854b));
-		--_paper: color-mix(in srgb, var(--ui-surface) 87%, #bb924f);
-		--_rule: color-mix(in srgb, var(--_accent) 32%, transparent);
-		--_cut: color-mix(in srgb, var(--_accent) 14%, transparent);
-		--_mono: var(--ui-font-mono, 'IBM Plex Mono', ui-monospace, monospace);
-		--_inset: clamp(8px, 7cqmin, 27px);
+		--_ink: var(--ui-connections-tile-text, #2c3854);
+		--_muted: var(--ui-connections-tile-muted, #515e79);
+		--_cover-start: #ebedf6;
+		--_cover-end: #dce2f0;
+		--_cover-edge: #c9d1e2;
+		--_ring-surface: #e7ebf5;
+		--_ring-track: #cbd3e6;
+		--_ssh: #8063b6;
+		--_rdp: #507baf;
+		--_vnc: #508a89;
 		--ui-action-card-background: var(
 			--ui-connections-tile-background,
-			linear-gradient(
-				152deg,
-				color-mix(in srgb, var(--ui-surface) 89%, #fff0c2),
-				var(--_paper) 64%,
-				color-mix(in srgb, var(--ui-surface) 80%, #ae8647)
-			)
+			linear-gradient(150deg, var(--_cover-start), var(--_cover-end))
 		);
 		--ui-action-card-text: var(--_ink);
-		box-shadow: inset 0 0 0 1px var(--_rule);
+		box-shadow: inset 0 0 0 1px var(--_cover-edge);
+	}
+
+	:where([data-ui-mode='dark']:not([data-ui-theme-mode='light']), [data-ui-theme-mode='dark']) .connections-tile {
+		--_ink: var(--ui-connections-tile-text, #e8ecfa);
+		--_muted: var(--ui-connections-tile-muted, #abb6d0);
+		--_cover-start: #292f43;
+		--_cover-end: #333c54;
+		--_cover-edge: #454e68;
+		--_ring-surface: #30384d;
+		--_ring-track: #434d69;
+		--_ssh: #b79bdf;
+		--_rdp: #87addf;
+		--_vnc: #79b7b6;
 	}
 
 	.connections-tile :deep(.ui-action-card__content) {
-		position: relative;
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		grid-template-rows: auto minmax(0, 1fr) minmax(0, 1.4fr);
-		gap: clamp(5px, 5cqh, 18px);
-		padding: var(--_inset);
-	}
-
-	.connections-tile__header {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;
 		align-items: center;
-		gap: 6px;
+		gap: clamp(5px, 6cqmin, 13px);
+		padding: clamp(7px, 8cqmin, 17px);
+	}
+
+	.connections-tile__info {
+		display: grid;
 		min-width: 0;
-		padding-block-end: clamp(4px, 2.4cqh, 9px);
-		border-block-end: 3px double var(--_rule);
+		gap: clamp(5px, 8cqmin, 17px);
+	}
+
+	.connections-tile__identity {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: clamp(4px, 5cqmin, 8px);
+		min-width: 0;
+	}
+
+	.connections-tile__icon {
+		--_icon-size: clamp(17px, 24cqmin, 35px);
+		display: grid;
+		width: var(--_icon-size);
+		height: var(--_icon-size);
+		flex: none;
+		place-items: center;
+		border: 1px solid color-mix(in srgb, var(--_ink) 13%, transparent);
+		border-radius: clamp(5px, 8cqmin, 10px);
+		background: color-mix(in srgb, var(--_ink) 10%, transparent);
+	}
+
+	.connections-tile__icon svg {
+		width: 66%;
+		height: 66%;
 	}
 
 	.connections-tile__title {
 		min-width: 0;
 		overflow: hidden;
-		color: var(--_ink);
-		font-family: 'Instrument Serif', Georgia, serif;
-		font-size: clamp(12px, min(8cqi, 12cqh), 28px);
-		font-weight: 600;
-		line-height: 1.1;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+		font-size: clamp(11px, 9cqi, 16px);
+		font-weight: 620;
+		line-height: 1.2;
 	}
 
-	.connections-tile__index-mark {
+	.connections-tile__ring {
+		--_ring-size: min(43cqi, 63cqb, 145px);
+		--_total-size: clamp(17px, 20cqmin, 43px);
 		position: relative;
-		isolation: isolate;
-		display: block;
-		inline-size: clamp(13px, min(16cqi, 15cqh), 28px);
-		aspect-ratio: 1.6;
-		margin-inline-end: 2px;
-		border: 1px solid var(--_accent);
-		border-radius: 1px;
-		color: var(--_accent);
-		background:
-			linear-gradient(currentColor, currentColor) 78% 36% / 40% 1px no-repeat,
-			linear-gradient(currentColor, currentColor) 66% 67% / 27% 1px no-repeat,
-			var(--_paper);
+		display: grid;
+		width: var(--_ring-size);
+		aspect-ratio: 1;
+		place-items: center;
+		align-self: center;
+		justify-self: center;
+		border-radius: 50%;
 	}
 
-	.connections-tile__index-mark::before,
-	.connections-tile__index-mark::after {
+	.connections-tile__ring::before {
 		position: absolute;
+		inset: 11%;
+		border-radius: inherit;
+		background: var(--_ring-surface);
 		content: '';
 	}
 
-	.connections-tile__index-mark::before {
-		z-index: -1;
-		inset: -4px -3px 2px 3px;
-		border: 1px solid currentColor;
-		border-radius: 1px;
-		opacity: 0.55;
+	.connections-tile__arcs {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		fill: none;
+		stroke-width: 7.4;
+		stroke-linecap: round;
 	}
 
-	.connections-tile__index-mark::after {
-		inset-block-start: calc(50% - 1px);
-		inset-inline-start: 18%;
-		inline-size: 3px;
-		block-size: 3px;
-		background: currentColor;
+	.connections-tile__track {
+		stroke: var(--_ring-track);
+	}
+
+	.connections-tile__arc {
+		stroke: var(--_metric);
+	}
+
+	.connections-tile [data-type='ssh'] {
+		--_metric: var(--_ssh);
+	}
+
+	.connections-tile [data-type='rdp'] {
+		--_metric: var(--_rdp);
+	}
+
+	.connections-tile [data-type='vnc'] {
+		--_metric: var(--_vnc);
+	}
+
+	.connections-tile__total,
+	.connections-tile__group {
+		display: grid;
+		justify-items: center;
+		min-width: 0;
 	}
 
 	.connections-tile__total {
-		display: flex;
-		align-items: baseline;
-		align-self: center;
-		gap: clamp(5px, 4cqi, 13px);
-		min-width: 0;
-		color: var(--_muted);
-	}
-
-	.connections-tile__total strong,
-	.connections-tile__group > strong {
-		font-family: var(--_mono);
-		font-weight: 600;
-		line-height: 1;
-		font-variant-numeric: tabular-nums;
+		position: relative;
+		gap: 3px;
 		white-space: nowrap;
 	}
 
-	.connections-tile__total strong {
-		color: var(--_ink);
-		font-size: clamp(16px, min(23cqh, calc(108cqi / max(2, var(--count-characters)))), 67px);
-		letter-spacing: -0.065em;
+	.connections-tile__total strong,
+	.connections-tile__group strong {
+		font-family: 'Nunito', var(--ui-font-family, system-ui);
+		font-weight: 800;
+		line-height: 1;
+		font-variant-numeric: tabular-nums;
 	}
 
-	.connections-tile__total > span {
-		font-size: clamp(9px, 6cqmin, 12px);
-		font-weight: 650;
-		line-height: 1;
-		letter-spacing: 0.045em;
-		text-transform: uppercase;
+	.connections-tile__total strong {
+		font-size: min(var(--_total-size), calc(var(--_ring-size) * 1.14 / max(2.8, var(--count-characters))));
+	}
+
+	.connections-tile__total > span,
+	.connections-tile__group > span {
+		color: var(--_muted);
+		font-size: clamp(9px, 8cqmin, 12px);
+		line-height: 1.2;
 		white-space: nowrap;
 	}
 
 	.connections-tile__groups {
 		display: grid;
-		grid-template-rows: repeat(3, minmax(0, 1fr));
-		min-width: 0;
-		min-height: 0;
-		border: 1px solid var(--_rule);
-		border-inline-start: 2px solid var(--_rule);
-		background: color-mix(in srgb, var(--_paper) 68%, transparent);
-		box-shadow:
-			2px 2px 0 var(--_cut),
-			4px 4px 0 var(--_cut);
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		justify-self: center;
+		width: min(100%, 165px);
+		gap: clamp(2px, 3cqmin, 8px);
 	}
 
 	.connections-tile__group {
-		--_channel: var(--_accent);
-		display: grid;
-		grid-template-columns: auto minmax(0, 1fr) auto;
-		align-items: baseline;
-		align-content: center;
-		gap: clamp(4px, 4cqi, 12px);
-		min-width: 0;
-		padding-inline: clamp(4px, 4.2cqi, 15px);
-	}
-
-	.connections-tile__group + .connections-tile__group {
-		border-block-start: 1px solid var(--_rule);
-	}
-
-	.connections-tile__group::after {
-		grid-row: 1;
-		grid-column: 2;
-		align-self: center;
-		border-block-start: 1px dotted var(--_rule);
-		content: '';
-	}
-
-	.connections-tile__group[data-type='ssh'] {
-		--_channel: color-mix(in srgb, var(--ui-text) 51%, #b07835);
-	}
-
-	.connections-tile__group[data-type='rdp'] {
-		--_channel: color-mix(in srgb, var(--ui-text) 51%, #679357);
-	}
-
-	.connections-tile__group[data-type='vnc'] {
-		--_channel: color-mix(in srgb, var(--ui-text) 51%, #5d8a9b);
-	}
-
-	.connections-tile__group-label {
-		color: var(--_channel);
-		font-family: var(--_mono);
-		font-size: clamp(9px, min(7cqi, 8cqh), 13px);
-		font-weight: 650;
-		line-height: 1;
-		letter-spacing: 0.065em;
-		white-space: nowrap;
-	}
-
-	.connections-tile__group > strong {
-		grid-column: 3;
-		color: var(--_ink);
-		font-size: clamp(9px, min(10cqh, calc(65cqi / max(2, var(--count-characters)))), 22px);
-	}
-
-	.connections-tile[data-shape='compact'] :deep(.ui-action-card__content) {
-		grid-template-rows: auto minmax(0, 1fr);
 		gap: 4px;
 	}
 
-	.connections-tile[data-shape='compact'] .connections-tile__total {
-		gap: clamp(4px, 5cqi, 8px);
+	.connections-tile__group strong {
+		color: color-mix(in srgb, var(--_metric) 64%, var(--_ink));
+		font-size: clamp(13px, 15cqmin, 30px);
 	}
 
-	.connections-tile[data-shape='compact'] .connections-tile__total strong {
-		font-size: clamp(13px, min(34cqh, calc(90cqi / max(2, var(--count-characters)))), 45px);
-	}
-
-	.connections-tile[data-shape='wide'] :deep(.ui-action-card__content) {
-		grid-template-columns: minmax(0, 1fr) auto;
-		grid-template-rows: minmax(0, 1fr) auto;
-		gap: clamp(3px, 5cqh, 8px);
-		padding: clamp(5px, 9cqh, 15px);
-	}
-
-	.connections-tile[data-shape='wide'] .connections-tile__header {
+	.connections-tile:is([data-shape='compact'], [data-shape='tall']) :deep(.ui-action-card__content) {
 		grid-template-columns: minmax(0, 1fr);
-		align-content: center;
-		padding-block-end: 0;
-		border: 0;
+		grid-template-rows: auto minmax(0, 1fr);
 	}
 
-	.connections-tile[data-shape='wide'] .connections-tile__index-mark {
-		display: none;
+	.connections-tile[data-shape='compact'] .connections-tile__ring {
+		--_ring-size: min(65cqi, 54cqb);
+		--_total-size: clamp(13px, 18cqmin, 23px);
 	}
 
-	.connections-tile[data-shape='wide'] .connections-tile__total {
-		gap: clamp(4px, 5cqh, 8px);
+	.connections-tile[data-shape='compact'] .connections-tile__total {
+		gap: 1px;
 	}
 
-	.connections-tile[data-shape='wide'] .connections-tile__total strong {
-		font-size: clamp(12px, 25cqh, 32px);
+	.connections-tile[data-shape='compact'] .connections-tile__total > span {
+		font-size: clamp(7px, 8cqmin, 9px);
 	}
 
-	.connections-tile[data-shape='wide'] .connections-tile__groups {
-		grid-column: 1 / -1;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		grid-template-rows: minmax(0, 1fr);
-		block-size: clamp(20px, 32cqh, 38px);
-		box-shadow: 2px 2px 0 var(--_cut);
+	.connections-tile[data-shape='wide'] .connections-tile__ring {
+		--_ring-size: min(40cqi, 75cqb, 90px);
 	}
 
-	.connections-tile[data-shape='wide'] .connections-tile__group {
-		grid-template-rows: minmax(0, 1fr) auto;
-		padding-inline: clamp(4px, 7cqh, 12px);
-		padding-block-end: clamp(2px, 6cqh, 8px);
-		column-gap: 4px;
-		row-gap: 0;
+	.connections-tile[data-shape='tall'] .connections-tile__ring {
+		--_ring-size: min(86cqi, 44cqb, 103px);
 	}
 
-	.connections-tile[data-shape='wide'] .connections-tile__group + .connections-tile__group {
-		border-block-start: 0;
-		border-inline-start: 1px solid var(--_rule);
+	.connections-tile[data-shape='large'] :deep(.ui-action-card__content) {
+		padding: clamp(9px, 6cqmin, 18px);
 	}
 
-	.connections-tile[data-shape='wide'] .connections-tile__group-label,
-	.connections-tile[data-shape='wide'] .connections-tile__group::after {
-		grid-row: 2;
+	.connections-tile[data-shape='large'] .connections-tile__icon {
+		--_icon-size: clamp(22px, 19cqmin, 36px);
 	}
 
-	.connections-tile[data-shape='wide'] .connections-tile__group > strong {
-		grid-row: 2;
-		font-size: clamp(9px, 15cqh, 17px);
-	}
-
-	.connections-tile[data-shape='tall'] :deep(.ui-action-card__content) {
-		grid-template-rows: auto minmax(0, 0.7fr) minmax(0, 2fr);
-		gap: clamp(4px, 6cqi, 13px);
-	}
-
-	.connections-tile[data-shape='tall'] .connections-tile__total {
-		flex-wrap: wrap;
-		gap: 3px 7px;
-	}
-
-	.connections-tile[data-shape='tall'] .connections-tile__total strong {
-		font-size: clamp(15px, calc(92cqi / max(2, var(--count-characters))), 52px);
-	}
-
-	@container (max-width: 153px) {
-		.connections-tile__header {
-			grid-template-columns: minmax(0, 1fr);
+	@container (max-width: 86px) {
+		.connections-tile__identity {
+			gap: 3px;
 		}
 
-		.connections-tile__index-mark {
-			display: none;
+		.connections-tile .connections-tile__icon {
+			--_icon-size: 15px;
 		}
 
-		.connections-tile[data-shape='wide'] .connections-tile__total > span {
-			display: none;
-		}
-
-		.connections-tile[data-shape='wide'] .connections-tile__group {
-			grid-template-columns: minmax(0, 1fr);
-			justify-items: center;
-			padding-inline: 1px;
-			row-gap: 1px;
-		}
-
-		.connections-tile[data-shape='wide'] .connections-tile__group > strong {
-			grid-column: 1;
-		}
-
-		.connections-tile[data-shape='wide'] .connections-tile__group::after {
-			display: none;
-		}
-
-		.connections-tile[data-shape='wide'] .connections-tile__group-label {
-			grid-row: 1;
-			align-self: end;
+		.connections-tile__group > span {
 			font-size: 8px;
-			letter-spacing: 0;
 		}
 	}
 
-	@container (max-width: 102px) {
-		.connections-tile {
-			--_inset: clamp(4px, 7cqmin, 8px);
-		}
-
-		.connections-tile__title {
-			font-size: clamp(10px, 13cqi, 14px);
-		}
-
-		.connections-tile[data-shape='compact'] .connections-tile__total {
-			flex-wrap: wrap;
+	@container (max-width: 210px) {
+		.connections-tile[data-shape='wide'] .connections-tile__icon {
+			--_icon-size: 17px;
 		}
 
 		.connections-tile[data-shape='wide'] .connections-tile__title {
-			font-size: 10px;
+			font-size: 11px;
 		}
 	}
 
-	@container (max-width: 66px) {
-		.connections-tile[data-shape='compact'] :deep(.ui-action-card__content),
-		.connections-tile[data-shape='tall'] :deep(.ui-action-card__content) {
-			grid-template-rows: minmax(0, 1fr);
-			gap: 3px;
-		}
-
-		.connections-tile[data-shape='tall'] :deep(.ui-action-card__content) {
+	@container (max-width: 284px) {
+		.connections-tile[data-shape='large'] :deep(.ui-action-card__content) {
+			grid-template-columns: minmax(0, 1fr);
 			grid-template-rows: auto minmax(0, 1fr);
 		}
 
-		.connections-tile__header {
-			display: none;
+		.connections-tile[data-shape='large'] .connections-tile__info {
+			gap: 6px;
 		}
 
-		.connections-tile__total {
-			flex-direction: column;
-			align-items: center;
-			justify-content: center;
-			gap: 3px;
-			padding-block: 2px;
+		.connections-tile[data-shape='large'] .connections-tile__icon {
+			--_icon-size: 22px;
 		}
 
-		.connections-tile__total > span {
-			font-size: 8px;
-			letter-spacing: 0;
-		}
-
-		.connections-tile[data-shape='compact'] .connections-tile__total strong,
-		.connections-tile[data-shape='tall'] .connections-tile__total strong {
-			font-size: clamp(10px, min(48cqh, calc(115cqi / max(2, var(--count-characters)))), 25px);
-		}
-
-		.connections-tile__groups {
-			box-shadow: 1px 1px 0 var(--_cut);
-		}
-
-		.connections-tile__group {
-			grid-template-columns: minmax(0, 1fr) auto;
-			gap: 1px;
-			padding-inline: 2px;
-		}
-
-		.connections-tile__group::after {
-			display: none;
-		}
-
-		.connections-tile__group-label {
-			font-size: 8px;
-			letter-spacing: 0;
-		}
-
-		.connections-tile__group > strong {
-			grid-column: 2;
-			font-size: clamp(7px, calc(43cqi / max(2, var(--count-characters))), 12px);
+		.connections-tile[data-shape='large'] .connections-tile__group strong {
+			font-size: clamp(13px, 9cqmin, 21px);
 		}
 	}
 
-	@container (max-width: 44px) {
-		.connections-tile__group {
-			grid-template-columns: minmax(0, 1fr);
-			justify-items: center;
-			padding-inline: 1px;
-			gap: 0;
-		}
-
-		.connections-tile__group > strong {
-			grid-column: 1;
-		}
+	.connections-tile[data-size='1x2'] .connections-tile__identity {
+		justify-content: flex-start;
 	}
 
-	@container (max-height: 66px) {
-		.connections-tile[data-shape='compact'] .connections-tile__header {
-			padding-block-end: 2px;
-		}
-
-		.connections-tile[data-shape='wide'] :deep(.ui-action-card__content) {
-			gap: 2px;
-		}
-
-		.connections-tile[data-shape='wide'] .connections-tile__total > span {
-			display: none;
-		}
-
-		.connections-tile[data-shape='wide'] .connections-tile__group {
-			padding-block-end: 1px;
-		}
+	.connections-tile[data-size='3x1'] :deep(.ui-action-card__content) {
+		--_side-width: min(24cqi, 75cqb, 90px);
+		--_side-size: min(56cqb, 60px);
+		grid-template-columns: var(--_side-width) minmax(0, 1fr) var(--_side-width);
+		grid-template-rows: minmax(0, 1fr) auto auto minmax(0, 1fr);
+		row-gap: 0;
 	}
 
-	@container (max-height: 48px) {
-		.connections-tile[data-shape='wide'] :deep(.ui-action-card__content) {
-			padding-block: 3px;
-		}
+	.connections-tile[data-size='3x1'] :is(.connections-tile__info, .connections-tile__identity) {
+		display: contents;
+	}
 
-		.connections-tile[data-shape='wide'] .connections-tile__title,
-		.connections-tile[data-shape='wide'] .connections-tile__total strong {
-			font-size: 10px;
-		}
+	.connections-tile[data-size='3x1'] .connections-tile__icon {
+		--_icon-size: var(--_side-size);
+		grid-row: 1 / -1;
+		grid-column: 1;
+		justify-self: center;
+	}
 
-		.connections-tile[data-shape='wide'] .connections-tile__group {
-			padding-block-end: 0;
+	.connections-tile[data-size='3x1'] .connections-tile__title {
+		grid-area: 2 / 2;
+		text-align: center;
+	}
+
+	.connections-tile[data-size='3x1'] .connections-tile__groups {
+		grid-area: 3 / 2;
+		margin-block-start: 6px;
+	}
+
+	.connections-tile[data-size='3x1'] .connections-tile__ring {
+		--_ring-size: var(--_side-size);
+		grid-row: 1 / -1;
+		grid-column: 3;
+	}
+
+	.connections-tile[data-size='3x1'] .connections-tile__total {
+		gap: 1px;
+	}
+
+	.connections-tile[data-size='3x1'] .connections-tile__total > span {
+		font-size: clamp(7px, 8cqb, 9px);
+	}
+
+	.connections-tile:is([data-size='2x2'], [data-size='2x3']) :deep(.ui-action-card__content) {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: auto minmax(0, 1fr) auto;
+		gap: clamp(6px, 3cqb, 12px);
+	}
+
+	.connections-tile:is([data-size='2x2'], [data-size='2x3']) .connections-tile__info {
+		display: contents;
+	}
+
+	.connections-tile:is([data-size='2x2'], [data-size='2x3']) .connections-tile__identity {
+		grid-row: 1;
+		justify-content: flex-start;
+	}
+
+	.connections-tile:is([data-size='2x2'], [data-size='2x3']) .connections-tile__ring {
+		--_ring-size: min(69cqi, 43cqb, 132px);
+		grid-row: 2;
+	}
+
+	.connections-tile:is([data-size='2x2'], [data-size='2x3']) .connections-tile__groups {
+		grid-row: 3;
+	}
+
+	.connections-tile:is([data-size='2x2'], [data-size='2x3']) .connections-tile__group strong {
+		font-size: clamp(14px, 11cqmin, 26px);
+	}
+
+	.connections-tile:is([data-size='2x2'], [data-size='2x3']) .connections-tile__icon {
+		--_icon-size: clamp(19px, 12cqmin, 27px);
+	}
+
+	.connections-tile:is([data-size='3x2'], [data-size='3x3']) .connections-tile__identity {
+		flex-wrap: wrap;
+	}
+
+	.connections-tile:is([data-size='3x2'], [data-size='3x3']) .connections-tile__title {
+		font-size: clamp(18px, 6.8cqi, 25px);
+	}
+
+	.connections-tile:is([data-size='3x2'], [data-size='3x3']) .connections-tile__ring {
+		--_ring-size: min(37cqi, 56cqb, 126px);
+	}
+
+	.connections-tile:is([data-size='3x2'], [data-size='3x3']) .connections-tile__total > span {
+		font-size: min(8cqmin, calc(var(--_ring-size) * 0.15), 12px);
+	}
+
+	@container (max-width: 284px) {
+		.connections-tile:is([data-size='3x2'], [data-size='3x3']) .connections-tile__ring {
+			--_ring-size: min(42cqi, 39cqb, 94px);
 		}
 	}
 </style>

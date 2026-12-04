@@ -4,14 +4,14 @@ import { defineAsyncComponent, defineComponent, h, provide, ref } from 'vue';
 import type { PluginApplicationTileProps, PluginModuleApi, PluginWindowProps } from 'nexus-terminal/browser';
 import { ConnectionsClient } from './connections-client-api.js';
 import { connectionsKey } from './connections-view.js';
-import { messages } from './messages.js';
+import { noticeMessages } from './messages.js';
 import ConnectionsTile from './ConnectionsTile.vue';
 import './connections.css';
 
 export const activate: PluginModuleApi['activate'] = async (context) => {
 	context.app.log.registerMessages({
-		en: { ...messages.en.test.errors, ...messages.en.notices },
-		zh: { ...messages.zh.test.errors, ...messages.zh.notices },
+		en: noticeMessages('en'),
+		zh: noticeMessages('zh'),
 	});
 	const client = new ConnectionsClient(context);
 	const label = ref('Connections');

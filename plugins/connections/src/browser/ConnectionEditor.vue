@@ -20,7 +20,7 @@
 	import { useConnections } from './connections-view.js';
 	import TagPicker from './TagPicker.vue';
 	import ConnectionRouteFields from './ConnectionRouteFields.vue';
-	import ConnectionTestDialog from './ConnectionTestDialog.vue';
+	import ConnectionTest from './ConnectionTest.vue';
 
 	const PRIVATE_KEY_LIMIT = 64 * 1024;
 
@@ -284,6 +284,7 @@
 	}
 
 	function testConnection() {
+		if (testing.value || saving.value || props.signal.aborted) return;
 		const prepared = prepare();
 		if (!prepared) return;
 		const { connection, credInput } = prepared;
@@ -539,7 +540,14 @@
 			<section v-if="draft.type === 'ssh'" class="connections-ssh-route" :aria-label="t('route.title')">
 				<div class="connections-ssh-route__heading">
 					<h3>{{ t('route.title') }}</h3>
-					<UiButton appearance="ghost" density="compact" :disabled="saving" @click="testConnection">
+					<UiButton
+						appearance="ghost"
+						density="compact"
+						:disabled="saving"
+						:loading="!!testing"
+						loading-focusable
+						@click="testConnection"
+					>
 						<template #leading><Activity :size="15" /></template>{{ t('test.actionShort') }}
 					</UiButton>
 				</div>
@@ -589,5 +597,5 @@
 			></template
 		>
 	</UiDialog>
-	<ConnectionTestDialog v-if="testing" :request="testing" :view="view" @close="testing = undefined" />
+	<ConnectionTest v-if="testing" :request="testing" :view="view" @close="testing = undefined" />
 </template>

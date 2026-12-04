@@ -73,7 +73,7 @@ export function registerConnectionsHttp(app: PluginContextApi['app'], service: C
 			lifetime,
 
 			handler: (input: ConnectionTestInput, signal) =>
-				handle(async () => ({ result: await service.testSsh(input, signal) }), signal),
+				handle(async () => ({ result: await service.testConnection(input, signal) }), signal),
 		},
 		{
 			method: 'post',

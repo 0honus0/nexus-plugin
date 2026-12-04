@@ -21,6 +21,7 @@ import {
 import type { ConnectionTestResult } from '../shared/ssh-route-types.js';
 
 import type { ConnectionCreateOptions, ConnectionsClientApi } from './connections-client-contract.js';
+import { testFailureCode } from './messages.js';
 
 export class ConnectionsClient implements ConnectionsClientApi {
 	readonly #catalog = shallowRef<ConnectionCatalog>({ connections: [], tags: [] });
@@ -165,19 +166,24 @@ export class ConnectionsClient implements ConnectionsClientApi {
 		this.#context.app.log.report({ level: 'error', code, userVisible });
 	}
 
-	reportTest(result: ConnectionTestResult, signal: AbortSignal): void {
+	reportTest(
+		connection: Pick<ConnectionInput, 'type' | 'name'>,
+		result: ConnectionTestResult,
+		signal: AbortSignal,
+	): void {
 		if (this.#context.signal.aborted || signal.aborted) return;
 		if (result.ok) {
 			this.#context.app.log.report({
 				level: 'info',
-				code: 'CONNECTION_TEST_SUCCEEDED',
-				params: { ms: result.durationMs },
+				code: connection.type === 'ssh' ? 'CONNECTION_TEST_SUCCEEDED' : 'CONNECTION_PORT_REACHABLE',
+				params: { name: connection.name, protocol: connection.type.toUpperCase(), ms: result.durationMs },
 				userVisible: true,
 			});
 		} else if (!result.issue.fingerprint) {
 			this.#context.app.log.report({
 				level: 'error',
-				code: result.issue.code,
+				code: testFailureCode(result.issue.code),
+				params: { name: connection.name, cause: result.issue.code },
 				userVisible: true,
 			});
 		}

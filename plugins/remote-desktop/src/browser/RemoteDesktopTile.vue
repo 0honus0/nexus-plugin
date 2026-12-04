@@ -11,171 +11,139 @@
 
 <template>
 	<UiActionCard class="app-tile remote-desktop-tile" :label="t('title')" :title="t('title')" @click="open">
-		<span class="remote-desktop-tile__display" aria-hidden="true">
-			<span class="remote-desktop-tile__wallpaper" />
-			<span class="remote-desktop-tile__bezel"><span /></span>
-		</span>
-		<span class="remote-desktop-tile__bar">
-			<strong class="remote-desktop-tile__title" aria-hidden="true">{{ t('title') }}</strong>
-			<span class="remote-desktop-tile__protocols"><span>RDP</span><span>VNC</span></span>
+		<span class="remote-desktop-tile__body" aria-hidden="true">
+			<svg
+				class="remote-desktop-tile__art"
+				viewBox="0 0 100 78"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="3"
+				stroke-linecap="round"
+				stroke-linejoin="round"
+			>
+				<rect class="remote-desktop-tile__rear" x="29" y="8" width="61" height="42" rx="7" />
+				<rect class="remote-desktop-tile__screen" x="10" y="21" width="64" height="43" rx="8" />
+				<path d="M12 51h60M42 64v7m-13 0h26" opacity=".85" />
+				<rect x="27" y="31" width="30" height="15" rx="3" stroke-width="2.2" />
+				<path d="M28 36h28m-19 1v8" stroke-width="2.1" opacity=".8" />
+			</svg>
+			<span class="remote-desktop-tile__caption">
+				<strong>{{ t('title') }}</strong>
+				<small>RDP · VNC</small>
+			</span>
 		</span>
 	</UiActionCard>
 </template>
 
 <style scoped>
 	.remote-desktop-tile {
-		--tile-bg: #101b40;
-		--tile-ink: #f5faff;
-		--tile-edge: #acc8ff60;
+		--tile-bg: #caddeb;
+		--tile-ink: #273d53;
+		--tile-edge: #6888a24f;
+		--_tile-art: #3e6485;
+		--_tile-screen: #deebf5;
+		--_tile-glow: #ffffff8f;
+		--_tile-grad: linear-gradient(145deg, #e7edf5, var(--tile-bg) 70%, #b7d1df);
+		--ui-action-card-background:
+			radial-gradient(ellipse at 70% -9%, var(--_tile-glow), transparent 65%), var(--_tile-grad);
+		box-shadow: inset 0 0 0 1px var(--tile-edge);
 	}
-	.remote-desktop-tile__display {
-		position: absolute;
-		inset: 0;
-		overflow: hidden;
-		border-radius: inherit;
-		background:
-			radial-gradient(ellipse at 86% 18%, #4369ff, transparent 62%),
-			linear-gradient(141deg, #151043 5%, #162b8b 52%, #0a78b2);
+
+	:where([data-ui-mode='dark']:not([data-ui-theme-mode='light']), [data-ui-theme-mode='dark']) .remote-desktop-tile {
+		--tile-bg: #253d53;
+		--tile-ink: #e1eef9;
+		--tile-edge: #b5d2e660;
+		--_tile-art: #a9d2ec;
+		--_tile-screen: #3c576e;
+		--_tile-glow: #91b4c448;
+		--_tile-grad: linear-gradient(145deg, #33465b, var(--tile-bg) 73%, #315463);
 	}
-	.remote-desktop-tile__wallpaper {
-		position: absolute;
-		inset-block: 28% -61%;
-		inset-inline: -19% -29%;
-		border-radius: 51% 53% 14% 12% / 46% 48% 16% 14%;
-		transform: rotate(-28deg);
-		background:
-			radial-gradient(ellipse at 68% 1%, #b0f8ff, #22d5f1 16%, transparent 45%),
-			linear-gradient(168deg, #3a75fc 12%, #1496e5 30%, #063986 72%);
-		box-shadow:
-			inset 0 1px 2px #c9f9ff80,
-			0 -5px 32px #2375fb66;
-	}
-	.remote-desktop-tile__wallpaper::after {
-		position: absolute;
-		inset-block: 21% -8%;
-		inset-inline: -8% -22%;
-		border-radius: 53% 47% 15% 10% / 43% 51% 12% 13%;
-		transform: rotate(9deg);
-		background:
-			radial-gradient(ellipse at 65% 0%, #65d9fa, transparent 54%),
-			linear-gradient(146deg, #184bd8 5%, #0a6cbc 53%, #093570 85%);
-		box-shadow:
-			inset 0 1px 2px #a6ecff80,
-			0 -5px 22px #06399b78;
-		content: '';
-	}
-	.remote-desktop-tile__bezel {
-		position: absolute;
-		inset: 0;
-		border: 1px solid #acc8ff60;
-		border-radius: inherit;
-		box-shadow: inset 0 0 0 2px #020c4660;
-	}
-	.remote-desktop-tile__bezel > span {
-		position: absolute;
-		inset-block-start: 0;
-		left: 50%;
-		width: clamp(22px, 17cqi, 56px);
-		height: clamp(6px, 4cqb, 10px);
-		transform: translateX(-50%);
-		border-radius: 0 0 5px 5px;
-		background: #101a46;
-		box-shadow: 0 1px 2px #c0daff33;
-	}
-	.remote-desktop-tile__bezel > span::after {
-		position: absolute;
-		inset: 50% auto auto 50%;
-		width: 3px;
-		height: 3px;
-		transform: translate(-50%, -50%);
-		border-radius: 50%;
-		background: #7bb6f9;
-		content: '';
-	}
-	.remote-desktop-tile__bar {
-		position: absolute;
-		inset: auto 1px 1px;
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		justify-content: space-between;
-		gap: clamp(4px, 2.8cqi, 10px);
-		padding: clamp(7px, 4cqi, 15px) clamp(8px, 5cqi, 21px);
-		border-top: 1px solid #b1d6ff66;
-		background: linear-gradient(105deg, #102552, #0b2346);
-	}
-	.remote-desktop-tile__title {
-		min-inline-size: 0;
-		font-size: clamp(13px, 5.5cqi, 27px);
-		font-weight: 690;
-		line-height: 1.12;
-		letter-spacing: -0.025em;
-		text-wrap: balance;
-	}
-	.remote-desktop-tile__protocols {
-		display: flex;
-		flex: none;
-		align-items: center;
+
+	.remote-desktop-tile__body {
+		display: grid;
+		grid-template-rows: minmax(0, 1fr) auto;
+		place-items: center;
+		width: 100%;
+		height: 100%;
+		padding: clamp(5px, 6cqmin, 16px);
 		gap: 4px;
-		color: #d1edff;
-		font-size: clamp(9px, 3cqi, 12px);
-		font-weight: 630;
-		line-height: 1;
-		letter-spacing: 0.04em;
 	}
-	.remote-desktop-tile__protocols > span {
-		padding: 4px 5px;
-		border: 1px solid #b5d9f752;
-		border-radius: 4px;
-		background: #6bace224;
+
+	.remote-desktop-tile__art {
+		width: min(54cqi, 49cqb, 104px);
+		height: auto;
+		color: var(--_tile-art);
+		filter: drop-shadow(0 3px 5px #203f5a34);
 	}
-	@container (min-width: 160px) and (min-aspect-ratio: 5/4) {
-		.remote-desktop-tile__bar {
-			flex-wrap: nowrap;
-		}
+
+	.remote-desktop-tile__rear {
+		fill: currentColor;
+		fill-opacity: 0.13;
+		stroke-opacity: 0.56;
 	}
-	@container (min-aspect-ratio: 5/2) {
-		.remote-desktop-tile__wallpaper {
-			inset-block: 23% -140%;
-			inset-inline: 24% -12%;
-			transform: rotate(-16deg);
-		}
-		.remote-desktop-tile__bar {
-			padding-block: clamp(5px, 6cqb, 11px);
-		}
-		.remote-desktop-tile__title {
-			font-size: clamp(13px, min(6.1cqi, 26cqb), 23px);
-		}
+
+	.remote-desktop-tile__screen {
+		fill: var(--_tile-screen);
 	}
-	@container (max-width: 118px) or ((max-height: 82px) and (max-width: 206px)) {
-		.remote-desktop-tile__bar {
-			padding: 5px 6px;
-		}
-		.remote-desktop-tile__title {
-			font-size: clamp(11px, 11cqi, 14px);
-		}
-		.remote-desktop-tile__protocols {
+
+	.remote-desktop-tile__caption {
+		display: grid;
+		justify-items: center;
+		width: 100%;
+		gap: 4px;
+	}
+
+	.remote-desktop-tile__caption strong {
+		max-width: 100%;
+		overflow: hidden;
+		font-size: clamp(11px, 13cqmin, 21px);
+		font-weight: 700;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.remote-desktop-tile__caption small {
+		font-size: clamp(8px, 6cqmin, 11px);
+		font-weight: 620;
+		letter-spacing: 0.06em;
+		opacity: 0.78;
+		white-space: nowrap;
+	}
+
+	@container (width < 100px) {
+		.remote-desktop-tile__caption small {
 			display: none;
 		}
 	}
-	@container (max-width: 70px) {
-		.remote-desktop-tile__bar {
-			padding-inline: 2px;
+
+	@container (aspect-ratio > 1.38) {
+		.remote-desktop-tile__body {
+			grid-template-columns: auto minmax(0, 1fr);
+			grid-template-rows: minmax(0, 1fr);
+			padding-inline: clamp(8px, 7cqi, 16px);
+			gap: clamp(6px, 6cqi, 16px);
+		}
+
+		.remote-desktop-tile__caption {
+			justify-items: start;
+		}
+
+		.remote-desktop-tile__art {
+			width: min(29cqi, 63cqb, 96px);
 		}
 	}
-	@container (max-width: 57px) or (max-height: 48px) {
-		.remote-desktop-tile__bar {
-			display: none;
+
+	@container (width <= 58px) or (height <= 48px) {
+		.remote-desktop-tile__body {
+			grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+			padding: 0;
 		}
-	}
-	@container (max-width: 57px) {
-		.remote-desktop-tile__display {
-			inset: 50% 4px auto;
-			aspect-ratio: 4 / 3;
-			transform: translateY(-50%);
-			border-radius: 4px;
+
+		.remote-desktop-tile__art {
+			width: min(76cqi, 70cqb, 36px);
 		}
-		.remote-desktop-tile__bezel > span {
+
+		.remote-desktop-tile__caption {
 			display: none;
 		}
 	}

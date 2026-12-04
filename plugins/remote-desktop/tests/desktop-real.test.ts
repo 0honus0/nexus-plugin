@@ -57,17 +57,37 @@ async function startFixtures(resources: AsyncDisposableStack) {
 	return { network, server, gatewayServer };
 }
 
-async function choose(page: Page, window: Locator, label: string, option: string, touchscreen = false): Promise<void> {
-	const control = window.getByRole('combobox', { name: label, exact: true });
-	if ((await control.innerText()).trim() === option) return;
-	const select = page.getByRole('option', { name: option, exact: true });
-	if (touchscreen) {
-		await control.tap();
-		await select.tap();
-	} else {
-		await control.click();
-		await select.click();
+function connectionCard(window: Locator, name: string): Locator {
+	return window.getByRole('button', { name: 'Connect to ' + name, exact: true });
+}
+
+async function chooseMode(window: Locator, mode: string, touchscreen = false): Promise<void> {
+	const group = window.getByRole('group', { name: 'Connection method', exact: true });
+	const control = group.getByRole('button', { name: mode, exact: true });
+	if (touchscreen) await control.tap();
+	else await control.click();
+}
+
+async function pinVisibleToolbar(page: Page, window: Locator, touchscreen = false): Promise<void> {
+	await revealToolbar(page, window, touchscreen);
+	const pin = window.getByRole('button', { name: 'Pin toolbar', exact: true });
+	await expect(pin).toBeVisible();
+	if ((await pin.getAttribute('aria-pressed')) === 'true') return;
+	if (touchscreen) await pin.tap();
+	else await pin.click();
+}
+
+async function revealToolbar(page: Page, window: Locator, touchscreen = false): Promise<void> {
+	const toolbar = window.locator('.remote-desktop-toolbar');
+	if ((await toolbar.getAttribute('data-hidden')) === null) return;
+	const handle = window.getByRole('button', { name: 'Show remote desktop controls', exact: true });
+	if (touchscreen) await handle.tap();
+	else {
+		await expect(handle).toBeVisible();
+		const bounds = (await handle.boundingBox())!;
+		await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + 3);
 	}
+	await expect(toolbar).toBeVisible();
 }
 
 async function enterFullscreen(page: Page, button: Locator, touchscreen = false): Promise<void> {
@@ -83,6 +103,26 @@ async function dismissNotice(page: Page, message: string | RegExp, timeout?: num
 	const text = await toast.locator('.ui-toast__message').innerText();
 	await toast.locator('.ui-toast__close').click();
 	return text;
+}
+
+async function verifyCertificateActions(dialog: Locator): Promise<void> {
+	const actions = dialog.locator('.ui-dialog__footer button');
+	await expect(actions).toHaveText(['Cancel', 'Trust once', 'Always trust']);
+	const buttons = await actions.evaluateAll((elements) =>
+		elements.map((element) => {
+			const { top, width, height } = element.getBoundingClientRect();
+			const style = getComputedStyle(element);
+			return { top, width, height, border: style.borderTopWidth, color: style.borderTopColor };
+		}),
+	);
+	const [first] = buttons;
+	assert.ok(first);
+	for (const button of buttons) {
+		assert.ok(Math.abs(button.width - first.width) <= 1);
+		assert.equal(button.height, first.height);
+		assert.equal(button.top, first.top);
+		assert.ok(Number.parseFloat(button.border) > 0 && button.color !== 'transparent');
+	}
 }
 
 async function waitForPixels(canvas: Locator): Promise<void> {
@@ -164,7 +204,7 @@ async function verifyClipboard(
 	server: string,
 	display: string,
 	protocol: 'RDP' | 'VNC',
-	mode: 'Native' | 'Guacamole gateway',
+	mode: 'Native' | 'Guacd',
 ): Promise<void> {
 	const token = randomUUID();
 	const sample = protocol === 'RDP' ? 'café 測試' : 'café ñ';
@@ -231,7 +271,7 @@ async function verifyClipboard(
 		await dialog.getByRole('button', { name: 'Send to remote clipboard' }).click();
 		const outcome = await dismissNotice(page, /Latin-1 only|Text sent/u);
 		const extended = outcome.startsWith('Text sent');
-		if (mode === 'Guacamole gateway' || !extended) {
+		if (mode === 'Guacd' || !extended) {
 			assert.match(outcome, /Latin-1 only/u);
 		} else {
 			await expect
@@ -432,9 +472,9 @@ async function captureScreenshot(page: Page, name: string): Promise<void> {
 
 const combinations = [
 	['VNC', 'Native'],
-	['VNC', 'Guacamole gateway'],
+	['VNC', 'Guacd'],
 	['RDP', 'Native'],
-	['RDP', 'Guacamole gateway'],
+	['RDP', 'Guacd'],
 ] as const;
 
 test(
@@ -536,12 +576,15 @@ test(
 			socket.on('close', () => closed++);
 		});
 		await launcher.click();
-		await expect(desktop.getByRole('combobox', { name: 'Connection method' })).toContainText('Guacamole gateway');
+		await expect(desktop.getByRole('button', { name: 'Native', exact: true })).toHaveAttribute(
+			'aria-pressed',
+			'true',
+		);
 
 		const certificate = page.getByRole('dialog', { name: 'Verify the RDP certificate', exact: true });
-		await choose(page, desktop, 'Saved desktop', 'RDP fixture · RDP');
-		await button('Connect').click();
+		await connectionCard(desktop, 'RDP fixture').click();
 		await expect(certificate.locator('code')).toContainText(checked.fingerprint);
+		await verifyCertificateActions(certificate);
 		await certificate.getByRole('button', { name: 'Cancel', exact: true }).last().click();
 		await expect(certificate).toHaveCount(0);
 		assert.equal(opened, 0);
@@ -556,25 +599,28 @@ test(
 					await page.evaluate(async () => {
 						if (document.fullscreenElement) await document.exitFullscreen();
 					});
-					if (await button('Disconnect').isVisible()) await button('Disconnect').click();
+					if (await desktop.locator('.remote-desktop-controls').isVisible()) {
+						await revealToolbar(page, desktop);
+						await button('Disconnect').click();
+					}
 				});
-				await choose(page, desktop, 'Saved desktop', protocol + ' fixture · ' + protocol);
-				await choose(page, desktop, 'Connection method', mode);
-				await choose(page, desktop, 'Resolution', '1280 × 720');
+				await chooseMode(desktop, mode);
+
 				const before = opened;
-				await button('Connect').click();
+				await connectionCard(desktop, protocol + ' fixture').click();
 				if (protocol === 'RDP') {
 					await expect(certificate.locator('code')).toContainText(checked.fingerprint);
 					assert.equal(opened, before);
-					await certificate.getByRole('button', { name: 'Trust for this connection' }).click();
+					await certificate.getByRole('button', { name: 'Trust once' }).click();
 				}
-				await expect(button('Fullscreen')).toBeVisible({ timeout: 15000 });
-				await expect(button('Touchpad mode')).toHaveCount(0);
 				await waitForPixels(canvas);
+				if (protocol === 'VNC' && mode === 'Native')
+					await expect(desktop.locator('.remote-desktop-toolbar')).toBeHidden();
+				await pinVisibleToolbar(page, desktop);
+				await expect(button('Touchpad mode')).toHaveCount(0);
 				const remoteDisplay = await verifyInput(page, canvas, server, protocol === 'RDP' && mode === 'Native');
 				await verifyClipboard(page, button('Text clipboard'), server, remoteDisplay, protocol, mode);
 				const width = (await desktop.boundingBox())!.width;
-				const handle = button('Show remote desktop controls');
 				const toolbar = desktop.locator('.remote-desktop-toolbar');
 				await enterFullscreen(page, button('Fullscreen'));
 				await expect
@@ -583,8 +629,7 @@ test(
 					)
 					.toBe(true);
 				await expect(toolbar).toBeHidden();
-				await handle.hover();
-				await expect(toolbar).toBeVisible();
+				await revealToolbar(page, desktop);
 				if (protocol === 'RDP' && mode === 'Native') {
 					await button('File clipboard').click();
 					const files = page.getByRole('dialog', { name: 'File clipboard', exact: true });
@@ -597,7 +642,9 @@ test(
 						true,
 					);
 					await files.getByRole('button', { name: 'Cancel', exact: true }).click();
-					await handle.hover();
+					await expect(files).toHaveCount(0);
+					await expect(toolbar).toBeHidden();
+					await revealToolbar(page, desktop);
 				}
 				await button('Exit fullscreen').click();
 				await expect
@@ -610,68 +657,67 @@ test(
 				if (protocol === 'VNC' && mode === 'Native') {
 					await captureScreenshot(page, 'desktop-1280-pointer');
 					await button('Pin toolbar').click();
-					await expect(toolbar).toBeHidden();
-					await handle.hover();
-					await expect(toolbar).toBeVisible();
 					await page.mouse.move(15, 400);
 					await expect(toolbar).toBeHidden();
-					await handle.hover();
-					await button('Pin toolbar').click();
+					await revealToolbar(page, desktop);
+					await page.mouse.move(15, 400);
+					await expect(toolbar).toBeHidden();
+					await pinVisibleToolbar(page, desktop);
 					await expect(button('Pin toolbar')).toHaveAttribute('aria-pressed', 'true');
 				}
 				await button('Disconnect').click();
-				await expect(button('Connect')).toBeEnabled();
+				await expect(connectionCard(desktop, 'VNC fixture')).toBeEnabled();
 				await expect(canvas).toHaveCount(0);
 				await expect.poll(() => closed).toBe(opened);
 				assert.equal(opened, before + 1);
 			});
 		}
 
-		await t.test('adaptive RDP fills the viewport when the toolbar is unpinned', async () => {
-			for (const mode of ['Native', 'Guacamole gateway']) {
-				await choose(page, desktop, 'Saved desktop', 'RDP fixture · RDP');
-				await choose(page, desktop, 'Connection method', mode);
-				await choose(page, desktop, 'Resolution', 'Fit window');
-				await button('Connect').click();
-				await certificate.getByRole('button', { name: 'Trust for this connection' }).click();
+		await t.test('pinning the floating toolbar leaves the RDP viewport unchanged', async () => {
+			for (const mode of ['Native', 'Guacd']) {
+				await chooseMode(desktop, mode);
+				await connectionCard(desktop, 'RDP fixture').click();
+				await certificate.getByRole('button', { name: 'Trust once' }).click();
 				await waitForPixels(canvas);
+				await pinVisibleToolbar(page, desktop);
 				const viewport = desktop.locator('.remote-desktop-viewport');
+				const toolbar = desktop.locator('.remote-desktop-toolbar');
 				const surface = mode === 'Native' ? canvas : viewport.locator('.remote-desktop-guacamole > div');
-				const initial = (await viewport.boundingBox())!.height;
+				const initial = await viewport.boundingBox();
+				const fixedToolbar = await toolbar.boundingBox();
 				await button('Pin toolbar').click();
+				await page.mouse.move(15, 400);
+				await expect(toolbar).toBeHidden();
+				assert.deepEqual(await viewport.boundingBox(), initial);
 				await expect
 					.poll(async () => {
 						const frame = (await viewport.boundingBox())!;
 						const picture = (await surface.boundingBox())!;
 						return (
-							frame.height > initial &&
-							Math.abs(picture.width - frame.width) <= 1 &&
-							Math.abs(picture.height - frame.height) <= 1
+							Math.abs(picture.width - frame.width) <= 1 && Math.abs(picture.height - frame.height) <= 1
 						);
 					})
 					.toBe(true);
-				await button('Show remote desktop controls').hover();
-				await button('Pin toolbar').click();
+				await revealToolbar(page, desktop);
+				await expect.poll(() => toolbar.boundingBox()).toEqual(fixedToolbar);
+				await pinVisibleToolbar(page, desktop);
 				await button('Disconnect').click();
 			}
 		});
 
 		await t.test('missing credentials surface an error before opening a socket', async () => {
-			await choose(page, desktop, 'Saved desktop', 'RDP without credentials · RDP');
 			const before = opened;
-			await button('Connect').click();
+			await connectionCard(desktop, 'RDP without credentials').click();
 			await dismissNotice(page, 'Select a password credential in Connections.');
 			await expect(certificate).toHaveCount(0);
 			assert.equal(opened, before);
 		});
 
 		await t.test('closed endpoint, retry and plugin stop during an active gateway session', async () => {
-			await choose(page, desktop, 'Saved desktop', 'Unavailable VNC · VNC');
-			await choose(page, desktop, 'Connection method', 'Guacamole gateway');
-			await button('Connect').click();
+			await chooseMode(desktop, 'Guacd');
+			await connectionCard(desktop, 'Unavailable VNC').click();
 			await dismissNotice(page, 'The desktop connection failed.', 15000);
-			await choose(page, desktop, 'Saved desktop', 'VNC fixture · VNC');
-			await button('Connect').click();
+			await connectionCard(desktop, 'VNC fixture').click();
 			await waitForPixels(canvas);
 			await setEnabled(host, desktopId, false);
 			await expect(desktop).toHaveCount(0);
@@ -679,15 +725,14 @@ test(
 
 			await setEnabled(host, desktopId, true);
 			await launcher.click();
-			await choose(page, desktop, 'Saved desktop', 'VNC fixture · VNC');
-			await choose(page, desktop, 'Resolution', 'Fit window');
-			await button('Connect').click();
+			await chooseMode(desktop, 'Guacd');
+			await connectionCard(desktop, 'VNC fixture').click();
 			await waitForPixels(canvas);
 			await button('Close application').click();
 			await expect(desktop).toHaveCount(0);
 			await expect.poll(() => closed).toBe(opened);
 			await launcher.click();
-			await expect(button('Connect')).toBeEnabled();
+			await expect(connectionCard(desktop, 'VNC fixture')).toBeEnabled();
 			await reload(host, desktopId);
 			await expect(desktop).toHaveCount(0);
 		});
@@ -720,29 +765,34 @@ test(
 			});
 		});
 
-		await t.test('connection settings keep the full method visible at 320 and 390 pixels', async () => {
-			const profile = window.getByRole('combobox', { name: 'Saved desktop', exact: true });
-			const method = window.getByRole('combobox', { name: 'Connection method', exact: true });
-			const resolution = window.getByRole('combobox', { name: 'Resolution', exact: true });
-			await expect(method).toContainText('Guacamole gateway');
+		await t.test('connection cards and mode switch fit at 320 and 390 pixels', async () => {
+			const method = window.getByRole('group', { name: 'Connection method', exact: true });
+			const rdpCard = connectionCard(window, 'RDP fixture');
+			const vncCard = connectionCard(window, 'VNC fixture');
+			await expect(rdpCard.locator('.remote-desktop-target__address')).toHaveText(target + ':3389');
+			await expect(vncCard.locator('.remote-desktop-target__address')).toHaveText(target + ':5907');
 			try {
-				await choose(phone, window, 'Saved desktop', 'RDP fixture · RDP', true);
-				await expect(profile).toHaveAccessibleDescription(target + ':3389');
-				await choose(phone, window, 'Saved desktop', 'VNC fixture · VNC', true);
-				await expect(profile).toHaveAccessibleDescription(target + ':5907');
 				for (const width of [320, 390]) {
 					await phone.setViewportSize({ ...portrait, width });
-					await expect(method).toBeInViewport();
-					await expect(resolution).toBeInViewport();
-					const methodBounds = (await method.boundingBox())!;
-					const resolutionBounds = (await resolution.boundingBox())!;
-					assert.ok(resolutionBounds.y >= methodBounds.y + methodBounds.height);
-					assert.equal(
-						await method
-							.locator('.ui-select__value')
-							.evaluate((value) => value.scrollWidth <= value.clientWidth),
-						true,
-					);
+					await expect(method.getByRole('button', { name: 'Guacd' })).toBeInViewport();
+					await expect(method.getByRole('button', { name: 'Native' })).toBeInViewport();
+					const first = (await rdpCard.boundingBox())!;
+					const second = (await vncCard.boundingBox())!;
+					assert.ok(Math.abs(first.x - second.x) < 1);
+					assert.ok(first.y + first.height <= second.y);
+				}
+			} finally {
+				await phone.setViewportSize(portrait);
+			}
+		});
+
+		await t.test('certificate actions fit at 320 and 390 pixels', async () => {
+			try {
+				for (const width of [320, 390]) {
+					await phone.setViewportSize({ ...portrait, width });
+					await connectionCard(window, 'RDP fixture').tap();
+					await verifyCertificateActions(mobileCertificate);
+					await mobileCertificate.getByRole('button', { name: 'Cancel', exact: true }).last().tap();
 				}
 			} finally {
 				await phone.setViewportSize(portrait);
@@ -756,21 +806,22 @@ test(
 						if (document.fullscreenElement) await document.exitFullscreen();
 					});
 					await phone.setViewportSize(portrait);
+					if (!(await window.locator('.remote-desktop-controls').isVisible())) return;
+					await revealToolbar(phone, window, true);
 					if ((await toggle.isVisible()) && (await toggle.getAttribute('aria-pressed')) === 'true') {
 						await toggle.tap();
 					}
 					if (await disconnect.isVisible()) await disconnect.tap();
 				});
-				await choose(phone, window, 'Saved desktop', protocol + ' fixture · ' + protocol, true);
-				await choose(phone, window, 'Connection method', mode, true);
-				await choose(phone, window, 'Resolution', '1280 × 720', true);
-				await window.getByRole('button', { name: 'Connect', exact: true }).tap();
+				await chooseMode(window, mode, true);
+				await connectionCard(window, protocol + ' fixture').tap();
 				if (protocol === 'RDP') {
-					await mobileCertificate.getByRole('button', { name: 'Trust for this connection' }).tap();
+					await mobileCertificate.getByRole('button', { name: 'Trust once' }).tap();
 				}
-				await expect(keyboard).toBeVisible({ timeout: 15000 });
-				await expect(toggle).toHaveAttribute('aria-pressed', 'false');
 				await waitForPixels(remoteCanvas);
+				await pinVisibleToolbar(phone, window, true);
+				await expect(keyboard).toBeVisible();
+				await expect(toggle).toHaveAttribute('aria-pressed', 'false');
 				assert.equal(
 					await window.locator('.remote-desktop-toolbar').evaluate((toolbar) => {
 						const bounds = toolbar.getBoundingClientRect();
@@ -799,8 +850,11 @@ test(
 				}
 
 				const bounds = (await remoteCanvas.boundingBox())!;
-				await phone.touchscreen.tap(bounds.x + bounds.width * 0.08, bounds.y + bounds.height * 0.04);
-				if (mode === 'Guacamole gateway') {
+				const toolbar = (await window.locator('.remote-desktop-toolbar').boundingBox())!;
+				const insideDesktop = Math.max(bounds.y + bounds.height * 0.04, toolbar.y + toolbar.height + 4);
+				assert.ok(insideDesktop < bounds.y + bounds.height);
+				await phone.touchscreen.tap(bounds.x + bounds.width * 0.08, insideDesktop);
+				if (mode === 'Guacd') {
 					await expect
 						.poll(() => gatewayFrames.splice(0).some((frame) => frame.endsWith(',1.1;')))
 						.toBe(true);
@@ -812,7 +866,7 @@ test(
 
 				const marker = '/tmp/nexus-mobile-' + randomUUID();
 				await phone.keyboard.press('Control+u');
-				if (protocol === 'VNC' && mode === 'Guacamole gateway') {
+				if (protocol === 'VNC' && mode === 'Guacd') {
 					await touch.send('Input.imeSetComposition', { text: 'test', selectionStart: 0, selectionEnd: 4 });
 				}
 				await phone.keyboard.insertText('touch ' + marker + 'x');
@@ -828,7 +882,7 @@ test(
 				await verifyTouchpad(phone, touch, remoteCanvas, toggle);
 				assert.equal(mobileOpened, beforeToggle);
 
-				if (protocol === 'VNC' && mode === 'Guacamole gateway') {
+				if (protocol === 'VNC' && mode === 'Guacd') {
 					const x = Math.round(bounds.x + bounds.width * 0.2);
 					const y = Math.round(bounds.y + bounds.height * 0.35);
 					await phone.touchscreen.tap(x + 40, y);
@@ -891,11 +945,11 @@ test(
 
 			const pin = button('Pin toolbar');
 			const handle = button('Show remote desktop controls');
-			await choose(phone, window, 'Saved desktop', 'RDP fixture · RDP', true);
-			await choose(phone, window, 'Connection method', 'Native', true);
-			await button('Connect').tap();
-			await mobileCertificate.getByRole('button', { name: 'Trust for this connection' }).tap();
+			await chooseMode(window, 'Native', true);
+			await connectionCard(window, 'RDP fixture').tap();
+			await mobileCertificate.getByRole('button', { name: 'Trust once' }).tap();
 			await waitForPixels(remoteCanvas);
+			await pinVisibleToolbar(phone, window, true);
 			await toggle.tap();
 			await expect(toggle).toHaveAttribute('aria-pressed', 'true');
 			await phone.bringToFront();
@@ -910,23 +964,30 @@ test(
 					return {
 						rows: new Set(controls.map(({ top }) => Math.round(top))).size,
 						fits: controls.every(({ left, right }) => left >= bounds.left && right <= bounds.right),
-						height: Math.round(bounds.height),
 					};
 				});
-				assert.deepEqual(layout, { rows: 1, fits: true, height: width === 320 ? 87 : 49 });
+				assert.deepEqual(layout, { rows: 1, fits: true });
+				const pinnedBar = await toolbar.boundingBox();
 				await captureScreenshot(phone, 'touchpad-' + width + '-pinned');
 				await pin.tap();
+				const surface = (await remoteCanvas.boundingBox())!;
+				await phone.touchscreen.tap(surface.x + surface.width / 2, surface.y + surface.height / 2);
 				await expect(toolbar).toBeHidden();
 				assert.equal(
 					await handle.evaluate((element) => {
-						const { left, bottom, width, height } = element.getBoundingClientRect();
-						return height >= 20 && document.elementFromPoint(left + width / 2, bottom + 5) === element;
+						const { left, top, width, height } = element.getBoundingClientRect();
+						return (
+							width >= 100 &&
+							height >= 24 &&
+							document.elementFromPoint(left + width / 2, top + 15) === element
+						);
 					}),
 					true,
 				);
 				await captureScreenshot(phone, 'touchpad-' + width + '-hidden');
 				await handle.tap();
 				await expect(toggle).toBeInViewport();
+				await expect.poll(() => toolbar.boundingBox()).toEqual(pinnedBar);
 				await toggle.tap();
 				await expect(toggle).toHaveAttribute('aria-pressed', 'false');
 				await toggle.tap();
@@ -950,9 +1011,8 @@ test(
 			await button('Close application').tap();
 			await expect(window).toHaveCount(0);
 			await phone.getByRole('button', { name: 'Remote Desktop', exact: true }).tap();
-			await choose(phone, window, 'Saved desktop', 'VNC fixture · VNC', true);
-			await choose(phone, window, 'Connection method', 'Native', true);
-			await button('Connect').tap();
+			await chooseMode(window, 'Native', true);
+			await connectionCard(window, 'VNC fixture').tap();
 			await expect(toggle).toHaveAttribute('aria-pressed', 'true');
 			await enterFullscreen(phone, button('Fullscreen'), true);
 			await expect.poll(() => phone.evaluate(() => !!document.fullscreenElement)).toBe(true);
@@ -969,9 +1029,8 @@ test(
 		});
 
 		await t.test('text clipboard and special keys fit at 320 and 390 pixels', async () => {
-			await choose(phone, window, 'Saved desktop', 'VNC fixture · VNC', true);
-			await choose(phone, window, 'Connection method', 'Native', true);
-			await window.getByRole('button', { name: 'Connect', exact: true }).tap();
+			await chooseMode(window, 'Native', true);
+			await connectionCard(window, 'VNC fixture').tap();
 			await waitForPixels(remoteCanvas);
 			const clipboard = phone.getByRole('dialog', { name: 'Text clipboard', exact: true });
 			try {
@@ -1007,12 +1066,12 @@ test(
 			async () => {
 				await page.bringToFront();
 				if (!(await desktop.isVisible())) await launcher.click();
-				await choose(page, desktop, 'Saved desktop', 'RDP fixture · RDP');
-				await choose(page, desktop, 'Connection method', 'Guacamole gateway');
-				await button('Connect').click();
-				await expect(certificate.getByRole('button', { name: 'Trust permanently' })).toBeVisible();
-				await certificate.getByRole('button', { name: 'Trust permanently' }).click();
+				await chooseMode(desktop, 'Guacd');
+				await connectionCard(desktop, 'RDP fixture').click();
+				await expect(certificate.getByRole('button', { name: 'Always trust' })).toBeVisible();
+				await certificate.getByRole('button', { name: 'Always trust' }).click();
 				await waitForPixels(canvas);
+				await pinVisibleToolbar(page, desktop);
 				await button('Disconnect').click();
 				await reload(host, desktopId);
 				const result = DesktopSessionResponseSchema.parse(
@@ -1040,25 +1099,25 @@ test(
 		await t.test('gateway transport closure clears both an active display and a pending connection', async () => {
 			await page.bringToFront();
 			if (!(await desktop.isVisible())) await launcher.click();
-			await choose(page, desktop, 'Saved desktop', 'VNC fixture · VNC');
-			await choose(page, desktop, 'Connection method', 'Guacamole gateway');
-			await button('Connect').click();
+			await chooseMode(desktop, 'Guacd');
+			await connectionCard(desktop, 'VNC fixture').click();
 			await waitForPixels(canvas);
+			await pinVisibleToolbar(page, desktop);
 			await button('Disconnect').click();
-			await expect(button('Connect')).toBeEnabled();
+			await expect(connectionCard(desktop, 'VNC fixture')).toBeEnabled();
 			await expect(page.locator('[data-ui="toast"][data-tone="error"]')).toHaveCount(0);
 			await expect.poll(() => closed).toBe(opened);
 
-			await button('Connect').click();
+			await connectionCard(desktop, 'VNC fixture').click();
 			await waitForPixels(canvas);
 			await docker('kill', gatewayServer);
 			await expect.poll(() => closed).toBe(opened);
 			await expect(canvas).toHaveCount(0, { timeout: 6000 });
-			await expect(button('Connect')).toBeEnabled();
+			await expect(connectionCard(desktop, 'VNC fixture')).toBeEnabled();
 
-			await button('Connect').click();
+			await connectionCard(desktop, 'VNC fixture').click();
 			await dismissNotice(page, 'The desktop connection failed.', 12_000);
-			await expect(button('Connect')).toBeEnabled();
+			await expect(connectionCard(desktop, 'VNC fixture')).toBeEnabled();
 		});
 	},
 );

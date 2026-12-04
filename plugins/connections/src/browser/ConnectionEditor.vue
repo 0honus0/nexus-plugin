@@ -351,7 +351,6 @@
 <template>
 	<UiDialog
 		:open="!managing"
-		class="plugin-catalog-editor"
 		:title="t(defaults && !duplicate ? 'edit' : 'add')"
 		:close-label="t('close')"
 		size="md"

@@ -3,6 +3,7 @@ import { defineAsyncComponent, defineComponent, h, onScopeDispose, shallowRef, t
 import { Monitor } from '@lucide/vue';
 import type { PluginModuleApi, PluginWindowApi, PluginWindowProps } from 'nexus-terminal/browser';
 import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
+import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 import RemoteDesktopTile from './RemoteDesktopTile.vue';
 import { messages } from './messages';
 import './desktop.css';
@@ -16,22 +17,25 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 
 	type OpenRequest = { id: string };
 	const pending: OpenRequest[] = [];
-	const desktops = new Map<PluginWindowApi, { request: ShallowRef<OpenRequest | undefined>; target?: string }>();
-	const connections = shallowRef<ConnectionsClientApi>();
+	const desktops = new Map<
+		PluginWindowApi,
+		{ request: ShallowRef<OpenRequest | undefined>; target?: string; creating: boolean }
+	>();
+	const services = shallowRef<{ connections: ConnectionsClientApi; credentials: CredentialsClientApi }>();
 	const App = defineAsyncComponent(() => import('./DesktopApp.vue'));
 	const component = defineComponent({
 		props: ['context', 'view'],
 
 		setup(props: PluginWindowProps) {
 			const request = shallowRef<OpenRequest | undefined>(pending.shift());
-			const desktop = { request, target: undefined as string | undefined };
+			const desktop = { request, target: undefined as string | undefined, creating: false };
 			desktops.set(props.view, desktop);
 			onScopeDispose(() => desktops.delete(props.view));
 			return () =>
-				connections.value
+				services.value
 					? h(App, {
 							...props,
-							connections: connections.value,
+							...services.value,
 							request: request.value,
 
 							onRequestHandled(handled) {
@@ -40,6 +44,10 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 
 							onTargetChanged(target) {
 								desktop.target = target;
+							},
+
+							onCreationChanged(creating) {
+								desktop.creating = creating;
 							},
 						})
 					: null;
@@ -61,37 +69,47 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			},
 		],
 	});
-	context.use({ connections: ['@nexus-terminal/connections', 'connections'] }, ({ plugin, onDispose }) => {
-		connections.value = plugin.connections;
-		const unregister = plugin.connections.registerDesktopOpener((id) => {
-			const windows = [...desktops].filter(([view]) => !view.signal.aborted);
-			const existing = windows.find(([, desktop]) => desktop.target === id || desktop.request.value?.id === id);
-			if (existing) {
-				existing[0].focus();
-				return;
-			}
-			if (pending.some((request) => request.id === id)) return;
-			const next = { id };
-			const idle = windows.find(([, desktop]) => !desktop.target && !desktop.request.value);
-			if (idle) {
-				idle[1].request.value = next;
-				idle[0].focus();
-				return;
-			}
-			pending.push(next);
-			try {
-				context.app.windows.open('main');
-			} catch (cause) {
-				const index = pending.indexOf(next);
-				if (index !== -1) pending.splice(index, 1);
-				throw cause;
-			}
-		});
-		onDispose(() => {
-			connections.value = undefined;
-			pending.length = 0;
-			unregister();
-		});
-		context.self.readiness.set({ state: 'ready' });
-	});
+	context.use(
+		{
+			connections: ['@nexus-terminal/connections', 'connections'],
+			credentials: ['@nexus-terminal/credentials', 'credentials'],
+		},
+		({ plugin, onDispose }) => {
+			services.value = plugin;
+			const unregister = plugin.connections.registerDesktopOpener((id) => {
+				const windows = [...desktops].filter(([view]) => !view.signal.aborted);
+				const existing = windows.find(
+					([, desktop]) => desktop.target === id || desktop.request.value?.id === id,
+				);
+				if (existing) {
+					existing[0].focus();
+					return;
+				}
+				if (pending.some((request) => request.id === id)) return;
+				const next = { id };
+				const idle = windows.find(
+					([, desktop]) => !desktop.target && !desktop.request.value && !desktop.creating,
+				);
+				if (idle) {
+					idle[1].request.value = next;
+					idle[0].focus();
+					return;
+				}
+				pending.push(next);
+				try {
+					context.app.windows.open('main');
+				} catch (cause) {
+					const index = pending.indexOf(next);
+					if (index !== -1) pending.splice(index, 1);
+					throw cause;
+				}
+			});
+			onDispose(() => {
+				services.value = undefined;
+				pending.length = 0;
+				unregister();
+			});
+			context.self.readiness.set({ state: 'ready' });
+		},
+	);
 };

@@ -1,6 +1,6 @@
 # Nexus Remote Desktop
 
-Open saved RDP and VNC connections from Remote Desktop, Connection Management or Workspace.
+Open saved RDP and VNC connections from Remote Desktop or Workspace. Connection Management owns the saved profiles.
 
 ## Design
 
@@ -9,6 +9,10 @@ The browser registers a desktop opener with Connection Management and brings an 
 - **Native** uses IronRDP WebAssembly for RDP and noVNC for VNC. Nexus forwards the protocol to the browser and delivers session credentials over the signed-in connection. Use HTTPS when deploying the host.
 - **Guacamole** uses guacd to connect to the target. Nexus passes credentials to guacd on the server and gives the browser a short-lived session ticket.
 
+Select **Guacd** or **Native** and click a saved connection card. Search by name or address and filter using tags set in Connection Management. The first connection uses the current viewport. The browser remembers each connection's last windowed viewport size for its next session. RDP continues to adapt as the window is resized.
+
+When there are no saved RDP or VNC connections, **Add connection** opens a form inside Remote Desktop with RDP selected. The form saves through the Connection Management browser API and can use or create a password credential through the Credentials browser API.
+
 ## Configuration
 
 Set `NEXUS_GUACD_HOST` to enable Guacamole. `NEXUS_GUACD_PORT` defaults to `4822`. Keep guacd on a private network reachable from Nexus. Both must be able to reach RDP targets because Nexus checks the endpoint certificate before starting the session.
@@ -16,6 +20,8 @@ Set `NEXUS_GUACD_HOST` to enable Guacamole. `NEXUS_GUACD_PORT` defaults to `4822
 RDP uses the linked username and password. VNC can connect without a credential when the server allows it. For RDP, the certificate prompt offers one-time trust or saves the fingerprint for that host and port. A changed fingerprint requires confirmation.
 
 ## Session controls
+
+The floating toolbar starts hidden. Hover over its top handle or tap it to reveal the controls. Pinning keeps the same toolbar visible without resizing the remote picture. The browser remembers the pin preference in windowed mode. Fullscreen keeps the toolbar on auto-hide.
 
 The toolbar offers fullscreen, keyboard control and a switch between direct touch and touchpad input. Swipe with two fingers to scroll. On touchscreens, open **Keyboard** to use the system keyboard and remote keys such as Tab, the arrow keys and function keys. Toggle Ctrl, Alt, Shift or Super to send a combination. Leaving the keyboard releases held modifiers.
 

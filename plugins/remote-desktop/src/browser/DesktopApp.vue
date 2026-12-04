@@ -1,7 +1,7 @@
 <script setup lang="ts">
 	import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, useId, watch } from 'vue';
+	import { useStorage } from '@vueuse/core';
 	import {
-		ChevronDown,
 		Clipboard,
 		ClipboardType,
 		Keyboard,
@@ -9,19 +9,32 @@
 		Maximize,
 		Minimize,
 		Monitor,
+		PanelsTopLeft,
 		Pin,
 		Plug2,
+		Plus,
 		Pointer,
-		Server,
+		RefreshCw,
+		Search,
 		Touchpad,
 		Unplug,
 	} from '@lucide/vue';
 	import { useI18n } from 'vue-i18n';
 	import { z } from 'zod';
 	import { PluginHttpError, type PluginWindowProps } from 'nexus-terminal/browser';
-	import { UiButton, UiDialog, UiField, UiSelect } from 'nexus-terminal/browser/ui';
-	import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import {
+		UiActionCard,
+		UiButton,
+		UiDialog,
+		UiEmptyState,
+		UiInput,
+		UiLoadingTiles,
+		UiSelect,
+	} from 'nexus-terminal/browser/ui';
+	import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
+	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
+	import {
+		DesktopDisplaySchema,
 		DesktopSessionResponseSchema,
 		type DesktopDisplay,
 		type DesktopMode,
@@ -37,16 +50,26 @@
 	} from './desktop-peer';
 	import FileClipboardDialog from './FileClipboardDialog.vue';
 	import TextClipboardDialog from './TextClipboardDialog.vue';
+	import CreateDesktopConnection from './CreateDesktopConnection.vue';
 	import { messages } from './messages';
 
-	const props = defineProps<PluginWindowProps & { connections: ConnectionsClientApi; request?: { id: string } }>();
+	const props = defineProps<
+		PluginWindowProps & {
+			connections: ConnectionsClientApi;
+			credentials: CredentialsClientApi;
+			request?: { id: string };
+		}
+	>();
 	const emit = defineEmits<{
 		requestHandled: [request: { id: string }];
 		targetChanged: [id: string | undefined];
+		creationChanged: [open: boolean];
 	}>();
 	const { t } = useI18n({ useScope: 'local', messages });
 	const viewport = ref<HTMLElement>();
 	const app = ref<HTMLElement>();
+	const toolbar = ref<HTMLElement>();
+	const toolbarHandle = ref<HTMLButtonElement>();
 	const mobileInput = ref<HTMLTextAreaElement>();
 	const keyboardOpen = ref(false);
 	const hasTouch = navigator.maxTouchPoints > 0;
@@ -60,18 +83,28 @@
 		}
 	}
 	const connectionId = ref('');
+	const createOpen = ref(false);
+	watch(createOpen, (open) => emit('creationChanged', open), { flush: 'sync' });
 	const mode = ref<DesktopMode>('native');
-	const resolution = ref('adaptive');
+	const search = ref('');
+	const selectedTagId = ref('all');
 	const guacamole = ref(false);
 	const modesReady = ref(false);
+	const loadingCatalog = ref(false);
 	const state = ref<RemoteDesktopState>('idle');
-	const toolbarPinned = ref(true);
+	const toolbarPinned = useStorage('nexus.remote-desktop.toolbar-pinned', false, undefined, {
+		onError: () => undefined,
+	});
 	const toolbarShown = ref(false);
 	const nativeFullscreen = ref(false);
+	const sessionDisplay = shallowRef<DesktopDisplay>();
 	const textDialog = ref(false);
 	const remoteClipboardText = ref<string | null>(null);
 	const textClipboard = shallowRef<RemoteDesktopPeer['textClipboard']>();
 	const filesDialog = ref(false);
+	watch([textDialog, filesDialog], ([text, files]) => {
+		if (text || files) toolbarShown.value = false;
+	});
 	const virtualModifiers = [
 		{ label: 'Ctrl', key: 'Control', code: 'ControlLeft' },
 		{ label: 'Alt', key: 'Alt', code: 'AltLeft' },
@@ -97,6 +130,12 @@
 	const fileClipboard = shallowRef<RemoteDesktopPeer['fileClipboard']>();
 	type Certificate = Extract<z.infer<typeof DesktopSessionResponseSchema>['result'], { kind: 'certificate' }>;
 	const certificate = ref<Certificate>();
+	const certificateWarningId = useId();
+	const certificateEndpoint = computed(() => {
+		if (!certificate.value) return '';
+		const { host, port } = certificate.value;
+		return `${displayHost(host)}:${port}`;
+	});
 	const certificateChanged = computed(
 		() =>
 			!!certificate.value?.previousFingerprint &&
@@ -114,65 +153,146 @@
 	let peer: RemoteDesktopPeer | undefined;
 	let attempt: AbortController | undefined;
 	let connectionTimer: ReturnType<typeof setTimeout> | undefined;
+	let displayTimer: ReturnType<typeof setTimeout> | undefined;
+	let windowDisplay: DesktopDisplay | undefined;
 	let observer: ResizeObserver | undefined;
 
 	const catalog = computed(() => {
 		try {
+			const { connections, tags } = props.connections.catalog.value;
 			return {
-				items: props.connections.catalog.value.connections.filter(({ type }) => type !== 'ssh'),
+				items: connections.filter(({ type }) => type !== 'ssh'),
+				tags,
 				loaded: props.connections.loaded.value,
 			};
 		} catch (cause) {
 			if (!(cause instanceof Error) || !('code' in cause) || cause.code !== 'PLUGIN_SERVICE_EXPIRED') throw cause;
-			return { items: [], loaded: false };
+			return { items: [], tags: [], loaded: false };
 		}
 	});
 	const connections = computed(() => catalog.value.items);
-	const selected = computed(() => connections.value.find(({ id }) => id === connectionId.value));
-	const endpointId = useId();
-	const selectedEndpoint = computed(() => {
-		if (!selected.value) return '';
-		const { host, port } = selected.value;
-		return (host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host) + ':' + port;
+	const desktopTags = computed(() => {
+		const names = new Set(connections.value.flatMap(({ tags }) => tags));
+		return catalog.value.tags.filter(({ name }) => names.has(name));
 	});
-	const active = computed(() => state.value === 'connecting' || state.value === 'connected');
-	const toolbarOverlays = computed(
-		() => state.value === 'connected' && (nativeFullscreen.value || !toolbarPinned.value),
-	);
+	const tagOptions = computed(() => [
+		{ value: 'all', label: t('allTags') },
+		...desktopTags.value.map(({ id, name }) => ({ value: id, label: name })),
+		{ value: 'untagged', label: t('untagged') },
+	]);
+	const tag = computed({
+		get: () => (tagOptions.value.some(({ value }) => value === selectedTagId.value) ? selectedTagId.value : 'all'),
+
+		set: (id: string) => {
+			selectedTagId.value = id;
+		},
+	});
+	const visibleConnections = computed(() => {
+		const query = search.value.trim().toLowerCase();
+		const tagName = desktopTags.value.find(({ id }) => id === tag.value)?.name;
+		const untagged = tag.value === 'untagged';
+		return connections.value.filter(({ id, name, host, port, tags }) => {
+			if (state.value === 'connecting' && id === connectionId.value) return true;
+			if (untagged ? tags.length > 0 : tagName && !tags.includes(tagName)) return false;
+			return name.toLowerCase().includes(query) || `${displayHost(host)}:${port}`.toLowerCase().includes(query);
+		});
+	});
+	const selected = computed(() => connections.value.find(({ id }) => id === connectionId.value));
+	const toolbarFixed = computed(() => toolbarPinned.value && !nativeFullscreen.value);
 	const hideToolbar = computed(
-		() => toolbarOverlays.value && !toolbarShown.value && !textDialog.value && !filesDialog.value,
+		() =>
+			!toolbarFixed.value &&
+			!toolbarShown.value &&
+			!textDialog.value &&
+			!filesDialog.value &&
+			!keyboardOpen.value,
 	);
-	const connectionOptions = computed(() =>
-		connections.value.map(({ id, name, type }) => ({ value: id, label: name + ' · ' + type.toUpperCase() })),
-	);
-	const modes = computed(() => [
-		{ value: 'native', label: t('native') },
-		...(guacamole.value ? [{ value: 'guacamole', label: t('guacamole') }] : []),
-	]);
-	const resolutions = computed(() => [
-		{ value: 'adaptive', label: t('adaptive') },
-		{ value: '1280x720', label: '1280 × 720' },
-		{ value: '1920x1080', label: '1920 × 1080' },
-	]);
-	const sessionDetails = computed(() =>
-		[
+	const sessionDetails = computed(() => {
+		const display = sessionDisplay.value;
+		const engine = mode.value === 'guacamole' ? 'Guacd' : selected.value?.type === 'vnc' ? 'noVNC' : 'IronRDP';
+		return [
 			touchMode.value === 'touchpad' && t('touchpadLabel'),
 			selected.value?.type.toUpperCase(),
-			modes.value.find(({ value }) => value === mode.value)?.label,
-			resolutions.value.find(({ value }) => value === resolution.value)?.label,
+			engine,
+			display && `${display.width} × ${display.height}`,
 		]
 			.filter(Boolean)
-			.join(' · '),
-	);
+			.join(' · ');
+	});
 
-	function display(): DesktopDisplay {
-		const { clientWidth = 1280, clientHeight = 720 } = viewport.value ?? {};
-		const [width, height] =
-			resolution.value === 'adaptive' ? [clientWidth, clientHeight] : resolution.value.split('x').map(Number);
+	function displayHost(host: string): string {
+		return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+	}
+
+	function clearFilters(): void {
+		search.value = '';
+		tag.value = 'all';
+	}
+
+	async function refreshCatalog(): Promise<void> {
+		const { signal } = props.view;
+		if (loadingCatalog.value || signal.aborted) return;
+		loadingCatalog.value = true;
+		try {
+			await props.connections.refresh(signal);
+		} catch {
+			report('DESKTOP_CATALOG_UNAVAILABLE');
+		} finally {
+			if (!signal.aborted) loadingCatalog.value = false;
+		}
+	}
+
+	function measureDisplay(): DesktopDisplay | undefined {
+		const { clientWidth: width, clientHeight: height } = viewport.value ?? {};
+		if (!width || !height) return;
 		return { width: Math.max(320, Math.min(3840, width)), height: Math.max(240, Math.min(2160, height)), dpi: 96 };
 	}
 
+	function sameDisplay(first: DesktopDisplay | undefined, second: DesktopDisplay): boolean {
+		return first?.width === second.width && first.height === second.height && first.dpi === second.dpi;
+	}
+
+	function rememberDisplay(): void {
+		clearTimeout(displayTimer);
+		if (!displayTimer || !windowDisplay || !connectionId.value) return;
+		displayTimer = undefined;
+		try {
+			localStorage.setItem('nexus.remote-desktop.display.' + connectionId.value, JSON.stringify(windowDisplay));
+		} catch {
+			// Display sizing continues when site storage is unavailable.
+		}
+	}
+
+	function initialDisplay(id: string): DesktopDisplay {
+		try {
+			const stored = DesktopDisplaySchema.safeParse(
+				JSON.parse(localStorage.getItem('nexus.remote-desktop.display.' + id) ?? 'null'),
+			);
+			if (stored.success) return stored.data;
+		} catch {
+			// Fall back to the current viewport if the preference cannot be read.
+		}
+		return measureDisplay() ?? { width: 1280, height: 720, dpi: 96 };
+	}
+
+	function syncDisplay(): void {
+		if (!peer || state.value !== 'connected') return;
+		const display = measureDisplay();
+		if (!display) return;
+		if (document.fullscreenElement !== app.value && !sameDisplay(windowDisplay, display)) {
+			windowDisplay = display;
+			clearTimeout(displayTimer);
+			displayTimer = setTimeout(rememberDisplay, 250);
+		}
+		if (sameDisplay(sessionDisplay.value, display)) return;
+		sessionDisplay.value = display;
+		peer.resize(display);
+	}
+
 	function stop(next: RemoteDesktopState = 'disconnected'): void {
+		rememberDisplay();
+		windowDisplay = undefined;
+		sessionDisplay.value = undefined;
 		clearTimeout(connectionTimer);
 		attempt?.abort();
 		attempt = undefined;
@@ -199,17 +319,19 @@
 		report(code);
 	}
 
-	async function start(trust?: DesktopSessionInput['trust']): Promise<void> {
-		if (!selected.value || props.view.signal.aborted) return;
+	async function start(id: string, trust?: DesktopSessionInput['trust']): Promise<void> {
+		const chosen = connections.value.find((connection) => connection.id === id);
+		if (!chosen || props.view.signal.aborted) return;
 		stop('connecting');
+		connectionId.value = id;
 		const controller = new AbortController();
 		attempt = controller;
 		connectionTimer = setTimeout(() => {
 			if (attempt === controller && state.value === 'connecting') showFailure('DESKTOP_CONNECT_TIMEOUT');
 		}, 25_000);
 		const signal = AbortSignal.any([props.view.signal, controller.signal]);
-		const requested = display();
-		const chosen = selected.value;
+		const requested = initialDisplay(id);
+		sessionDisplay.value = requested;
 		emit('targetChanged', chosen.id);
 		try {
 			const { result } = await props.context.app.http.json('/sessions', DesktopSessionResponseSchema, {
@@ -230,7 +352,7 @@
 			const query = new URLSearchParams({ ticket: result.ticket }).toString();
 			const options: RemoteDesktopPeerOptions = {
 				hasTouch,
-				fillViewport: chosen.type === 'rdp' && resolution.value === 'adaptive',
+				fillViewport: chosen.type === 'rdp',
 				touchMode: touchMode.value,
 				mobileInput: mobileInput.value ?? null,
 
@@ -239,8 +361,9 @@
 				},
 
 				ownsSystemClipboard() {
+					if (signal.aborted) return false;
 					const window = props.view.state.value;
-					return !signal.aborted && window.focused && window.mode !== 'minimized' && document.hasFocus();
+					return window.focused && window.mode !== 'minimized' && document.hasFocus();
 				},
 
 				sendModifiedText(text) {
@@ -266,7 +389,10 @@
 						return;
 					}
 					state.value = next;
-					if (next === 'connected') peer?.focus();
+					if (next === 'connected') {
+						syncDisplay();
+						peer?.focus();
+					}
 				},
 
 				onFailure(error) {
@@ -308,11 +434,12 @@
 	function trustCertificate(permanent: boolean): void {
 		if (!certificate.value) return;
 		const { host, port, fingerprint, previousFingerprint } = certificate.value;
-		void start({ host, port, fingerprint, previousFingerprint, permanent });
+		void start(connectionId.value, { host, port, fingerprint, previousFingerprint, permanent });
 	}
 
-	function openManager(): void {
-		props.connections.openManager();
+	function openConnection(id: string): void {
+		if (state.value === 'connecting' && id === connectionId.value) stop('idle');
+		else if (modesReady.value && !certificate.value && state.value !== 'connecting') void start(id);
 	}
 
 	function toggleKeyboard(): void {
@@ -379,7 +506,7 @@
 		const fullscreen = !!app.value && document.fullscreenElement === app.value;
 		if (nativeFullscreen.value === fullscreen) return;
 		nativeFullscreen.value = fullscreen;
-		if (fullscreen) toolbarShown.value = false;
+		toolbarShown.value = false;
 	}
 
 	function report(code: string, level: 'info' | 'warn' = code === 'DESKTOP_FILE_UPLOADED' ? 'info' : 'warn'): void {
@@ -398,8 +525,27 @@
 
 	function pinToolbar(): void {
 		toolbarPinned.value = !toolbarPinned.value;
-		toolbarShown.value = toolbarPinned.value;
+		toolbarShown.value = !toolbarPinned.value;
 		peer?.focus();
+	}
+
+	function leaveToolbar(event: PointerEvent): void {
+		if (event.pointerType === 'mouse' && !toolbar.value?.querySelector(':focus-visible'))
+			toolbarShown.value = false;
+	}
+
+	function revealToolbar(event: MouseEvent): void {
+		toolbarShown.value = !(event instanceof PointerEvent) || event.pointerType !== 'touch' || hideToolbar.value;
+		if (event.detail === 0 && toolbarShown.value) {
+			void nextTick(() => toolbar.value?.querySelector<HTMLButtonElement>('button')?.focus());
+		}
+	}
+
+	function dismissToolbar(event: KeyboardEvent): void {
+		if (toolbarFixed.value || hideToolbar.value) return;
+		event.stopPropagation();
+		toolbarShown.value = false;
+		toolbarHandle.value?.focus();
 	}
 
 	function typeClipboardText(text: string): void {
@@ -417,36 +563,28 @@
 				return;
 			}
 			emit('requestHandled', request);
-			if (request.id === connectionId.value && (active.value || certificate.value)) return;
-			connectionId.value = request.id;
-			void start();
+			if (request.id === connectionId.value && (attempt || certificate.value)) return;
+			void start(request.id);
 		},
 		{ immediate: true, flush: 'post' },
 	);
 
-	watch(
-		connections,
-		(items) => {
-			if (!connectionId.value) connectionId.value = items[0]?.id ?? '';
-			else if (!items.some(({ id }) => id === connectionId.value) && catalog.value.loaded) {
-				if (active.value) stop();
-				connectionId.value = items[0]?.id ?? '';
-			}
-		},
-		{ immediate: true },
-	);
+	watch(connections, (items) => {
+		if (connectionId.value && catalog.value.loaded && !items.some(({ id }) => id === connectionId.value)) {
+			stop();
+			connectionId.value = '';
+		}
+	});
 
 	onMounted(async () => {
 		document.addEventListener('fullscreenchange', fullscreenChanged);
 		window.addEventListener('blur', releaseVirtualKeys);
-		void props.connections.refresh(props.view.signal).catch(() => undefined);
+		window.addEventListener('pagehide', rememberDisplay);
+		void refreshCatalog();
 		void props.context.app.http
 			.json('/modes', z.strictObject({ guacamole: z.boolean() }), { signal: props.view.signal })
 			.then((result) => {
-				if (!props.view.signal.aborted) {
-					guacamole.value = result.guacamole;
-					if (result.guacamole && !attempt) mode.value = 'guacamole';
-				}
+				if (!props.view.signal.aborted) guacamole.value = result.guacamole;
 			})
 			.catch(() => undefined)
 			.finally(() => {
@@ -454,9 +592,7 @@
 			});
 		await nextTick();
 		if (!props.view.signal.aborted && viewport.value) {
-			observer = new ResizeObserver(([entry]) => {
-				if (entry.contentRect.width && entry.contentRect.height) peer?.resize(display());
-			});
+			observer = new ResizeObserver(syncDisplay);
 			observer.observe(viewport.value);
 		}
 	});
@@ -464,24 +600,23 @@
 	onScopeDispose(() => {
 		document.removeEventListener('fullscreenchange', fullscreenChanged);
 		window.removeEventListener('blur', releaseVirtualKeys);
+		window.removeEventListener('pagehide', rememberDisplay);
 		observer?.disconnect();
 		stop();
 	});
 </script>
 <template>
-	<section ref="app" class="remote-desktop-app" :data-toolbar-overlay="toolbarOverlays || undefined">
+	<section ref="app" class="remote-desktop-app">
 		<div
 			v-if="state === 'connected'"
 			class="remote-desktop-controls"
-			:data-expanded="(toolbarOverlays && !hideToolbar) || undefined"
-			@pointerleave="
-				(event) => {
-					if (event.pointerType === 'mouse') toolbarShown = false;
-				}
-			"
+			:data-expanded="!hideToolbar || undefined"
+			@pointerleave="leaveToolbar"
+			@keydown.esc="dismissToolbar"
 		>
 			<button
-				v-if="toolbarOverlays"
+				v-if="!toolbarFixed"
+				ref="toolbarHandle"
 				type="button"
 				class="remote-desktop-toolbar-handle"
 				:aria-label="t('showToolbar')"
@@ -491,11 +626,14 @@
 						if (event.pointerType === 'mouse') toolbarShown = true;
 					}
 				"
-				@click="toolbarShown = !toolbarShown"
+				@click="revealToolbar"
+			/>
+			<div
+				ref="toolbar"
+				class="remote-desktop-toolbar"
+				:data-hidden="hideToolbar || undefined"
+				:inert="hideToolbar"
 			>
-				<ChevronDown :size="12" aria-hidden="true" />
-			</button>
-			<div class="remote-desktop-toolbar" :data-hidden="hideToolbar || undefined" :inert="hideToolbar">
 				<div class="remote-desktop-session" :title="selected?.name">
 					<Monitor :size="17" aria-hidden="true" />
 					<div class="remote-desktop-session__label">
@@ -638,68 +776,139 @@
 				</div>
 			</div>
 			<div v-if="state !== 'connected'" class="remote-desktop-setup-frame">
-				<form
-					class="remote-desktop-setup"
-					:data-empty="!connections.length || undefined"
-					@submit.prevent="start()"
-				>
-					<header class="remote-desktop-setup__heading">
-						<span class="remote-desktop-setup__icon"><Monitor :size="23" aria-hidden="true" /></span>
-						<h2>{{ t(connections.length ? 'setup' : 'empty') }}</h2>
-					</header>
-					<template v-if="connections.length">
-						<div class="remote-desktop-setup__target">
-							<UiField :label="t('connection')" v-slot="{ id }">
-								<UiSelect
-									:id="id"
-									v-model="connectionId"
-									:options="connectionOptions"
-									:placeholder="t('choose')"
-									:disabled="active"
-									:aria-describedby="selectedEndpoint ? endpointId : undefined"
-								/>
-							</UiField>
-							<p v-if="selectedEndpoint" :id="endpointId" class="remote-desktop-setup__endpoint">
-								<Server :size="15" aria-hidden="true" />
-								<span>{{ selectedEndpoint }}</span>
-							</p>
-						</div>
-						<div class="remote-desktop-setup__options">
-							<UiField :label="t('mode')" v-slot="{ id }">
-								<UiSelect :id="id" v-model="mode" :options="modes" :disabled="active" />
-							</UiField>
-							<UiField :label="t('resolution')" v-slot="{ id }">
-								<UiSelect :id="id" v-model="resolution" :options="resolutions" :disabled="active" />
-							</UiField>
-						</div>
-					</template>
-					<div class="remote-desktop-setup__footer">
-						<UiButton
-							v-if="connections.length"
-							class="remote-desktop-setup__primary"
-							:type="state === 'connecting' ? 'button' : 'submit'"
-							tone="primary"
-							appearance="solid"
-							:disabled="!selected && state !== 'connecting'"
-							:aria-description="state === 'connecting' ? t('connecting') : undefined"
-							@click="state === 'connecting' && stop('idle')"
+				<section class="remote-desktop-setup" :aria-label="t('connection')">
+					<div class="remote-desktop-setup__filters">
+						<UiInput
+							v-model="search"
+							type="search"
+							:placeholder="t('search')"
+							:aria-label="t('search')"
+							:disabled="!connections.length || state === 'connecting' || !!certificate"
 						>
-							<template #leading>
-								<LoaderCircle
-									v-if="state === 'connecting'"
-									class="desktop-connect-spinner"
-									:size="16"
+							<template #leading><Search :size="16" aria-hidden="true" /></template>
+							<template #trailing>
+								<UiButton
+									class="remote-desktop-setup__refresh"
+									appearance="ghost"
+									icon-only
+									:aria-label="t('refreshConnections')"
+									:title="t('refreshConnections')"
+									:loading="loadingCatalog"
+									loading-animation="icon"
+									loading-focusable
+									:disabled="state === 'connecting' || !!certificate"
+									@click="refreshCatalog"
+									><RefreshCw :size="15" aria-hidden="true"
+								/></UiButton>
+							</template>
+						</UiInput>
+						<UiSelect
+							v-model="tag"
+							:options="tagOptions"
+							:aria-label="t('filterByTag')"
+							:disabled="!connections.length || state === 'connecting' || !!certificate"
+						/>
+						<div class="remote-desktop-mode" role="group" :aria-label="t('mode')">
+							<UiButton
+								density="compact"
+								:appearance="mode === 'guacamole' ? 'soft' : 'ghost'"
+								:tone="mode === 'guacamole' ? 'primary' : 'neutral'"
+								:aria-pressed="mode === 'guacamole'"
+								:disabled="!guacamole || state === 'connecting' || !!certificate"
+								:title="!guacamole && modesReady ? t('errors.DESKTOP_GATEWAY_UNAVAILABLE') : undefined"
+								@click="mode = 'guacamole'"
+								>Guacd</UiButton
+							>
+							<UiButton
+								density="compact"
+								:appearance="mode === 'native' ? 'soft' : 'ghost'"
+								:tone="mode === 'native' ? 'primary' : 'neutral'"
+								:aria-pressed="mode === 'native'"
+								:disabled="!modesReady || state === 'connecting' || !!certificate"
+								@click="mode = 'native'"
+								>Native</UiButton
+							>
+						</div>
+					</div>
+					<div v-if="visibleConnections.length" class="remote-desktop-targets">
+						<UiActionCard
+							v-for="connection in visibleConnections"
+							:key="connection.id"
+							class="remote-desktop-target"
+							:data-protocol="connection.type"
+							:label="
+								t(
+									state === 'connecting' && connectionId === connection.id
+										? 'cancelTarget'
+										: 'connectTarget',
+									{ name: connection.name },
+								)
+							"
+							:aria-busy="(state === 'connecting' && connectionId === connection.id) || undefined"
+							:disabled="
+								!modesReady ||
+								!!certificate ||
+								(state === 'connecting' && connectionId !== connection.id)
+							"
+							@click="openConnection(connection.id)"
+						>
+							<span class="remote-desktop-target__icon">
+								<component
+									:is="connection.type === 'rdp' ? Monitor : PanelsTopLeft"
+									:size="20"
 									aria-hidden="true"
 								/>
-								<Plug2 v-else :size="16" aria-hidden="true" />
-							</template>
-							{{ t(state === 'connecting' ? 'cancel' : 'connect') }}
-						</UiButton>
-						<UiButton v-else tone="primary" @click="openManager">{{ t('manage') }}</UiButton>
+							</span>
+							<span class="remote-desktop-target__body">
+								<strong :title="connection.name">{{ connection.name }}</strong>
+								<span class="remote-desktop-target__metadata">
+									<span class="remote-desktop-target__protocol">{{
+										connection.type.toUpperCase()
+									}}</span>
+									<span
+										class="remote-desktop-target__address"
+										:title="displayHost(connection.host) + ':' + connection.port"
+									>
+										<span>{{ displayHost(connection.host) }}</span><span
+											>:{{ connection.port }}</span
+										>
+									</span>
+								</span>
+							</span>
+							<span class="remote-desktop-target__action" aria-hidden="true">
+								<LoaderCircle
+									v-if="state === 'connecting' && connectionId === connection.id"
+									class="desktop-connect-spinner"
+									:size="16"
+								/>
+								<Plug2 v-else :size="16" />
+							</span>
+						</UiActionCard>
 					</div>
-				</form>
+					<UiEmptyState v-else-if="connections.length" :icon="Search" :title="t('noMatches')">
+						<UiButton @click="clearFilters">{{ t('clearFilters') }}</UiButton>
+					</UiEmptyState>
+					<UiLoadingTiles
+						v-else-if="!catalog.loaded && loadingCatalog"
+						class="remote-desktop-setup__loading"
+						:label="t('loadingConnections')"
+					/>
+					<UiEmptyState v-else :icon="Monitor" :title="t('empty')">
+						<UiButton v-if="catalog.loaded" tone="primary" appearance="soft" @click="createOpen = true">
+							<template #leading><Plus :size="16" aria-hidden="true" /></template>{{ t('addConnection') }}
+						</UiButton>
+					</UiEmptyState>
+				</section>
 			</div>
 		</div>
+		<CreateDesktopConnection
+			v-if="createOpen"
+			:connections="props.connections"
+			:credentials="props.credentials"
+			:view="view"
+			@close="createOpen = false"
+			@failure="report"
+		/>
 		<TextClipboardDialog
 			v-model:open="textDialog"
 			:clipboard="textClipboard"
@@ -719,55 +928,69 @@
 		<UiDialog
 			:open="!!certificate"
 			:title="t('certificate')"
-			:description="t(certificateChanged ? 'certificateChanged' : 'certificateVerify')"
+			:aria-describedby="certificateChanged ? certificateWarningId : undefined"
 			:resizable="false"
 			:close-label="t('cancel')"
+			class="remote-desktop-certificate-dialog"
 			@update:open="!$event && stop('idle')"
 		>
 			<div v-if="certificate" class="remote-desktop-certificate">
-				<div class="remote-desktop-certificate__server">
-					<Monitor :size="18" aria-hidden="true" />
-					<strong>{{ certificate.host }}:{{ certificate.port }}</strong>
+				<p v-if="certificateChanged" :id="certificateWarningId" class="remote-desktop-certificate__warning">
+					{{ t('certificateChanged') }}
+				</p>
+				<div class="remote-desktop-certificate__server-card">
+					<div class="remote-desktop-certificate__server">
+						<Monitor :size="18" aria-hidden="true" />
+						<strong>{{ certificateEndpoint }}</strong>
+					</div>
+					<dl v-if="certificate.subject || certificate.issuer" class="remote-desktop-certificate__identity">
+						<template v-if="certificate.subject">
+							<dt>
+								{{
+									t(
+										certificate.subject === certificate.issuer
+											? 'certificateSubjectAndIssuer'
+											: 'certificateSubject',
+									)
+								}}
+							</dt>
+							<dd>{{ certificate.subject }}</dd>
+						</template>
+						<template v-if="certificate.issuer && certificate.subject !== certificate.issuer">
+							<dt>{{ t('certificateIssuer') }}</dt>
+							<dd>{{ certificate.issuer }}</dd>
+						</template>
+					</dl>
 				</div>
-				<dl v-if="certificate.subject || certificate.issuer" class="remote-desktop-certificate__identity">
-					<template v-if="certificate.subject">
-						<dt>
-							{{
-								t(
-									certificate.subject === certificate.issuer
-										? 'certificateSubjectAndIssuer'
-										: 'certificateSubject',
-								)
-							}}
-						</dt>
-						<dd>{{ certificate.subject }}</dd>
-					</template>
-					<template v-if="certificate.issuer && certificate.subject !== certificate.issuer">
-						<dt>{{ t('certificateIssuer') }}</dt>
-						<dd>{{ certificate.issuer }}</dd>
-					</template>
-				</dl>
-				<div
-					v-for="{ label, octets } in certificateFingerprints"
-					:key="label"
-					class="remote-desktop-certificate__fingerprint"
-				>
-					<span>{{ t(label) }}</span>
-					<code
-						><span v-for="(octet, index) in octets" :key="index">{{
-							octet + (index < octets.length - 1 ? ':' : '')
-						}}</span></code
+				<dl class="remote-desktop-certificate__fingerprints">
+					<div
+						v-for="{ label, octets } in certificateFingerprints"
+						:key="label"
+						class="remote-desktop-certificate__fingerprint"
 					>
-				</div>
+						<dt>{{ t(label) }}</dt>
+						<dd>
+							<code
+								><span v-for="(octet, index) in octets" :key="index">{{
+									octet + (index < octets.length - 1 ? ':' : '')
+								}}</span></code
+							>
+						</dd>
+					</div>
+				</dl>
 			</div>
 			<template #footer>
-				<div class="remote-desktop-certificate__actions">
-					<UiButton appearance="ghost" @click="stop('idle')">{{ t('cancel') }}</UiButton>
-					<UiButton @click="trustCertificate(false)">{{ t('accept') }}</UiButton>
-					<UiButton tone="primary" appearance="solid" @click="trustCertificate(true)">{{
-						t('acceptPermanently')
-					}}</UiButton>
-				</div>
+				<UiButton class="remote-desktop-certificate__action" @click="stop('idle')">{{ t('cancel') }}</UiButton>
+				<UiButton class="remote-desktop-certificate__action" @click="trustCertificate(false)">{{
+					t('accept')
+				}}</UiButton>
+				<UiButton
+					class="remote-desktop-certificate__action"
+					tone="primary"
+					appearance="solid"
+					@click="trustCertificate(true)"
+					>{{ t('acceptPermanently') }}</UiButton
+				>
 			</template>
 		</UiDialog>
 	</section>

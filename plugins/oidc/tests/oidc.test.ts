@@ -172,6 +172,7 @@ it('binds an account before configuration and accepts only a valid signature for
 	const discoveriesBeforeReload = provider.discoveries;
 	await reload(host, id);
 
+	await page.setViewportSize({ width: 412, height: 839 });
 	expect((await page.request.post(host.origin + '/api/auth/logout', { data: {} })).ok()).toBe(true);
 	await page.goto(host.origin);
 	const login = page.getByRole('button', { name: 'OpenID Connect', exact: true });
@@ -184,17 +185,19 @@ it('binds an account before configuration and accepts only a valid signature for
 		);
 
 	provider.setSubject('unbound-subject');
-	const [providerRequest, rejected] = await Promise.all([
-		page.waitForRequest((request) => request.url().startsWith(provider.issuer + '/authorize?')),
+	const [rejectedPopup, providerRequest, rejected] = await Promise.all([
+		page.context().waitForEvent('page'),
+		page.context().waitForEvent('request', (request) => request.url().startsWith(provider.issuer + '/authorize?')),
 		loginResult(),
 		login.click(),
 	]);
 	expect(new URL(providerRequest.url()).searchParams.get('redirect_uri')).toBe(callbackUrl);
 	expect(rejected.status()).toBe(401);
 	expect(await rejected.json()).toMatchObject({ code: 'OIDC_LOGIN_FAILED' });
+	await expect.poll(() => rejectedPopup.isClosed()).toBe(true);
 	await expect(page).toHaveURL(host.origin + '/login');
 	await expect(page.getByText('OpenID Connect sign-in could not be verified.', { exact: true })).toBeVisible();
-	await expect(login).toBeVisible();
+	await expect(login).toBeEnabled();
 
 	provider.setSubject(provider.ownerSubject);
 	provider.setValidSignature(false);
@@ -217,12 +220,17 @@ it('binds an account before configuration and accepts only a valid signature for
 		{ times: 1 },
 	);
 	const accepted = loginResult();
+	await page.evaluate(() => (document.documentElement.dataset.oidcLoginDocument = 'true'));
 	try {
-		await Promise.all([page.waitForRequest((request) => loginFinishUrl(new URL(request.url()))), login.click()]);
-		await expect(page).toHaveURL(callbackUrl);
-		await expect(page.locator('.app-startup')).toBeVisible();
-		await expect(login).toHaveCount(0);
-		await page.evaluate(() => (document.documentElement.dataset.oidcReturnDocument = 'true'));
+		const [loginPopup] = await Promise.all([
+			page.context().waitForEvent('page'),
+			page.waitForRequest((request) => loginFinishUrl(new URL(request.url()))),
+			login.click(),
+		]);
+		await expect.poll(() => loginPopup.isClosed()).toBe(true);
+		await expect(page).toHaveURL(host.origin + '/login');
+		await expect(page.locator('.app-startup')).toHaveCount(0);
+		await expect(login).toHaveAttribute('aria-busy', 'true');
 	} finally {
 		finish.resolve();
 	}
@@ -233,7 +241,7 @@ it('binds an account before configuration and accepts only a valid signature for
 	expect(acceptedResponse.status()).toBe(200);
 	await expect(page).toHaveURL(host.origin + '/');
 	await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
-	await expect(page.locator('html')).toHaveAttribute('data-oidc-return-document', 'true');
+	await expect(page.locator('html')).toHaveAttribute('data-oidc-login-document', 'true');
 
 	const replay = await page.request.post(acceptedResponse.url(), {
 		headers: { cookie },

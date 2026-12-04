@@ -2,8 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
 import {
 	bindOidcAccount,
-	finishOidcBindingCallback,
-	resumeOidcSignIn,
+	finishOidcPopupCallback,
 	signInWithOidc,
 	withOidcDeadline,
 } from '../src/browser/oidc-client-api';
@@ -21,7 +20,7 @@ const input: OidcBindingInput = {
 	authMethod: 'none',
 };
 
-class TestBindingChannel extends EventTarget {
+class TestPopupChannel extends EventTarget {
 	readonly postMessage = vi.fn();
 	readonly close = vi.fn();
 
@@ -33,12 +32,11 @@ class TestBindingChannel extends EventTarget {
 function fixture(callbackQuery?: string) {
 	const values = new Map<string, string>();
 	const assign = vi.fn();
-	const replace = vi.fn();
 	const replaceState = vi.fn();
 	const report = vi.fn();
 	const json = vi.fn();
 	const fetch = vi.fn();
-	const channels: TestBindingChannel[] = [];
+	const channels: TestPopupChannel[] = [];
 	const popup = {
 		opener: {},
 		closed: false,
@@ -48,6 +46,7 @@ function fixture(callbackQuery?: string) {
 	};
 	const open = vi.fn().mockReturnValue(popup);
 	const close = vi.fn();
+	const hasFocus = vi.fn().mockReturnValue(true);
 	const controller = new AbortController();
 	const view = { signal: controller.signal } as PluginWindowApi;
 	const run = vi.fn((action: (signal: AbortSignal) => unknown) => action(controller.signal));
@@ -56,15 +55,15 @@ function fixture(callbackQuery?: string) {
 		pathname: callbackQuery === undefined ? '/' : oidcCallbackPath,
 		search: callbackQuery ?? '',
 		assign,
-		replace,
 	};
 	vi.stubGlobal('location', route);
 	vi.stubGlobal('history', { state: null, replaceState });
 	vi.stubGlobal('fetch', fetch);
 	vi.stubGlobal('window', { open, close });
+	vi.stubGlobal('document', { hasFocus });
 	vi.stubGlobal(
 		'BroadcastChannel',
-		class extends TestBindingChannel {
+		class extends TestPopupChannel {
 			constructor(name: string) {
 				super(name);
 				channels.push(this);
@@ -89,7 +88,6 @@ function fixture(callbackQuery?: string) {
 		values,
 		route,
 		assign,
-		replace,
 		replaceState,
 		report,
 		json,
@@ -98,6 +96,7 @@ function fixture(callbackQuery?: string) {
 		popup,
 		open,
 		close,
+		hasFocus,
 		channels,
 	};
 }
@@ -137,7 +136,7 @@ it('cancels a pending binding without a later redirect or stale transaction', as
 	const pending = Promise.withResolvers<{ authorizationUrl: string; transaction: string }>();
 	f.json.mockReturnValueOnce(pending.promise);
 	const request = bindOidcAccount(f.context, f.view, input, f.controller.signal, vi.fn());
-	expect(f.open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank', 'popup');
+	expect(f.open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank', 'popup,width=520,height=680');
 	const result = expect(request).rejects.toMatchObject({ name: 'AbortError' });
 	f.controller.abort();
 	pending.resolve({ authorizationUrl, transaction });
@@ -168,10 +167,7 @@ it('keeps the current page during binding and accepts a matching result after re
 	await started.promise;
 	expect(f.popup.opener).toBeNull();
 	expect(f.popup.location.assign).toHaveBeenCalledExactlyOnceWith(authorizationUrl);
-	expect(f.popup.sessionStorage.setItem).toHaveBeenCalledExactlyOnceWith(
-		key,
-		JSON.stringify({ state: 'fixture', flow: { purpose: 'binding', transaction } }),
-	);
+	expect(f.popup.sessionStorage.setItem).toHaveBeenCalledExactlyOnceWith(key, 'fixture');
 	expect(f.assign).not.toHaveBeenCalled();
 	expect(f.values.has(key)).toBe(false);
 	const [channel] = f.channels;
@@ -215,11 +211,11 @@ it('cleans the transaction if redirect fails', async () => {
 it('relays a denied callback to the original form and closes the popup', () => {
 	const denied = '?error=access_denied&state=fixture';
 	const f = fixture(denied);
-	f.values.set(key, JSON.stringify({ state: 'fixture', flow: { purpose: 'binding', transaction } }));
-	finishOidcBindingCallback(f.context);
-	expect(f.replaceState).toHaveBeenCalledWith(null, '', '/');
+	f.values.set(key, 'fixture');
+	finishOidcPopupCallback(f.context);
+	expect(f.replaceState).toHaveBeenCalledWith(null, '', oidcCallbackPath);
 	expect(f.values.has(key)).toBe(false);
-	expect(f.channels[0]?.name).toBe(`nexus.oidc.binding.${transaction}`);
+	expect(f.channels[0]?.name).toBe('nexus.oidc.authorization.fixture');
 	expect(f.channels[0]?.postMessage).toHaveBeenCalledExactlyOnceWith({ query: denied });
 	expect(f.channels[0]?.close).toHaveBeenCalledOnce();
 	expect(f.close).toHaveBeenCalledOnce();
@@ -250,16 +246,15 @@ it.each(['?state=stale&code=old', '?state=fixture&state=duplicate&code=old'])(
 	'keeps the active transaction when the callback state does not match (%s)',
 	(staleQuery) => {
 		const f = fixture(staleQuery);
-		const pending = JSON.stringify({ state: 'fixture', flow: { purpose: 'binding', transaction } });
-		f.values.set(key, pending);
-		finishOidcBindingCallback(f.context);
-		expect(f.replaceState).toHaveBeenCalledExactlyOnceWith(null, '', '/');
-		expect(f.values.get(key)).toBe(pending);
+		f.values.set(key, 'fixture');
+		finishOidcPopupCallback(f.context);
+		expect(f.replaceState).toHaveBeenCalledExactlyOnceWith(null, '', oidcCallbackPath);
+		expect(f.values.get(key)).toBe('fixture');
 		expect(f.json).not.toHaveBeenCalled();
 		expect(f.fetch).not.toHaveBeenCalled();
 
 		f.route.search = query;
-		finishOidcBindingCallback(f.context);
+		finishOidcPopupCallback(f.context);
 		expect(f.values.has(key)).toBe(false);
 		expect(f.channels[0]?.postMessage).toHaveBeenCalledExactlyOnceWith({ query });
 		expect(f.close).toHaveBeenCalledOnce();
@@ -267,23 +262,27 @@ it.each(['?state=stale&code=old', '?state=fixture&state=duplicate&code=old'])(
 	},
 );
 
-it('resumes login through the host and completes the session in the same document', async () => {
+it('opens sign-in in a popup and completes the session in the original document', async () => {
 	const f = fixture();
 	f.fetch.mockResolvedValueOnce(Response.json({ authorizationUrl })).mockResolvedValueOnce(Response.json({}));
 	const action = { baseURL: basePath, signal: f.controller.signal, onComplete: vi.fn() };
-	await signInWithOidc(action);
-	expect(f.assign).toHaveBeenCalledExactlyOnceWith(authorizationUrl);
+	const started = Promise.withResolvers<void>();
+	f.popup.location.assign.mockImplementationOnce(() => started.resolve());
+	const login = signInWithOidc(action);
+	expect(f.open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank', 'popup,width=520,height=680');
+	await started.promise;
+	expect(f.popup.location.assign).toHaveBeenCalledExactlyOnceWith(authorizationUrl);
+	expect(f.assign).not.toHaveBeenCalled();
 	expect(f.fetch).toHaveBeenNthCalledWith(
 		1,
 		new URL(basePath + 'start', input.origin),
 		expect.objectContaining({ method: 'POST', body: JSON.stringify({ origin: input.origin }) }),
 	);
+	expect(f.popup.sessionStorage.setItem).toHaveBeenCalledExactlyOnceWith(key, 'fixture');
+	expect(action.onComplete).not.toHaveBeenCalled();
 
-	f.route.pathname = oidcCallbackPath;
-	finishOidcBindingCallback(f.context);
-	expect(f.values.has(key)).toBe(true);
-	await resumeOidcSignIn(action, query);
-	expect(f.values.has(key)).toBe(false);
+	f.channels[0]!.dispatchEvent(new MessageEvent('message', { data: { query } }));
+	await login;
 	expect(f.json).not.toHaveBeenCalled();
 	expect(f.replaceState).not.toHaveBeenCalled();
 	expect(f.fetch).toHaveBeenNthCalledWith(
@@ -292,17 +291,38 @@ it('resumes login through the host and completes the session in the same documen
 		expect.objectContaining({ method: 'POST', credentials: 'same-origin', body: JSON.stringify({ query }) }),
 	);
 	expect(action.onComplete).toHaveBeenCalledOnce();
-	expect(f.replace).not.toHaveBeenCalled();
+	expect(f.popup.close).toHaveBeenCalledOnce();
 	expect(f.report).not.toHaveBeenCalled();
 });
 
-it('rejects a cross-origin login path without consuming the active return', async () => {
-	const f = fixture(query);
-	const pending = JSON.stringify({ state: 'fixture', flow: { purpose: 'login' } });
-	f.values.set(key, pending);
+it('ends a pending login after returning to the original page with the popup closed', async () => {
+	vi.useFakeTimers();
+	const f = fixture();
+	f.fetch.mockResolvedValueOnce(Response.json({ authorizationUrl }));
+	const action = { baseURL: basePath, signal: f.controller.signal, onComplete: vi.fn() };
+	const started = Promise.withResolvers<void>();
+	f.popup.location.assign.mockImplementationOnce(() => started.resolve());
+	const result = expect(signInWithOidc(action)).rejects.toThrow('OIDC_WINDOW_CLOSED');
+	await started.promise;
+	f.popup.closed = true;
+	f.hasFocus.mockReturnValue(false);
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(f.channels[0]?.close).not.toHaveBeenCalled();
+
+	f.hasFocus.mockReturnValue(true);
+	await vi.advanceTimersByTimeAsync(1000);
+	await result;
+	expect(f.fetch).toHaveBeenCalledOnce();
+	expect(action.onComplete).not.toHaveBeenCalled();
+	expect(f.channels[0]?.close).toHaveBeenCalledOnce();
+	expect(vi.getTimerCount()).toBe(0);
+});
+
+it('rejects a cross-origin login path before opening a popup', async () => {
+	const f = fixture();
 	const action = { baseURL: '//other.example/', signal: f.controller.signal, onComplete: vi.fn() };
-	await expect(resumeOidcSignIn(action, query)).rejects.toThrow('OIDC_LOGIN_FAILED');
-	expect(f.values.get(key)).toBe(pending);
+	await expect(signInWithOidc(action)).rejects.toThrow('OIDC_LOGIN_FAILED');
+	expect(f.open).not.toHaveBeenCalled();
 	expect(f.fetch).not.toHaveBeenCalled();
 	expect(action.onComplete).not.toHaveBeenCalled();
 });

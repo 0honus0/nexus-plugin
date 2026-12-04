@@ -53,11 +53,15 @@
 
 <style scoped>
 	.credentials-tile {
-		--tile-bg: light-dark(#eae5f2, #2d2738);
-		--tile-ink: light-dark(#3b3152, #eae5f5);
-		--tile-muted: light-dark(#61567a, #b6accb);
-		--tile-art: light-dark(#9585b5, #9a8ab8);
-		--tile-edge: color-mix(in srgb, var(--tile-ink) 13%, transparent);
+		--tile-bg: linear-gradient(
+			145deg,
+			color-mix(in srgb, var(--ui-app-violet) 14%, var(--ui-surface)),
+			color-mix(in srgb, var(--ui-app-violet) 24%, var(--ui-surface))
+		);
+		--tile-ink: var(--ui-text);
+		--tile-muted: color-mix(in srgb, var(--ui-text) 79%, var(--ui-app-violet));
+		--tile-art: var(--ui-app-violet);
+		--tile-edge: color-mix(in srgb, var(--tile-art) 31%, transparent);
 		--_padding: clamp(7px, 7cqmin, 20px);
 	}
 	.credentials-tile__layout {
@@ -133,12 +137,6 @@
 		inline-size: 100%;
 		block-size: 100%;
 	}
-	.credentials-tile[data-portrait] .credentials-tile__art {
-		inset-block-start: 53%;
-		inset-inline: auto max(3px, 5cqi);
-		inline-size: min(56cqi, 30cqb, 124px);
-		opacity: 0.26;
-	}
 	.credentials-tile__summary {
 		z-index: 1;
 		display: flex;
@@ -164,25 +162,64 @@
 		inline-size: 1em;
 		block-size: 1em;
 	}
+	.credentials-tile[data-portrait] .credentials-tile__layout {
+		padding-block: clamp(9px, 6cqb, 18px);
+	}
+	.credentials-tile[data-portrait] .credentials-tile__identity {
+		flex-wrap: wrap;
+		justify-content: flex-start;
+		text-align: start;
+	}
+	.credentials-tile[data-portrait] .credentials-tile__title {
+		font-size: clamp(11px, 12cqi, 16px);
+	}
+	.credentials-tile[data-portrait] .credentials-tile__art {
+		inset-block-start: 54%;
+		inset-inline-end: max(2px, 4cqi);
+		inline-size: min(60cqi, 28cqb, 122px);
+		opacity: 0.27;
+	}
+	.credentials-tile[data-portrait] .credentials-tile__summary {
+		flex-direction: column;
+		align-items: flex-start;
+		gap: clamp(5px, 4cqb, 10px);
+	}
+	.credentials-tile[data-portrait] .credentials-tile__item {
+		font-size: clamp(10px, 11cqi, 14px);
+	}
 	@container (max-width: 109px) {
-		.credentials-tile__full-title,
-		.credentials-tile__key-full {
+		.credentials-tile[data-portrait] .credentials-tile__layout {
+			padding-inline: clamp(6px, 9cqi, 10px);
+		}
+		.credentials-tile:not([data-portrait]) .credentials-tile__full-title,
+		.credentials-tile:not([data-portrait]) .credentials-tile__key-full {
 			display: none;
 		}
-		.credentials-tile__short-title,
-		.credentials-tile__key-short {
+		.credentials-tile:not([data-portrait]) .credentials-tile__short-title,
+		.credentials-tile:not([data-portrait]) .credentials-tile__key-short {
 			display: inline;
 		}
-		.credentials-tile__item > svg {
+		.credentials-tile:not([data-portrait]) .credentials-tile__item > svg {
 			display: none;
 		}
 	}
+	@container (max-width: 76px) {
+		.credentials-tile[data-portrait] .credentials-tile__full-title,
+		.credentials-tile[data-portrait] .credentials-tile__key-full,
+		.credentials-tile[data-portrait] .credentials-tile__item > svg {
+			display: none;
+		}
+		.credentials-tile[data-portrait] .credentials-tile__short-title,
+		.credentials-tile[data-portrait] .credentials-tile__key-short {
+			display: inline;
+		}
+	}
 	@container (max-width: 219px) and (min-height: 156px) {
-		.credentials-tile__summary {
+		.credentials-tile:not([data-portrait]) .credentials-tile__summary {
 			flex-direction: column;
 			align-items: flex-start;
 		}
-		.credentials-tile__item > svg {
+		.credentials-tile:not([data-portrait]) .credentials-tile__item > svg {
 			display: none;
 		}
 	}

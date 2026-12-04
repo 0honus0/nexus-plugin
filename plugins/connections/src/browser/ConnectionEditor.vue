@@ -13,7 +13,6 @@
 		connectionDefaults,
 		type Connection,
 		type ConnectionType,
-		type ConnectionEditorRequest,
 	} from '../shared/connection-types';
 	import { TestCredentialSchema, type SshRoute } from '../shared/ssh-route-types.js';
 	import { parseQuickAddress } from '../../../../shared/browser/connections/ssh-address.mjs';
@@ -28,7 +27,6 @@
 	const props = defineProps<{
 		connection?: Connection;
 		duplicate?: boolean;
-		reason?: ConnectionEditorRequest['reason'];
 		signal: AbortSignal;
 		view: PluginWindowApi;
 	}>();
@@ -353,7 +351,6 @@
 	<UiDialog
 		:open="!managing"
 		class="plugin-catalog-editor"
-		:description="reason === 'credential-required' ? t('credentialRequiredHint') : undefined"
 		:title="t(defaults && !duplicate ? 'edit' : 'add')"
 		:close-label="t('close')"
 		size="md"

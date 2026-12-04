@@ -104,7 +104,6 @@ test(
 			release.resolve();
 		}
 		await expect(tile.locator('.connections-tile__total strong')).toHaveText('3');
-		await expect(tile.locator('[data-type="ssh"] strong')).toHaveText('1');
 
 		await page.locator('.dock-reveal').evaluate((button: HTMLElement) => button.click());
 		await page.getByRole('button', { name: 'Edit desktop' }).click();
@@ -113,6 +112,7 @@ test(
 		const size = page.getByRole('dialog', { name: 'Tile size' });
 		await size.getByRole('button', { name: '2 × 1', exact: true }).click();
 		await size.getByRole('button', { name: 'Close application' }).click();
+		await expect(tile.locator('[data-type="ssh"] strong')).toHaveText('1');
 		const wideCountOffsets: number[][] = [];
 		for (const width of [2, 3]) {
 			if (width === 3) await tile.getByRole('button', { name: 'Move Connections' }).press('Shift+ArrowRight');

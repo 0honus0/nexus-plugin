@@ -24,19 +24,6 @@ const pendingAuthorizationKey = 'nexus.oidc.authorization';
 
 const LoginBasePathSchema = z.string().regex(/^\/api\/auth\/plugins\/[\w-]+\/oidc\/$/u);
 
-const PendingAuthorizationSchema = z.strictObject({
-	state: z.string().min(1),
-	flow: z.discriminatedUnion('purpose', [
-		z.strictObject({ purpose: z.literal('login') }),
-		z.strictObject({
-			purpose: z.literal('binding'),
-			transaction: OidcBindingAuthorizationSchema.shape.transaction,
-		}),
-	]),
-});
-
-type PendingAuthorization = z.output<typeof PendingAuthorizationSchema>;
-
 // A provider or reverse proxy may stop responding. Keep the UI's wait bounded
 // independently of the server's OIDC discovery/token-exchange timeout.
 export async function withOidcDeadline<T>(
@@ -92,91 +79,97 @@ function loginBasePath(baseURL: string) {
 	return base.pathname;
 }
 
-function readPendingAuthorization() {
-	const stored = sessionStorage.getItem(pendingAuthorizationKey);
-	if (stored !== null) {
-		try {
-			return PendingAuthorizationSchema.safeParse(JSON.parse(stored)).data;
-		} catch {
-			return undefined;
-		}
-	}
+function callbackChannel(state: string) {
+	return `nexus.oidc.authorization.${state}`;
 }
 
-function consumeCallback(pending: PendingAuthorization, query: string) {
-	const input = OidcFinishSchema.safeParse({ query });
-	if (!input.success || readState(new URLSearchParams(query)) !== pending.state)
-		throw new Error(pending.flow.purpose === 'login' ? 'OIDC_LOGIN_FAILED' : 'OIDC_BINDING_FAILED');
-	sessionStorage.removeItem(pendingAuthorizationKey);
-	return input.data;
-}
-
-function redirectToProvider(
+async function waitForPopupCallback(
+	popup: Window,
 	authorizationUrl: string,
-	flow: PendingAuthorization['flow'],
-	target: Pick<Window, 'location' | 'sessionStorage'>,
+	signal: AbortSignal,
+	setWaitingForProvider?: (waiting: boolean) => void,
 ) {
 	const state = readState(new URL(authorizationUrl).searchParams);
-	if (!state) throw new Error(flow.purpose === 'login' ? 'OIDC_LOGIN_FAILED' : 'OIDC_BINDING_FAILED');
-	target.sessionStorage.setItem(pendingAuthorizationKey, JSON.stringify({ state, flow }));
-	try {
-		target.location.assign(authorizationUrl);
-	} catch (cause) {
-		target.sessionStorage.removeItem(pendingAuthorizationKey);
-		throw cause;
-	}
-	return state;
-}
-
-function bindingChannelName(transaction: string) {
-	return `nexus.oidc.binding.${transaction}`;
-}
-
-async function waitForBindingCallback(channel: BroadcastChannel, state: string, signal: AbortSignal) {
+	if (!state) throw new Error('OIDC_OPERATION_FAILED');
+	const channel = new BroadcastChannel(callbackChannel(state));
 	const deadline = new AbortController();
 	const listeners = new AbortController();
 	const active = AbortSignal.any([signal, deadline.signal]);
-	const timer = setTimeout(() => deadline.abort(new Error('OIDC_BINDING_EXPIRED')), oidcFlowLifetime);
+	const timer = setTimeout(() => deadline.abort(new Error('OIDC_AUTHORIZATION_EXPIRED')), oidcFlowLifetime);
+	let waiting = false;
+	let closedOnReturn = false;
+	const closeCheck = setInterval(() => {
+		// A provider's COOP policy can make its window appear closed while it is still in use.
+		const closed = popup.closed && document.hasFocus();
+		if (closed && closedOnReturn) deadline.abort(new Error('OIDC_WINDOW_CLOSED'));
+		closedOnReturn = closed;
+	}, 500);
 	try {
 		active.throwIfAborted();
-		return await new Promise<string>((resolve, reject) => {
+		return await new Promise<z.output<typeof OidcFinishSchema>>((resolve, reject) => {
 			active.addEventListener('abort', () => reject(active.reason), { once: true, signal: listeners.signal });
 			channel.addEventListener(
 				'message',
 				({ data }) => {
 					const parsed = OidcFinishSchema.safeParse(data);
 					if (parsed.success && readState(new URLSearchParams(parsed.data.query)) === state)
-						resolve(parsed.data.query);
+						resolve(parsed.data);
 				},
 				{ signal: listeners.signal },
 			);
+			popup.sessionStorage.setItem(pendingAuthorizationKey, state);
+			try {
+				popup.location.assign(authorizationUrl);
+			} catch (cause) {
+				popup.sessionStorage.removeItem(pendingAuthorizationKey);
+				throw cause;
+			}
+			waiting = true;
+			setWaitingForProvider?.(true);
 		});
 	} finally {
 		clearTimeout(timer);
+		clearInterval(closeCheck);
 		listeners.abort();
+		channel.close();
+		if (waiting) setWaitingForProvider?.(false);
 	}
 }
 
-export async function signInWithOidc({ baseURL, signal }: AuthLoginActionApi) {
-	const origin = location.origin;
-	if (!OidcOriginSchema.safeParse(origin).success) throw new Error('OIDC_ORIGIN_MISMATCH');
-	const { authorizationUrl } = await postLogin(
-		loginBasePath(baseURL) + 'start',
-		OidcAuthorizationSchema,
-		{ origin },
-		signal,
-	);
+async function authorizeInPopup<Authorization extends { authorizationUrl: string }>(
+	signal: AbortSignal,
+	start: () => Promise<Authorization>,
+	setWaitingForProvider?: (waiting: boolean) => void,
+) {
 	signal.throwIfAborted();
-	redirectToProvider(authorizationUrl, { purpose: 'login' }, { location, sessionStorage });
+	const popup = window.open('about:blank', '_blank', 'popup,width=520,height=680');
+	if (!popup) throw new Error('OIDC_WINDOW_BLOCKED');
+	try {
+		popup.opener = null;
+		const authorization = await start();
+		signal.throwIfAborted();
+		if (popup.closed) throw new Error('OIDC_WINDOW_CLOSED');
+		const callback = await waitForPopupCallback(
+			popup,
+			authorization.authorizationUrl,
+			signal,
+			setWaitingForProvider,
+		);
+		signal.throwIfAborted();
+		return { authorization, callback };
+	} finally {
+		if (!popup.closed) popup.close();
+	}
 }
 
-export async function resumeOidcSignIn({ baseURL, signal, onComplete }: AuthLoginActionApi, query: string) {
-	signal.throwIfAborted();
+export async function signInWithOidc({ baseURL, signal, onComplete }: AuthLoginActionApi) {
+	const origin = location.origin;
+	if (!OidcOriginSchema.safeParse(origin).success) throw new Error('OIDC_ORIGIN_MISMATCH');
 	const path = loginBasePath(baseURL);
-	const pending = readPendingAuthorization();
-	if (pending?.flow.purpose !== 'login') throw new Error('OIDC_LOGIN_FAILED');
-	const input = consumeCallback(pending, query);
-	await postLogin(path + 'finish', EmptySchema, input, signal);
+	const { callback } = await authorizeInPopup(signal, () =>
+		postLogin(path + 'start', OidcAuthorizationSchema, { origin }, signal),
+	);
+	await postLogin(path + 'finish', EmptySchema, callback, signal);
 	signal.throwIfAborted();
 	await onComplete();
 }
@@ -189,60 +182,47 @@ export async function bindOidcAccount(
 	setWaitingForProvider: (waiting: boolean) => void,
 ) {
 	if (input.origin !== location.origin) throw new Error('OIDC_ORIGIN_MISMATCH');
-	signal.throwIfAborted();
-	const popup = window.open('about:blank', '_blank', 'popup');
-	if (!popup) throw new Error('OIDC_WINDOW_BLOCKED');
-	try {
-		popup.opener = null;
-		const { authorizationUrl, transaction } = await withOidcDeadline(signal, (active) =>
-			context.app.http.json('/binding/start', OidcBindingAuthorizationSchema, {
-				method: 'POST',
-				signal: active,
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify(input),
-			}),
-		);
-		signal.throwIfAborted();
-		if (popup.closed) throw new Error('OIDC_BINDING_FAILED');
-		const channel = new BroadcastChannel(bindingChannelName(transaction));
-		try {
-			const state = redirectToProvider(authorizationUrl, { purpose: 'binding', transaction }, popup);
-			setWaitingForProvider(true);
-			const query = await waitForBindingCallback(channel, state, signal);
-			signal.throwIfAborted();
-			setWaitingForProvider(false);
-			return await context.app.tasks.run(
-				(taskSignal) =>
-					withOidcDeadline(AbortSignal.any([signal, taskSignal]), (active) =>
-						context.app.http.json('/binding/finish', OidcStatusSchema, {
-							method: 'POST',
-							signal: active,
-							headers: { 'content-type': 'application/json' },
-							body: JSON.stringify({ transaction, query }),
-						}),
-					),
-				{ view },
-			);
-		} finally {
-			channel.close();
-		}
-	} finally {
-		if (!popup.closed) popup.close();
-	}
+	const { authorization, callback } = await authorizeInPopup(
+		signal,
+		() =>
+			withOidcDeadline(signal, (active) =>
+				context.app.http.json('/binding/start', OidcBindingAuthorizationSchema, {
+					method: 'POST',
+					signal: active,
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify(input),
+				}),
+			),
+		setWaitingForProvider,
+	);
+	return context.app.tasks.run(
+		(taskSignal) =>
+			withOidcDeadline(AbortSignal.any([signal, taskSignal]), (active) =>
+				context.app.http.json('/binding/finish', OidcStatusSchema, {
+					method: 'POST',
+					signal: active,
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ transaction: authorization.transaction, ...callback }),
+				}),
+			),
+		{ view },
+	);
 }
 
-export function finishOidcBindingCallback(context: PluginContextApi) {
-	if (location.pathname !== oidcCallbackPath) return;
-	const query = location.search;
+export function finishOidcPopupCallback(context: PluginContextApi) {
+	if (location.pathname !== oidcCallbackPath || !location.search) return;
 	try {
-		const pending = readPendingAuthorization();
-		if (pending?.flow.purpose !== 'binding') return;
-		history.replaceState(history.state, '', '/');
+		const state = sessionStorage.getItem(pendingAuthorizationKey);
+		if (!state) return;
+		const callback = OidcFinishSchema.safeParse({ query: location.search });
+		history.replaceState(history.state, '', oidcCallbackPath);
 		context.signal.throwIfAborted();
-		const input = consumeCallback(pending, query);
-		const channel = new BroadcastChannel(bindingChannelName(pending.flow.transaction));
+		if (!callback.success || readState(new URLSearchParams(callback.data.query)) !== state)
+			throw new Error('OIDC_OPERATION_FAILED');
+		sessionStorage.removeItem(pendingAuthorizationKey);
+		const channel = new BroadcastChannel(callbackChannel(state));
 		try {
-			channel.postMessage(input);
+			channel.postMessage(callback.data);
 		} finally {
 			channel.close();
 		}

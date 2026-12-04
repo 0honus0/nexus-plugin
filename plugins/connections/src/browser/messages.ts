@@ -21,8 +21,6 @@ export const messages = {
 
 			CONNECTIONS_PROXY_CREDENTIAL_INVALID: '代理需要密码类型的认证信息。',
 		},
-		credentialRequiredHint:
-			'此连接尚未关联认证信息，暂时无法连接。请在下方选择或新建认证信息并保存，再返回连接空间连接。',
 		credential: '认证信息',
 		noCredential: '暂不关联',
 		manageCredentials: '管理认证',
@@ -80,9 +78,7 @@ export const messages = {
 		deleteTitle: '删除连接',
 		deleteDescription: '确定删除「{name}」的连接配置？',
 		empty: '还没有连接',
-		emptyHint: '添加 SSH、RDP 或 VNC 连接，集中管理地址与标签。',
 		noResults: '没有匹配的连接',
-		noResultsHint: '尝试调整搜索内容、类型或标签筛选。',
 		copyName: '{name} 副本',
 		reload: '重新加载',
 		types: { ssh: 'SSH', rdp: 'RDP', vnc: 'VNC' },
@@ -156,8 +152,6 @@ export const messages = {
 
 			CONNECTIONS_PROXY_CREDENTIAL_INVALID: 'The proxy requires a password credential.',
 		},
-		credentialRequiredHint:
-			'This connection has no linked credential. Select or create a credential below and save, then return to Workspace to connect.',
 		credential: 'Credential',
 		noCredential: 'Not linked',
 		manageCredentials: 'Manage',
@@ -215,9 +209,7 @@ export const messages = {
 		deleteTitle: 'Delete connection',
 		deleteDescription: 'Delete the connection configuration “{name}”?',
 		empty: 'No connections yet',
-		emptyHint: 'Add SSH, RDP or VNC connections to organize addresses and tags.',
 		noResults: 'No matching connections',
-		noResultsHint: 'Try a different search, type or tag filter.',
 		copyName: '{name} copy',
 		reload: 'Reload',
 		types: { ssh: 'SSH', rdp: 'RDP', vnc: 'VNC' },

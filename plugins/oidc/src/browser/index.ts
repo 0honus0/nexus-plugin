@@ -3,7 +3,7 @@ import { ShieldCheck } from '@lucide/vue';
 import type { PluginModuleApi } from 'nexus-terminal/browser';
 import { defineAsyncComponent } from 'vue';
 import { messages, notices } from './messages.js';
-import { finishOidcBindingCallback, reportOidcFailure, resumeOidcSignIn, signInWithOidc } from './oidc-client-api.js';
+import { finishOidcPopupCallback, reportOidcFailure, signInWithOidc } from './oidc-client-api.js';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
 	context.app.log.registerMessages(notices);
@@ -36,17 +36,9 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 						reportOidcFailure(context, cause, action.signal);
 					}
 				},
-
-				async resume(action, query) {
-					try {
-						await resumeOidcSignIn(action, query);
-					} catch (cause) {
-						reportOidcFailure(context, cause, action.signal);
-					}
-				},
 			},
 		],
 	});
 	context.self.readiness.set({ state: 'ready' });
-	finishOidcBindingCallback(context);
+	finishOidcPopupCallback(context);
 };

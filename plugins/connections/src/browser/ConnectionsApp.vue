@@ -17,7 +17,7 @@
 	} from '@lucide/vue';
 	import { UiInput, UiButton, UiCard, UiEmptyState, UiDialog, UiSelect } from 'nexus-terminal/browser/ui';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
-	import { ConnectionTypeSchema, type Connection, type ConnectionEditorRequest } from '../shared/connection-types';
+	import { ConnectionTypeSchema, type Connection } from '../shared/connection-types';
 	import { useConnections } from './connections-view.js';
 	import { connectionAddress } from './connection-presentation';
 	import ConnectionEditor from './ConnectionEditor.vue';
@@ -52,7 +52,6 @@
 		editor = ref<{
 			connection?: Connection;
 			duplicate?: boolean;
-			reason?: ConnectionEditorRequest['reason'];
 		}>(),
 		pending = ref<Connection>(),
 		deleting = ref(false);
@@ -71,10 +70,7 @@
 
 			const connection = catalog.value.connections.find(({ id }) => id === request.connectionId);
 			client.clearEditorRequest(request);
-			if (connection)
-				editor.value = current
-					? { ...current, reason: request.reason }
-					: { connection, reason: request.reason };
+			if (connection && !current) editor.value = { connection };
 		},
 		{ immediate: true },
 	);
@@ -299,7 +295,6 @@
 				v-if="loaded && !entries.length"
 				:icon="catalog.connections.length ? Search : Server"
 				:title="t(catalog.connections.length ? 'noResults' : 'empty')"
-				:description="t(catalog.connections.length ? 'noResultsHint' : 'emptyHint')"
 			>
 				<UiButton v-if="!catalog.connections.length" tone="primary" appearance="solid" @click="editor = {}">
 					<template #leading><Plus :size="15" /></template>{{ t('add') }}
@@ -315,7 +310,6 @@
 		:key="editor.connection?.id ?? 'new'"
 		:connection="editor.connection"
 		:duplicate="editor.duplicate"
-		:reason="editor.reason"
 		:signal="signal"
 		:view="view"
 		@close="editor = undefined"

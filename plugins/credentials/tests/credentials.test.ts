@@ -105,29 +105,37 @@ test(
 		await expect(app.getByText('Renamed fixture')).toBeVisible();
 		assert.ok(catalogRequests > 0);
 		await expect(app.getByText('SSH key fixture')).toBeVisible();
-		for (const [name, type] of [
-			['Renamed fixture', 'Password'],
-			['SSH key fixture', 'Private key'],
+		for (const [name, type, icon] of [
+			['Renamed fixture', 'Password', 'lock-keyhole'],
+			['SSH key fixture', 'Private key', 'key-round'],
 		]) {
 			const card = app.locator('.credentials-card').filter({ hasText: name });
-			const label = card.locator('.ui-card__title-line').getByText(type, { exact: true });
-			const edit = card.getByRole('button', { name: 'Edit credential · ' + name, exact: true });
-			await expect(label).toHaveCount(1);
+			const edit = card.getByRole('button', { name: `Edit credential · ${name} · ${type}`, exact: true });
+			await expect(card.locator(`.ui-card__icon svg.lucide-${icon}`)).toBeVisible();
+			await expect(card.getByText(type, { exact: true })).toHaveCount(0);
 			await expect(card.getByRole('button', { name: 'Delete · ' + name, exact: true })).toBeVisible();
-			await expect(card.locator('.ui-card__description')).toBeVisible();
+			await expect(card.locator('dt')).toHaveText(['Username:', 'Updated:']);
+			await expect(card.locator('.credentials-card__username')).toHaveText('owner');
+			await expect(card.locator('.credentials-card__updated')).toHaveText(/^\d{2}\/\d{2}\/\d{4}$/u);
 			await edit.click();
 			const editor = page.getByRole('dialog', { name: 'Edit credential', exact: true });
 			await expect(editor.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(name);
 			await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
 		}
 
-		const badgeColor = (kind: string) =>
+		const iconColor = (kind: string) =>
 			app
-				.locator(`.credentials-card[data-type="${kind}"] .credentials-type`)
+				.locator(`.credentials-card[data-type="${kind}"] .ui-card__icon`)
 				.first()
-				.evaluate((badge) => getComputedStyle(badge).color);
+				.evaluate((icon) => getComputedStyle(icon).color);
 
-		expect(await badgeColor('password')).not.toBe(await badgeColor('privateKey'));
+		expect(await iconColor('password')).not.toBe(await iconColor('privateKey'));
+		const refresh = app
+			.locator('[data-ui="input"]')
+			.getByRole('button', { name: 'Refresh credentials', exact: true });
+		const initialRequests = catalogRequests;
+		await refresh.click();
+		await expect.poll(() => catalogRequests).toBeGreaterThan(initialRequests);
 
 		const addCredential = app.getByRole('button', { name: 'Add credential', exact: true });
 		await expect(addCredential).toHaveAttribute('title', 'Add credential');

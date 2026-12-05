@@ -292,9 +292,12 @@ it.skipIf(!process.env.NEXUS_TEST_NATIVE_IMAGE)(
 		const failedArchive = center
 			.locator('.workspace-transfer-task[data-state="failed"]')
 			.filter({ hasText: 'qa.tar.gz' });
-		await failedArchive.getByRole('button', { name: 'qa.tar.gz', exact: true }).click();
-		await browserExpect(failedArchive).toContainText('The destination already exists.');
+		await failedArchive.getByRole('button', { name: 'View issue', exact: true }).click();
+		const archiveIssue = page.getByRole('dialog', { name: 'View issue', exact: true });
+		await browserExpect(archiveIssue).toContainText('The destination already exists.');
 		expect((await docker('cat', directory + '/output/source.txt')).stdout).toBe('keep existing');
+		await archiveIssue.press('Escape');
+		await browserExpect(archiveIssue).toHaveCount(0);
 		await center.getByRole('button', { name: 'Collapse', exact: true }).click();
 		await file('qa.tar.gz').click({ button: 'right' });
 		await page.getByRole('menuitem', { name: 'Extract to…', exact: true }).click();

@@ -3,7 +3,8 @@ import type { FileManagerI18n } from '../file-manager-i18n';
 import { fileErrors } from '../files/file-messages';
 
 export function hasTransferIssue(task: TransferTask): boolean {
-	return task.state === 'failed' || task.state === 'unknown' || task.state === 'conflict';
+	// Upload conflicts get their action from the browser's pending decision.
+	return task.state === 'failed' || task.state === 'unknown';
 }
 
 export function transferIssueReason(task: TransferTask, i18n: FileManagerI18n): string {

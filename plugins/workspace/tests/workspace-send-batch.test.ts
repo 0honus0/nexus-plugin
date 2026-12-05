@@ -171,10 +171,30 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 	await vi.waitFor(async () => expect(await readFile(join(source, 'fresh.txt'), 'utf8')).toBe('new bytes'));
 	expect(await readFile(join(source, 'occupied-a.txt'), 'utf8')).toBe('keep A');
 	expect(await readFile(join(source, 'occupied-b.txt'), 'utf8')).toBe('keep B');
-	await upload.setInputFiles([
-		{ name: 'occupied-a.txt', mimeType: 'text/plain', buffer: Buffer.from('overwrite next batch') },
-	]);
-	await center.getByRole('button', { name: 'View issue', exact: true }).click();
+	const releaseUploadConflict = Promise.withResolvers<void>();
+	await page.route(
+		(url) => url.pathname.endsWith('/file') && url.searchParams.get('path') === '/occupied-a.txt',
+		async (route) => {
+			if (route.request().method() !== 'PUT') return route.fallback();
+			const response = await route.fetch();
+			if (response.status() === 409) await releaseUploadConflict.promise;
+			await route.fulfill({ response });
+		},
+	);
+	const conflictingUpload = center
+		.locator('.workspace-transfer-task[data-state="conflict"]')
+		.filter({ hasText: 'occupied-a.txt' });
+	const viewUploadIssue = conflictingUpload.getByRole('button', { name: 'View issue', exact: true });
+	try {
+		await upload.setInputFiles([
+			{ name: 'occupied-a.txt', mimeType: 'text/plain', buffer: Buffer.from('overwrite next batch') },
+		]);
+		await browserExpect(conflictingUpload).toBeVisible();
+		await browserExpect(viewUploadIssue).toHaveCount(0);
+	} finally {
+		releaseUploadConflict.resolve();
+	}
+	await viewUploadIssue.click();
 	await browserExpect(conflict).toBeVisible();
 	await browserExpect(conflict.getByRole('checkbox')).not.toBeChecked();
 	await conflict.getByRole('button', { name: 'Overwrite', exact: true }).click();

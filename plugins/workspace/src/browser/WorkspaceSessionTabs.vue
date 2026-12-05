@@ -17,10 +17,7 @@
 		terminalPane: typeof SessionPane;
 	}>();
 	const hosts = computed(() => new Map(props.connections.map(({ id, host }) => [id, host])));
-	const emit = defineEmits<{
-		busy: [id: string, value: boolean];
-		attachment: [id: string, value: AttachmentStatus];
-	}>();
+	const emit = defineEmits<{ attachment: [id: string, value: AttachmentStatus] }>();
 
 	provideWorkspaceDisplay();
 </script>
@@ -41,7 +38,6 @@
 			:ctx="ctx"
 			:view="view"
 			:i18n="i18n"
-			@busy="(value) => emit('busy', tab.id, value)"
 			@attachment="(value) => emit('attachment', tab.id, value)"
 		/>
 	</div>

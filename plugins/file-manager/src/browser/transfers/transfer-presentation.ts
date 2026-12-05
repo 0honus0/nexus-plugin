@@ -1,4 +1,47 @@
 import { isTransferFinished, type TransferTask } from '../../shared/workspace-transfer-types';
+import type { FileManagerI18n } from '../file-manager-i18n';
+import { fileErrors } from '../files/file-messages';
+
+export function hasTransferIssue(task: TransferTask): boolean {
+	return task.state === 'failed' || task.state === 'unknown' || task.state === 'conflict';
+}
+
+export function transferIssueReason(task: TransferTask, i18n: FileManagerI18n): string {
+	const messages: Record<string, string> = fileErrors[i18n.language.value];
+	const code = task.error?.code;
+	return (
+		(code === undefined ? undefined : messages[String(code)]) ??
+		i18n.t(task.state === 'unknown' ? 'transferCenter.unknown' : 'transferCenter.states.' + task.state)
+	);
+}
+
+export function transferPaths(task: TransferTask, { t, n }: FileManagerI18n) {
+	const { kind, label, paths, destinationPath } = task;
+	const singlePath = paths.length === 1 ? paths[0] : undefined;
+	const selection = paths.length > 1 ? t('transferCenter.entries', { count: n(paths.length) }) : undefined;
+	// Upload records store the remote output paths.
+	if (kind === 'upload') {
+		return { from: singlePath ? label : (selection ?? ''), to: singlePath || destinationPath };
+	}
+
+	let from = singlePath ?? '';
+	if (selection) {
+		const directories = new Set(
+			paths.map((path) => {
+				const entry = path.replace(/\/+$/u, '');
+				return entry.slice(0, entry.lastIndexOf('/') + 1);
+			}),
+		);
+		const [directory] = directories;
+		from = directories.size === 1 && directory ? directory : selection;
+	}
+	if (kind === 'download') return { from, to: label };
+	if ((kind === 'copy' || kind === 'move') && singlePath && destinationPath) {
+		const name = singlePath.replace(/\/+$/u, '').split('/').pop();
+		if (name) return { from, to: destinationPath.replace(/\/+$/u, '') + '/' + name };
+	}
+	return { from, to: destinationPath };
+}
 
 /** Group a browser upload batch before selecting active/history, so completed members
  * still contribute to its denominator and the progress never resets mid-batch.

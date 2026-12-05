@@ -55,6 +55,11 @@ it('does not reopen a closed owner when the old session finishes releasing', asy
 	const f = fixture();
 	try {
 		await f.connect();
+		f.window.setPanelBusy('tab', f.session.id, true);
+		f.window.setPanelBusy('tab', 'retired-session', false);
+		expect(f.window.hasPendingOperations()).toBe(true);
+		expect(f.window.hasPendingOperations('tab')).toBe(true);
+		expect(f.window.hasPendingOperations('another-tab')).toBe(false);
 		f.sockets[0].onDisconnected?.(f.peer, new CloseEvent('close', { code: 1006 }));
 		const releasing = Promise.withResolvers<void>();
 		f.release.mockReturnValueOnce(releasing.promise);
@@ -64,6 +69,7 @@ it('does not reopen a closed owner when the old session finishes releasing', asy
 		releasing.resolve();
 		await retry;
 		expect(f.window.get('tab')).toBeUndefined();
+		expect(f.window.hasPendingOperations()).toBe(false);
 		expect(f.dial).toHaveBeenCalledOnce();
 		expect(f.release).toHaveBeenCalledOnce();
 		expect(f.report).not.toHaveBeenCalled();
@@ -97,6 +103,7 @@ it('keeps preview operations attached to the file session and cancels them when 
 		const entry = { kind: 'file', name: 'readme', path: '/readme', size: 5, modifiedAt: 0, mode: 0o644 } as const;
 		expect(f.window.openFile('tab', f.session.id, entry, 'reuse')).toBe(true);
 		const [[file]] = f.preview.mock.calls;
+		expect(file).toMatchObject({ connectionName: f.session.name, path: entry.path, sessionId: f.session.id });
 		const editorSignal = new AbortController().signal;
 		expect(new TextDecoder().decode(await file.read(100, editorSignal))).toBe('hello');
 		const [, options] = f.request.mock.calls[0];

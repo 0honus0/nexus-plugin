@@ -137,17 +137,45 @@ test('packaged desktop registers a launcher and opens the saved VNC profile', { 
 	await expect(method.getByRole('button', { name: 'Native' })).toHaveAttribute('aria-pressed', 'true');
 	await expect(method.getByRole('button', { name: 'Guacd', exact: true })).toBeDisabled();
 	const search = desktop.getByRole('searchbox', { name: 'Search name or address' });
+	const initialViewport = page.viewportSize();
+	assert.ok(initialViewport);
+	try {
+		for (const width of [320, 390]) {
+			await page.setViewportSize({ width, height: 740 });
+			await expect
+				.poll(() =>
+					desktop.locator('.remote-desktop-setup__toolbar').evaluate((element) => {
+						const search = element.querySelector('[data-ui="input"]')!.getBoundingClientRect();
+						const mode = element.querySelector('.remote-desktop-mode')!.getBoundingClientRect();
+						const [guacd, native] = [...element.querySelectorAll('.remote-desktop-mode button')].map(
+							(button) => button.getBoundingClientRect(),
+						);
+						return (
+							search.bottom <= mode.top && search.width === mode.width && guacd?.width === native?.width
+						);
+					}),
+				)
+				.toBe(true);
+		}
+	} finally {
+		await page.setViewportSize(initialViewport);
+	}
 	await search.fill('EXAMPLE.test:5900');
 	await expect(connect).toBeVisible();
-	const tagFilter = desktop.getByRole('combobox', { name: 'Filter by tag' });
-	await tagFilter.click();
-	await page.getByRole('option', { name: 'Review', exact: true }).click();
+	await expect(desktop.getByRole('combobox', { name: 'Filter by tag' })).toHaveCount(0);
+	const heading = desktop.locator('.connection-group__heading').filter({ hasText: 'Review' });
+	await search.clear();
+	await expect(heading).toHaveAttribute('aria-expanded', 'true');
+	await heading.click();
+	await expect(connect).toHaveCount(0);
+	await search.fill('Review');
 	await expect(connect).toBeVisible();
-	await tagFilter.click();
-	await page.getByRole('option', { name: 'Untagged', exact: true }).click();
+	await search.fill('unmatched host');
 	await expect(connect).toHaveCount(0);
 	await expect(add).toHaveCount(0);
-	await desktop.getByRole('button', { name: 'Clear filters' }).click();
+	await desktop.getByRole('button', { name: 'Clear search' }).click();
+	await expect(heading).toHaveAttribute('aria-expanded', 'false');
+	await heading.click();
 	await expect(connect).toBeVisible();
 	const savedDisplay = { width: 918, height: 492, dpi: 96 };
 	await page.evaluate(

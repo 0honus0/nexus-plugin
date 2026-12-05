@@ -4,7 +4,6 @@ import { Monitor } from '@lucide/vue';
 import type { PluginModuleApi, PluginWindowApi, PluginWindowProps } from 'nexus-terminal/browser';
 import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
-import RemoteDesktopTile from './RemoteDesktopTile.vue';
 import { messages } from './messages';
 import './desktop.css';
 
@@ -62,7 +61,6 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 
 				icon: Monitor,
 				component,
-				tile: { component: RemoteDesktopTile, showAtIconSize: true },
 				multipleWindows: true,
 				defaultWindowSize: { width: 1080, height: 720 },
 				scrollMode: 'content',

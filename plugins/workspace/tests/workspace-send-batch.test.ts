@@ -136,7 +136,7 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 		['Missing destination', missingSsh, 'Failed'],
 	] as const) {
 		await results.getByRole('button', { name: 'Verify server identity · ' + name, exact: true }).click();
-		await browserExpect(identity.getByText(ssh.fingerprint, { exact: true })).toBeVisible();
+		await browserExpect(identity.getByLabel(ssh.fingerprint, { exact: true })).toBeVisible();
 		await identity.getByRole('button', { name: 'Trust and connect', exact: true }).click();
 		await browserExpect(identity).toHaveCount(0);
 		await browserExpect(results.getByRole('listitem').filter({ hasText: name })).toContainText(state);
@@ -163,6 +163,7 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 		{ name: 'fresh.txt', mimeType: 'text/plain', buffer: Buffer.from('new bytes') },
 	]);
 	const conflict = page.getByRole('dialog', { name: 'File already exists', exact: true });
+	await center.getByRole('button', { name: 'View issue', exact: true }).click();
 	await browserExpect(conflict).toBeVisible();
 	await conflict.getByRole('checkbox', { name: 'Apply this choice to remaining conflicts in this batch' }).check();
 	await conflict.getByRole('button', { name: 'Skip', exact: true }).click();
@@ -173,6 +174,7 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 	await upload.setInputFiles([
 		{ name: 'occupied-a.txt', mimeType: 'text/plain', buffer: Buffer.from('overwrite next batch') },
 	]);
+	await center.getByRole('button', { name: 'View issue', exact: true }).click();
 	await browserExpect(conflict).toBeVisible();
 	await browserExpect(conflict.getByRole('checkbox')).not.toBeChecked();
 	await conflict.getByRole('button', { name: 'Overwrite', exact: true }).click();
@@ -200,7 +202,7 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 	const batchB = await enqueue('stop-b.txt', ['First saved host']);
 	try {
 		await vi.waitFor(() => expect(blocked).toBeGreaterThanOrEqual(3), { timeout: 12_000 });
-		await workspace.getByRole('button', { name: 'Transfers', exact: true }).click();
+		await browserExpect(center).toBeVisible();
 		await center.getByRole('tab', { name: 'Active', exact: true }).click();
 		await center.getByRole('button', { name: 'stop-a.txt', exact: true }).click();
 		const cancel = page.getByRole('dialog', { name: 'Cancel transfer?', exact: true });

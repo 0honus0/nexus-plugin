@@ -13,7 +13,7 @@
 		ctx: PluginContextApi;
 		terminalAvailable: boolean;
 	}>();
-	const emit = defineEmits<{ busy: [value: boolean]; fileOpened: [] }>();
+	const emit = defineEmits<{ fileOpened: [] }>();
 	const files = useWorkspaceFileWindow();
 	const presentation = inject(panePresentationKey);
 	const scale = computed(() => presentation?.scales.files ?? presentation?.defaultScale('files'));
@@ -57,7 +57,6 @@
 		:scale="scale"
 		:terminal-directory="terminalAvailable ? terminalDirectory : undefined"
 		@scale="setScale"
-		@busy="emit('busy', $event)"
 		@file-opened="emit('fileOpened')"
 	/>
 </template>

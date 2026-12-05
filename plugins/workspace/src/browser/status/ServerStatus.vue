@@ -284,7 +284,7 @@
 						v-if="host"
 						type="button"
 						class="live-state host-button status-touch-target"
-						:title="t('monitor.copyHost')"
+						:data-ui-tooltip="t('monitor.copyHost')"
 						:aria-label="t('monitor.copyHost') + ': ' + host"
 						@click="copyHost"
 					>
@@ -351,7 +351,7 @@
 							:style="{ '--metric-accent': metric.color, '--metric-value': `${metric.percent}%` }"
 							:aria-label="metricAriaLabel(metric)"
 							:aria-pressed="selectedMetric === metric.key"
-							:title="metricAriaLabel(metric)"
+							:data-ui-tooltip="metricAriaLabel(metric)"
 							@click="selectMetric(metric.key)"
 						>
 							<span class="metric-icon"><component :is="metric.icon" /></span>
@@ -386,7 +386,7 @@
 							:style="{ '--metric-accent': metricColors.network }"
 							:aria-label="`${t('monitor.network')} ↑ ${formatStatusRate(monitor.current.value.netTxRate)} ↓ ${formatStatusRate(monitor.current.value.netRxRate)}`"
 							:aria-pressed="selectedMetric === 'network'"
-							:title="`${t('monitor.network')} ↑ ${formatStatusRate(monitor.current.value.netTxRate)} ↓ ${formatStatusRate(monitor.current.value.netRxRate)}`"
+							:data-ui-tooltip="`${t('monitor.network')} ↑ ${formatStatusRate(monitor.current.value.netTxRate)} ↓ ${formatStatusRate(monitor.current.value.netRxRate)}`"
 							@click="selectMetric('network')"
 						>
 							<span class="metric-icon"><Activity aria-hidden="true" /></span>

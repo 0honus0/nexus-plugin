@@ -112,12 +112,6 @@
 		--workspace-control-height: 29px;
 		padding-block: 5px;
 	}
-	.workspace-tool-sheet .workspace-file-upload-label {
-		display: none;
-	}
-	.workspace-tool-sheet .workspace-file-tools .workspace-file-upload {
-		--ui-button-padding-inline: 0px;
-	}
 }
 
 /* Terminal chrome is deliberately frameless; keyboard focus remains visible on controls. */

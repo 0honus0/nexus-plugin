@@ -71,6 +71,7 @@
 					:id="id"
 					:model-value="String(route.port || '')"
 					type="number"
+					inputmode="numeric"
 					required
 					min="1"
 					max="65535"

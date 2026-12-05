@@ -38,7 +38,7 @@
 	import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 	import JsonWorker from 'monaco-editor/language/json/json.worker?worker';
 	import { nextTick, onMounted, onScopeDispose, useTemplateRef, watch } from 'vue';
-	import { useMutationObserver, useResizeObserver } from '@vueuse/core';
+	import { useEventListener, useMutationObserver, useResizeObserver } from '@vueuse/core';
 	import type { EditorSettings } from './editor-preferences.js';
 
 	const props = defineProps<{
@@ -58,6 +58,7 @@
 	let instance: editor.IStandaloneCodeEditor | undefined;
 	let model: editor.ITextModel | undefined;
 	let restore = true;
+	let pinch = false;
 
 	const environment = globalThis as typeof globalThis & { MonacoEnvironment?: Environment };
 
@@ -92,6 +93,26 @@
 
 	useResizeObserver(host, layout);
 
+	useEventListener(
+		host,
+		'touchstart',
+		(event) => {
+			pinch = event.touches.length > 1;
+			const focused = document.activeElement;
+			if (pinch && focused instanceof HTMLElement && host.value?.contains(focused)) focused.blur();
+		},
+		{ capture: true, passive: true },
+	);
+	// Monaco delivers these gestures after the native touch event, including the last finger of a pinch.
+	useEventListener(
+		host,
+		['-monaco-gesturetap', '-monaco-gesturechange', '-monaco-gesturecontextmenu'],
+		(event) => {
+			if (pinch) event.stopImmediatePropagation();
+		},
+		{ capture: true },
+	);
+
 	onMounted(() => {
 		environment.MonacoEnvironment = {
 			...environment.MonacoEnvironment,
@@ -106,7 +127,9 @@
 			theme: editorTheme(),
 			readOnly: props.readOnly,
 			wrappingIndent: 'same',
-			lineNumbersMinChars: 3,
+			glyphMargin: false,
+			lineNumbersMinChars: 2,
+			lineDecorationsWidth: 4,
 			showFoldingControls: 'always',
 			guides: { bracketPairs: 'active', highlightActiveIndentation: true },
 			stickyScroll: { enabled: true },

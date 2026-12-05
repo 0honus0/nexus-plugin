@@ -19,7 +19,6 @@ export interface PresentationContext {
 	transport: SessionTransport;
 	recovery: SshRecovery;
 	input: TerminalInput;
-	busy(value: boolean): void;
 }
 
 export interface PresentationProfile {

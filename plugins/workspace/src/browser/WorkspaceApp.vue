@@ -1,7 +1,7 @@
 <script setup lang="ts">
 	import { useWindowSize } from '@vueuse/core';
 	import { Terminal, Home, Pause, Play, ArrowDownUp } from '@lucide/vue';
-	import { UiButton, UiDialog, UiField, UiInput } from 'nexus-terminal/browser/ui';
+	import { UiButton, UiDialog, UiField, UiInput, UiTransition } from 'nexus-terminal/browser/ui';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
 	import type { WorkspaceI18n } from './workspace-i18n';
@@ -76,7 +76,6 @@
 		renameSuspended,
 		exportSuspended,
 		host,
-		busySessions,
 		confirmOpen,
 		answer,
 		manage,
@@ -90,7 +89,7 @@
 	} = useWorkspaceSessions({
 		...props,
 
-		hasTransfers: (id) => fileWindow.value?.hasTransfers(id) ?? false,
+		hasPendingFiles: (id) => fileWindow.value?.hasPendingOperations(id) ?? false,
 
 		prepareSuspend: layouts.prepareSuspend,
 	});
@@ -292,7 +291,7 @@
 	);
 </script>
 <template>
-	<section class="workspace-app" data-ui-selection="none">
+	<section class="workspace-app workspace-connection-view" data-ui-selection="none">
 		<WorkspaceHome
 			v-show="active === 'home'"
 			:connections="savedConnections"
@@ -325,18 +324,19 @@
 				</section>
 			</template>
 		</WorkspaceHome>
-		<div v-if="sessionsOpened" v-show="active !== 'home'" class="workspace-sessions">
-			<WorkspaceSessionTabs
-				:tabs="tabs"
-				:active="active"
-				:connections="savedConnections"
-				:ctx="ctx"
-				:view="view"
-				:i18n="i18n"
-				@busy="(id, value) => (busySessions[id] = value)"
-				@attachment="(id, value) => (attachment[id] = value)"
-			/>
-		</div>
+		<UiTransition preset="fade" :appear="false">
+			<div v-if="sessionsOpened" v-show="active !== 'home'" class="workspace-sessions">
+				<WorkspaceSessionTabs
+					:tabs="tabs"
+					:active="active"
+					:connections="savedConnections"
+					:ctx="ctx"
+					:view="view"
+					:i18n="i18n"
+					@attachment="(id, value) => (attachment[id] = value)"
+				/>
+			</div>
+		</UiTransition>
 	</section>
 
 	<component v-if="fileWindow" :is="fileWindow.transferCenter" :narrow="narrowTransfers" />

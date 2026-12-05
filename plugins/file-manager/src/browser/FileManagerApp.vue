@@ -1,17 +1,19 @@
 <script setup lang="ts">
-	import { computed, onScopeDispose, ref, watch } from 'vue';
+	import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
 	import { useWindowSize } from '@vueuse/core';
 	import { ArrowDownUp, FolderOpen, Home } from '@lucide/vue';
-	import { UiButton, UiDialog } from 'nexus-terminal/browser/ui';
+	import { UiButton, UiDialog, UiTransition } from 'nexus-terminal/browser/ui';
 	import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 	import ConnectionDirectory from '../../../../shared/browser/connections/ConnectionDirectory.vue';
 	import CreateSshConnection from '../../../../shared/browser/connections/CreateSshConnection.vue';
+	import SshHostTrust from '../../../../shared/browser/connections/SshHostTrust.vue';
 	import { WorkspaceClient } from './workspace-client.js';
+	import { WorkspaceModuleError } from './workspace-error.js';
 	import { workspaceUuid } from './workspace-uuid.js';
 	import type { FileManagerI18n } from './file-manager-i18n.js';
-	import type { FileManagerApi } from './file-manager-api.js';
+	import type { FileManagerWindow } from './file-manager-window.js';
 
 	const props = defineProps<{
 		context: PluginContextApi;
@@ -19,9 +21,9 @@
 		i18n: FileManagerI18n;
 		connections?: ConnectionsClientApi;
 		credentials?: CredentialsClientApi;
-		api: FileManagerApi;
+		files: FileManagerWindow;
 	}>();
-	const files = props.api.bindWindow(props.view);
+	const { files } = props;
 	const { t } = props.i18n;
 	const { width } = useWindowSize();
 	const client = new WorkspaceClient(props.context, props.view.signal);
@@ -30,8 +32,9 @@
 	const createOpen = ref(false);
 	const failed = ref(false);
 	const tabs = ref<{ id: string; label: string }[]>([]);
+	const pending = shallowRef<{ id: string; connectionId: string; label: string }>();
+	const opening = computed(() => pending.value && files.get(pending.value.id));
 	const confirmOpen = ref(false);
-	const panelBusy = new Set<string>();
 	let answerClose: ((accepted: boolean) => void) | undefined;
 	let lastTab = '';
 	const saved = computed(
@@ -56,19 +59,43 @@
 	}
 
 	function connect(connectionId: string): void {
+		if (pending.value) {
+			if (pending.value.connectionId === connectionId) cancelOpening();
+			return;
+		}
 		const profile = saved.value.find(({ id }) => id === connectionId);
 		if (!profile) return;
 		if (!profile.credentialId) {
-			void props.connections
-				?.openEditor({ connectionId, reason: 'credential-required' }, props.view.signal)
-				.catch(report);
+			report(new WorkspaceModuleError('WORKSPACE_CREDENTIAL_REQUIRED'));
 			return;
 		}
 		const id = workspaceUuid();
-		tabs.value.push({ id, label: profile.name });
+		pending.value = { id, connectionId, label: profile.name };
 		files.openSession(id, connectionId);
-		active.value = lastTab = id;
 	}
+
+	function cancelOpening(): void {
+		const attempt = pending.value;
+		if (!attempt) return;
+		pending.value = undefined;
+		void files.closeSession(attempt.id);
+	}
+
+	watch(
+		() => opening.value?.state,
+		(state) => {
+			if (state === 'disconnected') {
+				if (opening.value?.session) report(new WorkspaceModuleError('WORKSPACE_SESSION_DISCONNECTED'));
+				cancelOpening();
+				return;
+			}
+			if (state !== 'connected' || !pending.value) return;
+			const { id, label } = pending.value;
+			pending.value = undefined;
+			tabs.value.push({ id, label });
+			if (active.value === 'home') active.value = lastTab = id;
+		},
+	);
 
 	function created(connection: Connection, connectNow: boolean): void {
 		createOpen.value = false;
@@ -76,7 +103,7 @@
 	}
 
 	function confirmClose(id?: string): Promise<boolean> {
-		if (!files.hasTransfers(id) && (id ? !panelBusy.has(id) : !panelBusy.size)) return Promise.resolve(true);
+		if (!files.hasPendingOperations(id)) return Promise.resolve(true);
 		if (answerClose) return Promise.resolve(false);
 		confirmOpen.value = true;
 		return new Promise((resolve) => (answerClose = resolve));
@@ -97,7 +124,6 @@
 		const position = tabs.value.findIndex((tab) => tab.id === id);
 		if (position < 0) return;
 		tabs.value.splice(position, 1);
-		panelBusy.delete(id);
 		if (active.value === id) active.value = tabs.value[position]?.id ?? tabs.value.at(-1)?.id ?? 'home';
 		void files.closeSession(id);
 	}
@@ -151,7 +177,7 @@
 </script>
 
 <template>
-	<section class="workspace-app file-manager-app" data-ui-selection="none">
+	<section class="workspace-app workspace-connection-view file-manager-app" data-ui-selection="none">
 		<ConnectionDirectory
 			v-show="active === 'home'"
 			:connections="saved"
@@ -159,8 +185,8 @@
 			:desktop-available="false"
 			:connections-loaded="connections?.loaded.value ?? false"
 			:connections-read-failed="failed"
-			:connecting="false"
-			selected=""
+			:connecting="opening?.state === 'opening'"
+			:selected="pending?.connectionId ?? ''"
 			:i18n="i18n"
 			files-only
 			@connect="connect($event)"
@@ -168,23 +194,26 @@
 			@manage="connections?.openManager()"
 			@retry="refresh"
 		/>
-		<div v-show="active !== 'home'" class="workspace-sessions">
-			<div
-				v-for="tab in tabs"
-				v-show="active === tab.id"
-				:key="tab.id"
-				class="workspace-tab-panel workspace-files-session"
-			>
-				<component
-					:is="files.panel"
-					:owner-id="tab.id"
-					:active="active === tab.id"
-					files-only
-					@busy="(value: boolean) => (value ? panelBusy.add(tab.id) : panelBusy.delete(tab.id))"
-				/>
+		<UiTransition preset="fade" :appear="false">
+			<div v-show="active !== 'home'" class="workspace-sessions">
+				<div
+					v-for="tab in tabs"
+					v-show="active === tab.id"
+					:key="tab.id"
+					class="workspace-tab-panel workspace-files-session"
+				>
+					<component :is="files.panel" :owner-id="tab.id" :active="active === tab.id" files-only />
+				</div>
 			</div>
-		</div>
+		</UiTransition>
 	</section>
+	<SshHostTrust
+		:host="opening?.host"
+		:busy="opening?.state === 'opening'"
+		:i18n="i18n"
+		@confirm="pending && files.confirm(pending.id)"
+		@cancel="cancelOpening"
+	/>
 	<component :is="files.transferCenter" :narrow="width < 800" />
 	<CreateSshConnection
 		v-model:open="createOpen"

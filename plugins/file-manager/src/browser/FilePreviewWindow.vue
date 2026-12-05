@@ -33,6 +33,8 @@
 	const visible = computed(() => props.view.state.value.mode !== 'minimized');
 	const focused = computed(() => visible.value && props.view.state.value.focused);
 	const editorSettingsOpen = ref(false);
+	const locationOpen = ref(false);
+	const activeFile = computed(() => props.tabs.find((tab) => tab.id === active.value)?.file);
 	const settings = props.editorPreferences.value;
 	const fontFamily = ref(settings.value.fontFamily);
 	const fontSizes = Array.from({ length: 33 }, (_, i) => ({ value: String(i + 8), label: i + 8 + ' px' }));
@@ -170,6 +172,7 @@
 				(event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') ||
 				props.tabs.length < 2 ||
 				discardTarget.value ||
+				locationOpen.value ||
 				editorSettingsOpen.value
 			)
 				return;
@@ -225,6 +228,7 @@
 				:editor-settings="settings"
 				:class="{ 'file-preview-window__persistent': keepsViewport(tab) }"
 				:inert="keepsViewport(tab) && tab.id !== active ? true : undefined"
+				@location="locationOpen = true"
 				@open="emit('open', $event)"
 			/>
 		</template>
@@ -237,6 +241,20 @@
 			:label="copy.previewStatus.loading"
 		/>
 		<p v-if="!tabs.length" class="file-preview-window__empty" role="status">{{ copy.empty }}</p>
+		<UiDialog
+			v-if="activeFile"
+			v-model:open="locationOpen"
+			:title="copy.editor.location"
+			:close-label="copy.editor.close"
+		>
+			<div class="file-preview-window__location-details" data-ui-selection="text">
+				<strong dir="auto">{{ activeFile.connectionName }}</strong>
+				<code dir="ltr">{{ activeFile.path }}</code>
+			</div>
+			<template #footer>
+				<UiButton @click="locationOpen = false">{{ copy.editor.close }}</UiButton>
+			</template>
+		</UiDialog>
 		<UiDialog v-model:open="discardOpen" :title="copy.unsaved" :close-label="copy.cancel">
 			<p>
 				{{
@@ -306,6 +324,17 @@
 		position: relative;
 		height: 100%;
 		min-height: 0;
+	}
+	.file-preview-window__location-details {
+		display: grid;
+		gap: 6px;
+		overflow-wrap: anywhere;
+		user-select: text;
+	}
+	.file-preview-window__location-details code {
+		color: var(--ui-muted);
+		white-space: pre-wrap;
+		word-break: break-all;
 	}
 	.file-preview-window__persistent {
 		position: absolute;

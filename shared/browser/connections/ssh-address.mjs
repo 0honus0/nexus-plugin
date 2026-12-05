@@ -1,41 +1,66 @@
+import { parse } from 'shell-quote';
+
 function parsePort(value) {
 	if (!/^\d+$/u.test(value)) return;
 	const port = Number(value);
 	if (port >= 1 && port <= 65535) return port;
 }
 
-/** Parse an SSH command or address with a protocol, username, or port to extract. */
-export function parseQuickAddress(raw) {
-	let target = raw.trim();
-	if (!target) return;
-
+function readCommand(tokens, explicitSsh) {
+	let destination;
 	let username;
 	let port;
-	let parsed = false;
-
-	if (/^ssh\s+/iu.test(target)) {
-		parsed = true;
-		const tokens = target.split(/\s+/u).slice(1);
-		let destination;
-		for (let i = 0; i < tokens.length; i++) {
-			const token = tokens[i];
-			if (token.startsWith('-p')) {
-				port = parsePort(token === '-p' ? (tokens[++i] ?? '') : token.slice(2));
-				if (port === undefined) return;
-			} else if (token === '-l' && tokens[i + 1]) {
-				username = tokens[++i];
-			} else if (token.startsWith('-')) {
-				// Skip the value of SSH options such as -i key.pem.
-				if (/^-[iFJoOWbcDEeILmQRSUw]$/u.test(token) && tokens[i + 1]) i++;
-			} else {
-				destination ??= token;
-			}
+	for (let index = 0; index < tokens.length; index++) {
+		const token = tokens[index];
+		if (token === '--') {
+			destination ??= tokens[index + 1];
+			break;
 		}
-		if (!destination) return;
-		target = destination;
-	} else if (/^ssh:\/\//iu.test(target)) {
-		parsed = true;
+		if (!token.startsWith('-')) {
+			if (destination) {
+				if (!explicitSsh) return;
+				break; // The remaining arguments form the remote command.
+			}
+			destination = token;
+			continue;
+		}
+
+		const option = token[1];
+		// Consume values of SSH options such as -i and -J without importing them.
+		if (!option || !'pliFJoOWbBcDEeILmPQRSUw'.includes(option)) continue;
+		const value = token.slice(2) || tokens[++index];
+		if (!value || value.startsWith('-')) return;
+		const config = option === 'o' ? /^(port|user)(?:\s*=\s*|\s+)(.*)$/iu.exec(value.trim()) : undefined;
+		const key = config?.[1].toLowerCase();
+		if (option === 'p' || key === 'port') {
+			port = parsePort(config?.[2] ?? value);
+			if (port === undefined) return;
+		} else if (option === 'l' || key === 'user') {
+			username = (config?.[2] ?? value).trim();
+			if (!username) return;
+		}
+	}
+	if (destination) return { destination, username, port };
+}
+
+/** Extract connection fields from pasted text without evaluating shell syntax. */
+export function parseQuickAddress(raw, { allowBareHost = false } = {}) {
+	let tokens;
+	try {
+		tokens = parse(raw.trim(), (key) => `$${key}`);
+	} catch {
+		return;
+	}
+	if (!tokens.length || tokens.some((token) => typeof token !== 'string')) return;
+	const explicitSsh = tokens.length > 1 && tokens[0].toLowerCase() === 'ssh';
+	const command = tokens.length > 1 ? readCommand(explicitSsh ? tokens.slice(1) : tokens, explicitSsh) : undefined;
+	if (tokens.length > 1 && !command) return;
+	let target = command?.destination ?? tokens[0];
+	let { username, port } = command ?? {};
+	let parsed = explicitSsh || username !== undefined || port !== undefined;
+	if (/^ssh:\/\//iu.test(target)) {
 		target = target.slice(6).replace(/\/.*$/u, '');
+		parsed = true;
 	}
 
 	const at = target.lastIndexOf('@');
@@ -67,6 +92,7 @@ export function parseQuickAddress(raw) {
 		}
 	}
 
-	if (!parsed || !host || /[\s/\\?#@]/u.test(host)) return;
+	if (!parsed && !allowBareHost) return;
+	if (!host || host.startsWith('-') || /[\s/\\?#@\[\]$`<>;|&()]/u.test(host) || /[$`]/u.test(username ?? '')) return;
 	return { host, ...(port !== undefined ? { port } : {}), ...(username ? { username } : {}) };
 }

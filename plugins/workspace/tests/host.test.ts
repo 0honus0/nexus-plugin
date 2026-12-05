@@ -247,9 +247,8 @@ async function runWorkspace() {
 	await browserExpect(workspace.getByText('Workspace test SSH', { exact: true })).toBeVisible();
 	await workspace.getByRole('button', { name: 'Add connection', exact: true }).click();
 	const connectionDialog = page.getByRole('dialog', { name: 'Add SSH connection' });
-	await connectionDialog.getByText('Import from SSH command', { exact: true }).click();
-	const commandInput = connectionDialog.getByRole('textbox', { name: 'SSH command or connection address' });
-	const importCommand = connectionDialog.getByRole('button', { name: 'Fill in form', exact: true });
+	const commandInput = connectionDialog.getByRole('textbox', { name: 'Auto parse' });
+	const importCommand = connectionDialog.getByRole('button', { name: 'Apply', exact: true });
 	const hostInput = connectionDialog.getByRole('textbox', { name: 'Host', exact: true });
 	await commandInput.fill('ssh -p 0 browser.example.test');
 	await importCommand.click();
@@ -262,8 +261,8 @@ async function runWorkspace() {
 	await connectionDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 	await browserExpect(connectionDialog).toBeHidden();
 
-	const groupHeading = workspace.locator('.workspace-group-heading');
-	await browserExpect(groupHeading.locator('[data-ui="badge"]')).toHaveText('2');
+	const groupHeading = workspace.locator('.connection-group__heading');
+	await browserExpect(groupHeading.locator('.connection-group__count')).toHaveText('2');
 	await browserExpect(groupHeading).toHaveAttribute('aria-expanded', 'true');
 	await groupHeading.click();
 	await browserExpect(groupHeading).toHaveAttribute('aria-expanded', 'false');
@@ -307,7 +306,7 @@ async function runWorkspace() {
 	} finally {
 		releaseHandshake.resolve();
 	}
-	await browserExpect(confirmation.getByText(fingerprint, { exact: true })).toBeVisible();
+	await browserExpect(confirmation.getByLabel(fingerprint, { exact: true })).toBeVisible();
 	await confirmation.getByRole('button', { name: 'Trust and connect' }).click();
 	await browserExpect(opening).toBeVisible();
 	sessionAsset.resolve();

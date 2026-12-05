@@ -20,6 +20,13 @@ import {
 
 const ErrorSchema = HttpProblemSchema.pick({ code: true });
 
+const LoginResultSchema = z.strictObject({
+	error: z
+		.string()
+		.regex(/^OIDC_[A-Z_]+$/u)
+		.nullable(),
+});
+
 const pendingAuthorizationKey = 'nexus.oidc.authorization';
 
 const LoginBasePathSchema = z.string().regex(/^\/api\/auth\/plugins\/[\w-]+\/oidc\/$/u);
@@ -83,11 +90,14 @@ function callbackChannel(state: string) {
 	return `nexus.oidc.authorization.${state}`;
 }
 
-async function waitForPopupCallback(
+async function waitForPopupCallback<Result>(
 	popup: Window,
 	authorizationUrl: string,
 	signal: AbortSignal,
-	setWaitingForProvider?: (waiting: boolean) => void,
+	purpose: 'login' | 'binding',
+	parse: (data: unknown, state: string) => Result | undefined,
+	onNavigate: () => void,
+	bindingWait?: (waiting: boolean) => void,
 ) {
 	const state = readState(new URL(authorizationUrl).searchParams);
 	if (!state) throw new Error('OIDC_OPERATION_FAILED');
@@ -106,59 +116,68 @@ async function waitForPopupCallback(
 	}, 500);
 	try {
 		active.throwIfAborted();
-		return await new Promise<z.output<typeof OidcFinishSchema>>((resolve, reject) => {
+		const result = await new Promise<Result>((resolve, reject) => {
 			active.addEventListener('abort', () => reject(active.reason), { once: true, signal: listeners.signal });
 			channel.addEventListener(
 				'message',
 				({ data }) => {
-					const parsed = OidcFinishSchema.safeParse(data);
-					if (parsed.success && readState(new URLSearchParams(parsed.data.query)) === state)
-						resolve(parsed.data);
+					const result = parse(data, state);
+					if (result === undefined) return;
+					resolve(result);
 				},
 				{ signal: listeners.signal },
 			);
-			popup.sessionStorage.setItem(pendingAuthorizationKey, state);
+			if (purpose === 'binding') popup.sessionStorage.setItem(pendingAuthorizationKey, state);
 			try {
 				popup.location.assign(authorizationUrl);
 			} catch (cause) {
-				popup.sessionStorage.removeItem(pendingAuthorizationKey);
+				if (purpose === 'binding') popup.sessionStorage.removeItem(pendingAuthorizationKey);
 				throw cause;
 			}
 			waiting = true;
-			setWaitingForProvider?.(true);
+			onNavigate();
+			bindingWait?.(true);
 		});
+		return { result, state };
 	} finally {
 		clearTimeout(timer);
 		clearInterval(closeCheck);
 		listeners.abort();
 		channel.close();
-		if (waiting) setWaitingForProvider?.(false);
+		if (waiting) bindingWait?.(false);
 	}
 }
 
-async function authorizeInPopup<Authorization extends { authorizationUrl: string }>(
+async function authorizeInPopup<Authorization extends { authorizationUrl: string }, Result>(
 	signal: AbortSignal,
+	purpose: 'login' | 'binding',
 	start: () => Promise<Authorization>,
-	setWaitingForProvider?: (waiting: boolean) => void,
+	parse: (data: unknown, state: string) => Result | undefined,
+	bindingWait?: (waiting: boolean) => void,
 ) {
 	signal.throwIfAborted();
 	const popup = window.open('about:blank', '_blank', 'popup,width=520,height=680');
 	if (!popup) throw new Error('OIDC_WINDOW_BLOCKED');
+	let navigated = false;
 	try {
 		popup.opener = null;
 		const authorization = await start();
 		signal.throwIfAborted();
 		if (popup.closed) throw new Error('OIDC_WINDOW_CLOSED');
-		const callback = await waitForPopupCallback(
+		const { result, state } = await waitForPopupCallback(
 			popup,
 			authorization.authorizationUrl,
 			signal,
-			setWaitingForProvider,
+			purpose,
+			parse,
+			() => (navigated = true),
+			bindingWait,
 		);
 		signal.throwIfAborted();
-		return { authorization, callback };
+		return { authorization, callback: result, state };
 	} finally {
-		if (!popup.closed) popup.close();
+		// A sign-in callback can still complete after the original document is replaced.
+		if ((!navigated || purpose === 'binding') && !popup.closed) popup.close();
 	}
 }
 
@@ -166,11 +185,63 @@ export async function signInWithOidc({ baseURL, signal, onComplete }: AuthLoginA
 	const origin = location.origin;
 	if (!OidcOriginSchema.safeParse(origin).success) throw new Error('OIDC_ORIGIN_MISMATCH');
 	const path = loginBasePath(baseURL);
-	const { callback } = await authorizeInPopup(signal, () =>
-		postLogin(path + 'start', OidcAuthorizationSchema, { origin }, signal),
+	const { callback, state } = await authorizeInPopup(
+		signal,
+		'login',
+		() => postLogin(path + 'start', OidcAuthorizationSchema, { origin }, signal),
+		(data) => LoginResultSchema.safeParse(data).data,
 	);
-	await postLogin(path + 'finish', EmptySchema, callback, signal);
 	signal.throwIfAborted();
+	if (!callback.error) await onComplete();
+	signal.throwIfAborted();
+	const channel = new BroadcastChannel(callbackChannel(state));
+	try {
+		channel.postMessage('received');
+	} finally {
+		channel.close();
+	}
+	if (callback.error) throw new Error(callback.error);
+}
+
+async function announceLoginResult(state: string, error: string | null, signal: AbortSignal) {
+	const channel = new BroadcastChannel(callbackChannel(state));
+	const wait = AbortSignal.any([signal, AbortSignal.timeout(1000)]);
+	try {
+		wait.throwIfAborted();
+		await new Promise<void>((resolve) => {
+			wait.addEventListener('abort', () => resolve(), { once: true });
+			channel.addEventListener(
+				'message',
+				({ data }) => {
+					if (data !== 'received') return;
+					resolve();
+					window.close();
+				},
+				{ signal: wait },
+			);
+			channel.postMessage({ error });
+		});
+	} finally {
+		channel.close();
+	}
+}
+
+export async function resumeOidcSignIn({ baseURL, signal, onComplete }: AuthLoginActionApi, query: string) {
+	const callback = OidcFinishSchema.parse({ query });
+	const state = readState(new URLSearchParams(query));
+	if (!state) throw new Error('OIDC_LOGIN_FAILED');
+	const path = loginBasePath(baseURL);
+	let failure: { cause: unknown } | undefined;
+	try {
+		await postLogin(path + 'finish', EmptySchema, callback, signal);
+	} catch (cause) {
+		failure = { cause };
+	}
+	signal.throwIfAborted();
+	// The callback owns completion. The original page may already have been reloaded or discarded.
+	await announceLoginResult(state, failure ? oidcFailureCode(failure.cause) : null, signal).catch(() => undefined);
+	signal.throwIfAborted();
+	if (failure) throw failure.cause;
 	await onComplete();
 }
 
@@ -184,6 +255,7 @@ export async function bindOidcAccount(
 	if (input.origin !== location.origin) throw new Error('OIDC_ORIGIN_MISMATCH');
 	const { authorization, callback } = await authorizeInPopup(
 		signal,
+		'binding',
 		() =>
 			withOidcDeadline(signal, (active) =>
 				context.app.http.json('/binding/start', OidcBindingAuthorizationSchema, {
@@ -193,6 +265,10 @@ export async function bindOidcAccount(
 					body: JSON.stringify(input),
 				}),
 			),
+		(data, state) => {
+			const parsed = OidcFinishSchema.safeParse(data);
+			if (parsed.success && readState(new URLSearchParams(parsed.data.query)) === state) return parsed.data;
+		},
 		setWaitingForProvider,
 	);
 	return context.app.tasks.run(
@@ -232,9 +308,11 @@ export function finishOidcPopupCallback(context: PluginContextApi) {
 	}
 }
 
+function oidcFailureCode(cause: unknown) {
+	return cause instanceof Error && /^OIDC_[A-Z_]+$/u.test(cause.message) ? cause.message : 'OIDC_OPERATION_FAILED';
+}
+
 export function reportOidcFailure(context: PluginContextApi, cause: unknown, signal = context.signal) {
 	if (signal.aborted || context.signal.aborted) return;
-	const code =
-		cause instanceof Error && /^OIDC_[A-Z_]+$/u.test(cause.message) ? cause.message : 'OIDC_OPERATION_FAILED';
-	context.app.log.report({ level: 'warn', code, userVisible: true });
+	context.app.log.report({ level: 'warn', code: oidcFailureCode(cause), userVisible: true });
 }

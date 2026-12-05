@@ -2,8 +2,8 @@
 	import './connection-catalog.css';
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialInput, CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
-	import { ChevronDown, Terminal, Upload } from '@lucide/vue';
-	import { computed, nextTick, ref, useId, watch } from 'vue';
+	import { Terminal, Upload } from '@lucide/vue';
+	import { computed, ref, useId, watch } from 'vue';
 	import type { PluginWindowApi } from 'nexus-terminal/browser';
 	import { UiButton, UiDialog, UiField, UiInput, UiSelect } from 'nexus-terminal/browser/ui';
 	import { parseQuickAddress } from './ssh-address.mjs';
@@ -42,7 +42,6 @@
 	const credentialChosen = ref(false);
 	const saving = ref(false);
 	const saveAction = ref<'save' | 'connect'>('connect');
-	const importOpen = ref(false);
 	const command = ref('');
 	const commandInvalid = ref(false);
 	const inlineCredential = ref({
@@ -97,7 +96,6 @@
 		port.value = '22';
 		name.value = '';
 		addressUsername.value = '';
-		importOpen.value = false;
 		command.value = '';
 		commandInvalid.value = false;
 		credentialChoice.value = 'none';
@@ -138,7 +136,7 @@
 
 	function importCommand(): void {
 		if (saving.value || !command.value.trim()) return;
-		const parsed = parseQuickAddress(command.value);
+		const parsed = parseQuickAddress(command.value, { allowBareHost: true });
 		commandInvalid.value = !parsed;
 		if (!parsed) return;
 
@@ -148,12 +146,6 @@
 			inlineCredential.value.username = parsed.username ?? '';
 		addressUsername.value = parsed.username ?? '';
 		chooseDefaultCredential();
-		importOpen.value = false;
-		void nextTick(() => {
-			const form = formEl.value;
-			form?.ownerDocument.getElementById(hostId)?.focus({ preventScroll: true });
-			form?.closest('.ui-scroll-area')?.scrollTo({ top: 0 });
-		});
 	}
 
 	async function uploadPrivateKey(event: Event): Promise<void> {
@@ -303,6 +295,29 @@
 			novalidate
 			@submit.prevent="submit(hasCredential)"
 		>
+			<UiField class="workspace-create-import" :label="t('quickConnect.command')" v-slot="field">
+				<UiInput
+					v-model="command"
+					:id="field.id"
+					:placeholder="t('quickConnect.commandPlaceholder')"
+					:aria-describedby="commandInvalid ? commandErrorId : undefined"
+					:invalid="commandInvalid"
+					maxlength="1024"
+					autocomplete="off"
+					spellcheck="false"
+					:disabled="saving"
+					@update:model-value="commandInvalid = false"
+					@keydown.enter.prevent="importCommand"
+				>
+					<template #leading><Terminal :size="16" aria-hidden="true" /></template>
+					<template #trailing>
+						<UiButton type="button" :disabled="saving || !command.trim()" @click="importCommand">
+							{{ t('quickConnect.applyCommand') }}
+						</UiButton>
+					</template>
+				</UiInput>
+				<p v-if="commandInvalid" :id="commandErrorId" role="status">{{ t('quickConnect.invalidCommand') }}</p>
+			</UiField>
 			<div class="workspace-create-destination">
 				<UiField :label="t('quickConnect.name')" v-slot="field">
 					<UiInput
@@ -331,6 +346,7 @@
 							:model-value="port"
 							:id="field.id"
 							type="number"
+							inputmode="numeric"
 							required
 							min="1"
 							max="65535"
@@ -340,40 +356,6 @@
 						/>
 					</UiField>
 				</div>
-				<details
-					class="workspace-create-import"
-					:open="importOpen"
-					@toggle="importOpen = ($event.currentTarget as HTMLDetailsElement).open"
-				>
-					<summary>
-						<Terminal :size="15" aria-hidden="true" />
-						<span>{{ t('quickConnect.importTitle') }}</span>
-						<ChevronDown class="workspace-create-import__indicator" :size="14" aria-hidden="true" />
-					</summary>
-					<div class="workspace-create-import__body">
-						<UiField :label="t('quickConnect.command')" v-slot="field">
-							<UiInput
-								v-model="command"
-								:id="field.id"
-								:placeholder="t('quickConnect.commandPlaceholder')"
-								:aria-describedby="commandInvalid ? commandErrorId : undefined"
-								:invalid="commandInvalid"
-								maxlength="1024"
-								autocomplete="off"
-								spellcheck="false"
-								:disabled="saving"
-								@update:model-value="commandInvalid = false"
-								@keydown.enter.prevent="importCommand"
-							/>
-						</UiField>
-						<UiButton type="button" :disabled="saving || !command.trim()" @click="importCommand">
-							{{ t('quickConnect.applyCommand') }}
-						</UiButton>
-						<p v-if="commandInvalid" :id="commandErrorId" role="status">
-							{{ t('quickConnect.invalidCommand') }}
-						</p>
-					</div>
-				</details>
 			</div>
 			<fieldset v-if="canInlineCreate" class="workspace-create-auth">
 				<legend>{{ t('quickConnect.credential') }}</legend>
@@ -483,13 +465,7 @@
 			</div>
 		</form>
 		<template #footer>
-			<UiButton
-				class="workspace-create-cancel"
-				appearance="ghost"
-				:disabled="saving"
-				@click="emit('update:open', false)"
-				>{{ t('cancel') }}</UiButton
-			>
+			<UiButton :disabled="saving" @click="emit('update:open', false)">{{ t('cancel') }}</UiButton>
 			<UiButton
 				:disabled="saving"
 				:loading="saving && saveAction === 'save'"
@@ -498,7 +474,7 @@
 				:appearance="hasCredential ? 'soft' : 'solid'"
 				@click="submit(false)"
 			>
-				{{ t('quickConnect.saveOnly') }}
+				{{ t('save') }}
 			</UiButton>
 			<UiButton
 				v-if="hasCredential"

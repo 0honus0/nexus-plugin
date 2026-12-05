@@ -183,17 +183,18 @@ test(
 		}
 		const cards = app.locator('.connections-card');
 		await expect(cards.getByText(catalog.tags[0].name, { exact: true })).toHaveCount(0);
-		const tagFilter = app.getByRole('combobox', { name: 'Filter by tag', exact: true });
-		await tagFilter.click();
-		await page.getByRole('option', { name: catalog.tags[0].name, exact: true }).click();
-		await expect(cards).toHaveCount(1);
-		await expect(cards.first()).toContainText('SSH fixture');
-		await tagFilter.click();
-		await page.getByRole('option', { name: 'Untagged', exact: true }).click();
+		await expect(app.getByRole('combobox', { name: 'Filter by tag', exact: true })).toHaveCount(0);
+		const tagged = app.locator('.connection-group').filter({ hasText: catalog.tags[0].name });
+		await expect(tagged.locator('.connections-card')).toHaveCount(1);
+		await expect(tagged.locator('.connections-card').first()).toContainText('SSH fixture');
+		const ungrouped = app.locator('.connection-group').filter({ hasText: 'Ungrouped' });
+		await expect(ungrouped.locator('.connections-card')).toHaveCount(2);
+		const heading = tagged.locator('.connection-group__heading');
+		await heading.click();
+		await expect(heading).toHaveAttribute('aria-expanded', 'false');
 		await expect(cards).toHaveCount(2);
 		await expect(app.getByText('SSH fixture', { exact: true })).toHaveCount(0);
-		await tagFilter.click();
-		await page.getByRole('option', { name: 'All tags', exact: true }).click();
+		await heading.click();
 		await expect(cards).toHaveCount(3);
 
 		const search = app.getByRole('textbox', { name: 'Search name, address or username', exact: true });
@@ -218,7 +219,7 @@ test(
 			await expect(card.locator('.connections-card__address')).toHaveText('127.0.0.1:' + port);
 			await card.getByRole('button', { name: 'Test connection · ' + profile.name }).click();
 			const message = reachable
-				? /The RDP port for RDP fixture is reachable \(\d+ ms\)/u
+				? /RDP fixture · RDP port reachable · \d+ ms/u
 				: /Connection test failed for VNC fixture\. The destination port refused the connection\./u;
 			const toast = page.locator('[data-ui="toast"]').filter({ hasText: message });
 			await expect(toast).toBeVisible();
@@ -228,7 +229,6 @@ test(
 		}
 
 		const addConnection = app.getByRole('button', { name: 'Add connection', exact: true });
-		await expect(addConnection).toHaveAttribute('title', 'Add connection');
 		await expect(addConnection).toHaveText('');
 		await addConnection.click();
 		const dialog = page.getByRole('dialog', { name: 'Add connection' });

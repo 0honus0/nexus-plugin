@@ -107,7 +107,7 @@ async function dismissNotice(page: Page, message: string | RegExp, timeout?: num
 
 async function verifyCertificateActions(dialog: Locator): Promise<void> {
 	const actions = dialog.locator('.ui-dialog__footer button');
-	await expect(actions).toHaveText(['Cancel', 'Trust once', 'Always trust']);
+	await expect(actions).toHaveText(['Cancel', 'Always trust', 'Trust once']);
 	const buttons = await actions.evaluateAll((elements) =>
 		elements.map((element) => {
 			const { top, width, height } = element.getBoundingClientRect();
@@ -583,7 +583,7 @@ test(
 
 		const certificate = page.getByRole('dialog', { name: 'Verify the RDP certificate', exact: true });
 		await connectionCard(desktop, 'RDP fixture').click();
-		await expect(certificate.locator('code')).toContainText(checked.fingerprint);
+		await expect(certificate.getByLabel(checked.fingerprint, { exact: true })).toBeVisible();
 		await verifyCertificateActions(certificate);
 		await certificate.getByRole('button', { name: 'Cancel', exact: true }).last().click();
 		await expect(certificate).toHaveCount(0);
@@ -609,7 +609,7 @@ test(
 				const before = opened;
 				await connectionCard(desktop, protocol + ' fixture').click();
 				if (protocol === 'RDP') {
-					await expect(certificate.locator('code')).toContainText(checked.fingerprint);
+					await expect(certificate.getByLabel(checked.fingerprint, { exact: true })).toBeVisible();
 					assert.equal(opened, before);
 					await certificate.getByRole('button', { name: 'Trust once' }).click();
 				}
@@ -707,7 +707,7 @@ test(
 
 		await t.test('missing credentials surface an error before opening a socket', async () => {
 			const before = opened;
-			await connectionCard(desktop, 'RDP without credentials').click();
+			await button('Show connection issue for RDP without credentials').click();
 			await dismissNotice(page, 'Select a password credential in Connections.');
 			await expect(certificate).toHaveCount(0);
 			assert.equal(opened, before);

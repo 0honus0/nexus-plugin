@@ -48,11 +48,12 @@ export class WorkspaceTransfers {
 	readonly #client: WorkspaceClient;
 	readonly #uploads = new PQueue({ concurrency: 3 });
 	readonly #retryFiles = new Map<string, { file: File; sessionId: string; directory: string }>();
+	readonly #uploadTreePaths = new Map<string, string[]>();
 	readonly #completedIds = new Set<string>();
 	readonly #backendIds = new Set<string>();
 	readonly #controllers = new Map<string, AbortController>();
 	readonly #prompts = shallowRef<UploadConflict[]>([]);
-	readonly uploadConflict = computed(() => this.#prompts.value[0]);
+	readonly uploadConflicts = computed(() => this.#prompts.value);
 	readonly #log: PluginContextApi['app']['log'];
 	readonly #completed: () => void;
 
@@ -67,6 +68,7 @@ export class WorkspaceTransfers {
 			() => {
 				this.connected.value = false;
 				this.#retryFiles.clear();
+				this.#uploadTreePaths.clear();
 				const pending = this.active.value.filter(
 					(task) => this.#controllers.has(task.id) && canCancelTransfer(task),
 				);
@@ -97,7 +99,12 @@ export class WorkspaceTransfers {
 
 	#forget(id: string): void {
 		this.#retryFiles.delete(id);
+		this.#uploadTreePaths.delete(id);
 		this.#completedIds.delete(id);
+	}
+
+	pathsFor(task: TransferTask): readonly string[] {
+		return this.#uploadTreePaths.get(task.id) ?? task.paths;
 	}
 
 	accept(tasks: TransferTask[]) {
@@ -327,6 +334,10 @@ export class WorkspaceTransfers {
 		const signal = AbortSignal.any([controller.signal, this.#signal]);
 		const batch: UploadBatch = { id: taskId, tree: true };
 		const remote = directory.replace(/\/$/u, '') + '/';
+		this.#uploadTreePaths.set(
+			taskId,
+			entries.map(({ path }) => path),
+		);
 		this.#controllers.set(taskId, controller);
 		this.tasks.value.push({
 			id: taskId,
@@ -470,11 +481,6 @@ export class WorkspaceTransfers {
 		} catch (cause) {
 			this.#client.report(cause);
 		}
-	}
-
-	cancelUploadConflict(id: string) {
-		const task = this.tasks.value.find((item) => item.id === id);
-		if (task) void this.cancel([task]);
 	}
 
 	async clear(): Promise<void> {

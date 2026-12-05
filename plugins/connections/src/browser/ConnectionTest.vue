@@ -3,6 +3,7 @@
 	import { UiButton, UiDialog } from 'nexus-terminal/browser/ui';
 	import { computed, onMounted, onScopeDispose, ref } from 'vue';
 	import { useI18n } from 'vue-i18n';
+	import FingerprintRows from '../../../../shared/browser/connections/FingerprintRows.vue';
 	import type { ConnectionTestInput } from '../shared/connection-http-types.js';
 	import type { ConnectionTestIssue } from '../shared/ssh-route-types.js';
 	import { connectionEndpoint } from './connection-presentation.js';
@@ -25,6 +26,20 @@
 			? connectionEndpoint({ host: issue.value.host, port: issue.value.port })
 			: undefined,
 	);
+	const addressLabel = computed(() => {
+		const current = issue.value;
+		if (!current) return undefined;
+		if (current.stage === 'target' && endpoint.value) return endpoint.value;
+		return [t('test.stages.' + current.stage), endpoint.value].filter(Boolean).join(' · ');
+	});
+	const fingerprints = computed(() => {
+		const current = issue.value;
+		if (!current?.fingerprint) return [];
+		const rows = [{ label: t('test.presentedKey'), value: current.fingerprint }];
+		if (current.previousFingerprint)
+			rows.push({ label: t('test.previousKey'), value: current.previousFingerprint });
+		return rows;
+	});
 
 	async function run() {
 		if (signal.aborted || working.value) return;
@@ -81,42 +96,28 @@
 	<UiDialog
 		v-if="issue"
 		:open="true"
-		class="connections-fingerprint-dialog"
+		class="fingerprint-dialog connections-fingerprint-dialog"
 		:title="t(issue.previousFingerprint ? 'test.keyChanged' : 'test.keyUnknown')"
+		:description="addressLabel"
 		:close-label="t('close')"
-		size="sm"
 		:close-on-interact-outside="false"
 		@update:open="(open) => !open && cancel()"
 	>
-		<p class="connections-fingerprint-host">
-			{{ t('test.stages.' + issue.stage) }}<template v-if="endpoint"> · {{ endpoint }}</template>
-		</p>
-		<dl class="connections-fingerprints" :aria-busy="working">
-			<div>
-				<dt>{{ t('test.presentedKey') }}</dt>
-				<dd>
-					<code data-ui-selection="text">{{ issue.fingerprint }}</code>
-				</dd>
-			</div>
-			<div v-if="issue.previousFingerprint">
-				<dt>{{ t('test.previousKey') }}</dt>
-				<dd>
-					<code data-ui-selection="text">{{ issue.previousFingerprint }}</code>
-				</dd>
-			</div>
-		</dl>
+		<FingerprintRows :rows="fingerprints" :aria-busy="working" />
 		<template #footer>
 			<UiButton @click="cancel">{{ t('cancel') }}</UiButton>
 			<UiButton
 				:disabled="working"
 				:loading="working && accepting === 'once'"
 				:tone="issue.stage === 'jump' ? 'neutral' : 'primary'"
+				:appearance="issue.stage === 'jump' ? 'soft' : 'solid'"
 				@click="accept()"
 				>{{ t('test.trustOnce') }}</UiButton
 			>
 			<UiButton
 				v-if="issue.stage === 'jump'"
 				tone="primary"
+				appearance="solid"
 				:disabled="working"
 				:loading="working && accepting === 'remember'"
 				@click="accept(true)"

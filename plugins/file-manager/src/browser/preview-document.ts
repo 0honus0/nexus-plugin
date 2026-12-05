@@ -52,7 +52,7 @@ export function applyLineEndings(draft: string, lineEnding: LineEnding, original
 export class PreviewDocument {
 	id: string;
 	mode: 'preview' | 'edit' | 'split';
-	encodingChoice: EncodingChoice;
+	encodingChoice: EncodingChoice = 'auto';
 	bytes?: ArrayBuffer;
 	text?: TextDocument;
 	editorViewState?: editor.ICodeEditorViewState;
@@ -64,7 +64,6 @@ export class PreviewDocument {
 	) {
 		this.id = JSON.stringify([file.sessionId, file.path]);
 		this.mode = format.kind === 'text' ? 'edit' : 'preview';
-		this.encodingChoice = 'language' in format ? (format.encodingHint ?? 'auto') : 'auto';
 	}
 }
 

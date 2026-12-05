@@ -178,11 +178,14 @@ it('binds an account before configuration and accepts only a valid signature for
 	const login = page.getByRole('button', { name: 'OpenID Connect', exact: true });
 
 	const loginResult = () =>
-		page.waitForResponse(
-			(response) =>
-				response.url().startsWith(host.origin + '/api/auth/plugins/') &&
-				response.url().endsWith('/oidc/finish'),
-		);
+		page
+			.context()
+			.waitForEvent(
+				'response',
+				(response) =>
+					response.url().startsWith(host.origin + '/api/auth/plugins/') &&
+					response.url().endsWith('/oidc/finish'),
+			);
 
 	provider.setSubject('unbound-subject');
 	const [rejectedPopup, providerRequest, rejected] = await Promise.all([
@@ -193,7 +196,6 @@ it('binds an account before configuration and accepts only a valid signature for
 	]);
 	expect(new URL(providerRequest.url()).searchParams.get('redirect_uri')).toBe(callbackUrl);
 	expect(rejected.status()).toBe(401);
-	expect(await rejected.json()).toMatchObject({ code: 'OIDC_LOGIN_FAILED' });
 	await expect.poll(() => rejectedPopup.isClosed()).toBe(true);
 	await expect(page).toHaveURL(host.origin + '/login');
 	await expect(page.getByText('OpenID Connect sign-in could not be verified.', { exact: true })).toBeVisible();
@@ -211,7 +213,9 @@ it('binds an account before configuration and accepts only a valid signature for
 	const loginFinishUrl = (url: URL) =>
 		url.pathname.startsWith('/api/auth/plugins/') && url.pathname.endsWith('/oidc/finish');
 
-	await page.route(
+	const loginStartUrl = host.origin + '/api/auth/plugins/' + Buffer.from(id).toString('base64url') + '/oidc/start';
+
+	await page.context().route(
 		loginFinishUrl,
 		async (route) => {
 			await finish.promise;
@@ -224,10 +228,10 @@ it('binds an account before configuration and accepts only a valid signature for
 	try {
 		const [loginPopup] = await Promise.all([
 			page.context().waitForEvent('page'),
-			page.waitForRequest((request) => loginFinishUrl(new URL(request.url()))),
+			page.context().waitForEvent('request', (request) => loginFinishUrl(new URL(request.url()))),
 			login.click(),
 		]);
-		await expect.poll(() => loginPopup.isClosed()).toBe(true);
+		expect(loginPopup.isClosed()).toBe(false);
 		await expect(page).toHaveURL(host.origin + '/login');
 		await expect(page.locator('.app-startup')).toHaveCount(0);
 		await expect(login).toHaveAttribute('aria-busy', 'true');
@@ -236,7 +240,7 @@ it('binds an account before configuration and accepts only a valid signature for
 	}
 	const acceptedResponse = await accepted;
 	const cookie = (await acceptedResponse.request().allHeaders()).cookie;
-	expect(cookie?.includes('nexus.oidc='), 'OIDC browser transaction cookie is present').toBe(true);
+	expect(cookie?.includes('nexus.oidc.'), 'OIDC browser transaction cookie is present').toBe(true);
 	expect(provider.tokensIssued, 'each callback exchanged its authorization code').toBe(4);
 	expect(acceptedResponse.status()).toBe(200);
 	await expect(page).toHaveURL(host.origin + '/');
@@ -250,5 +254,54 @@ it('binds an account before configuration and accepts only a valid signature for
 	expect(replay.status()).toBe(401);
 	expect(provider.tokensIssued).toBe(4);
 	expect(provider.discoveries - discoveriesBeforeReload).toBe(1);
+
+	expect((await page.request.post(host.origin + '/api/auth/logout', { data: {} })).ok()).toBe(true);
+	await page.goto(host.origin);
+	const returnToNexus = Promise.withResolvers<void>();
+
+	const providerAuthorization = (url: URL) => url.href.startsWith(provider.issuer + '/authorize?');
+
+	let callbackReadInterrupted = false;
+	await page.context().route(host.origin + '/api/auth/state', async (route) => {
+		if (!callbackReadInterrupted && route.request().frame().page() !== page) {
+			callbackReadInterrupted = true;
+			await route.abort('internetdisconnected');
+		} else await route.continue();
+	});
+	await page.context().route(
+		providerAuthorization,
+		async (route) => {
+			await returnToNexus.promise;
+			await route.continue();
+		},
+		{ times: 1 },
+	);
+	const recovered = loginResult();
+	try {
+		const [callbackPage] = await Promise.all([
+			page.context().waitForEvent('page'),
+			page.context().waitForEvent('request', {
+				predicate: (request) => providerAuthorization(new URL(request.url())),
+
+				timeout: 8000,
+			}),
+			login.click(),
+		]);
+		await page.setViewportSize(wideViewport);
+		await page.reload();
+		await expect(login).toBeEnabled();
+		const otherLogin = await page.request.post(loginStartUrl, { data: { origin: host.origin } });
+		expect(otherLogin.ok()).toBe(true);
+		expect(otherLogin.headers()['set-cookie']).toMatch(/^nexus\.oidc\.[\w-]+=\S+/u);
+		returnToNexus.resolve();
+		expect((await recovered).status()).toBe(200);
+		expect(callbackReadInterrupted).toBe(true);
+		await expect(callbackPage).toHaveURL(host.origin + '/');
+		await expect(callbackPage.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
+	} finally {
+		returnToNexus.resolve();
+	}
+	expect(provider.tokensIssued).toBe(5);
 	expect(errors).toEqual([]);
 }, 60_000);

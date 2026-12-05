@@ -19,7 +19,7 @@ import type { WorkspaceSessionPresentation } from '../shared/workspace-layout-ty
 export function useWorkspaceSessions(props: {
 	ctx: PluginContextApi;
 	view: PluginWindowApi;
-	hasTransfers?: (id?: string) => boolean;
+	hasPendingFiles?: (id?: string) => boolean;
 	prepareSuspend?: (id: string) => WorkspaceSessionPresentation | undefined;
 }) {
 	const connections = shallowRef<ConnectionsClientApi>(),
@@ -39,7 +39,6 @@ export function useWorkspaceSessions(props: {
 	const client = new WorkspaceClient(props.ctx, signal);
 	const { request, report } = client;
 
-	const busySessions = ref<Record<string, boolean>>({});
 	const tabIds = computed(() => new Set(tabs.value.map(({ id }) => id)));
 	const sessionsById = computed(() => new Map(sessions.value.map((session) => [session.id, session])));
 	const connectionsLoaded = computed(() => connections.value?.loaded.value ?? false);
@@ -51,13 +50,8 @@ export function useWorkspaceSessions(props: {
 	const removingSuspended = ref(false);
 	let resolveConfirmation: ((value: boolean) => void) | undefined;
 
-	function hasTransfers(id?: string): boolean {
-		const owned = id ? [id] : tabs.value.map((tab) => tab.id);
-		return owned.some((sessionId) => props.hasTransfers?.(sessionId) || busySessions.value[sessionId]);
-	}
-
 	function confirmTransfers(id?: string) {
-		if (!hasTransfers(id)) return Promise.resolve(true);
+		if (!props.hasPendingFiles?.(id)) return Promise.resolve(true);
 		if (resolveConfirmation) return Promise.resolve(false);
 		confirmOpen.value = true;
 		return new Promise<boolean>((resolve) => {
@@ -206,9 +200,6 @@ export function useWorkspaceSessions(props: {
 				(tab.state === 'suspended' || tab.id === foregroundId);
 			return restoring && suspending.value !== tab.id ? [current] : [];
 		});
-		for (const id of Object.keys(busySessions.value)) {
-			if (!tabIds.value.has(id)) delete busySessions.value[id];
-		}
 		if (active.value !== 'home' && !tabIds.value.has(active.value)) active.value = tabs.value[0]?.id ?? 'home';
 	}
 
@@ -502,7 +493,6 @@ export function useWorkspaceSessions(props: {
 		renameSuspended,
 		exportSuspended,
 		host,
-		busySessions,
 		confirmOpen,
 		answer,
 		manage,

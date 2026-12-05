@@ -1,21 +1,13 @@
 <script setup lang="ts">
 	import { computed, nextTick, ref, watch } from 'vue';
-	import {
-		Archive,
-		ArrowDownUp,
-		ChevronDown,
-		Copy,
-		Fingerprint,
-		LoaderCircle,
-		RotateCcw,
-		Trash2,
-		X,
-	} from '@lucide/vue';
-	import { UiButton, UiDialog, UiEmptyState, UiScrollArea, UiTabs, type UiMenuItem } from 'nexus-terminal/browser/ui';
+	import { Archive, ArrowDownUp, LoaderCircle, Trash2, X } from '@lucide/vue';
+	import { UiButton, UiDialog, UiEmptyState, UiScrollArea, UiTabs } from 'nexus-terminal/browser/ui';
 	import type { FileManagerI18n } from '../file-manager-i18n';
+	import FileIcon from '../files/FileIcon.vue';
 	import { canCancelTransfer, isTransferFinished, type TransferTask } from '../../shared/workspace-transfer-types';
 	import WorkspaceHostTrust from '../../../../../shared/browser/connections/SshHostTrust.vue';
 	import TransferTaskRow from './TransferTaskRow.vue';
+	import { hasTransferIssue, transferIssueReason } from './transfer-presentation';
 	import type { WorkspaceTransfers } from './workspace-transfers';
 
 	const props = defineProps<{ transfers: WorkspaceTransfers; i18n: FileManagerI18n; narrow: boolean }>();
@@ -26,13 +18,14 @@
 	const overwriting = ref<TransferTask[]>();
 	const trusting = ref<TransferTask>();
 	const confirming = ref(false);
-	const conflict = props.transfers.uploadConflict;
+	const inspecting = ref<string>();
+	const conflictBatch = ref<string>();
 	const applyRemaining = ref(false);
-	watch(conflict, () => (applyRemaining.value = false), { flush: 'sync' });
 	const body = ref<HTMLElement>();
-	const dateFormat = computed(
-		() => new Intl.DateTimeFormat(props.i18n.language.value, { dateStyle: 'medium', timeStyle: 'short' }),
+	const timeFormat = computed(
+		() => new Intl.DateTimeFormat(props.i18n.language.value, { timeStyle: 'short', hourCycle: 'h23' }),
 	);
+	const dayFormat = computed(() => new Intl.DateTimeFormat(props.i18n.language.value, { dateStyle: 'medium' }));
 	const lists = computed(() => ({
 		active: props.transfers.grouped.value.groups.filter((task) => !isTransferFinished(task.state)),
 		history: props.transfers.history.value,
@@ -42,8 +35,72 @@
 		{ value: 'history' as const, label: t('transferCenter.history') },
 	]);
 
-	const members = (task: TransferTask) =>
-		props.transfers.grouped.value.membersById.get(task.batchId ?? task.id) ?? [];
+	const taskKey = (task: TransferTask) => task.batchId ?? task.id;
+
+	const members = (task: TransferTask) => props.transfers.grouped.value.membersById.get(taskKey(task)) ?? [];
+
+	const activeGroup = computed(() => [{ key: 'active', label: '', tasks: lists.value.active }]);
+	const historyGroups = computed(() => {
+		const today = new Date();
+		const yesterday = new Date(today);
+		yesterday.setDate(today.getDate() - 1);
+		const todayKey = today.toDateString();
+		const yesterdayKey = yesterday.toDateString();
+		const groups = new Map<string, { key: string; label: string; tasks: TransferTask[] }>();
+		for (const task of lists.value.history) {
+			const date = new Date(task.updatedAt);
+			const key = date.toDateString();
+			const group = groups.get(key);
+			if (group) {
+				group.tasks.push(task);
+				continue;
+			}
+			const label =
+				key === todayKey
+					? t('transferCenter.today')
+					: key === yesterdayKey
+						? t('transferCenter.yesterday')
+						: Number.isFinite(date.getTime())
+							? dayFormat.value.format(date)
+							: '';
+			groups.set(key, { key, label, tasks: [task] });
+		}
+		return [...groups.values()];
+	});
+
+	const conflictsByBatch = computed(() => {
+		const conflicts = new Map<string, (typeof props.transfers.uploadConflicts.value)[number]>();
+		for (const prompt of props.transfers.uploadConflicts.value) {
+			if (!conflicts.has(prompt.batch.id)) conflicts.set(prompt.batch.id, prompt);
+		}
+		return conflicts;
+	});
+	const conflict = computed(() =>
+		conflictBatch.value ? conflictsByBatch.value.get(conflictBatch.value) : undefined,
+	);
+	const conflictTask = computed(() => props.transfers.tasks.value.find(({ id }) => id === conflict.value?.id));
+	const inspectedTask = computed(() =>
+		props.transfers.grouped.value.groups.find((task) => taskKey(task) === inspecting.value),
+	);
+	const issueMembers = computed(() =>
+		inspectedTask.value ? members(inspectedTask.value).filter(hasTransferIssue) : [],
+	);
+
+	watch(conflict, () => (applyRemaining.value = false), { flush: 'sync' });
+	watch(
+		() => props.transfers.uploadConflicts.value.length > 0,
+		(waiting) => {
+			if (!waiting) return;
+			section.value = 'active';
+			props.transfers.open.value = true;
+		},
+		{ immediate: true },
+	);
+	watch(props.transfers.open, (open) => {
+		if (open) return;
+		conflictBatch.value = undefined;
+		inspecting.value = undefined;
+	});
 
 	const focusedTask = computed(() =>
 		props.transfers.grouped.value.groups.find(({ batchId }) => batchId === props.transfers.focusedBatch.value),
@@ -51,7 +108,7 @@
 	watch([props.transfers.focusedBatch, () => focusedTask.value?.state], ([batchId]) => {
 		const task = focusedTask.value;
 		if (!batchId || !task || !props.transfers.open.value) return;
-		expanded.value = task.id;
+		expanded.value = taskKey(task);
 		section.value = isTransferFinished(task.state) ? 'history' : 'active';
 		if (isTransferFinished(task.state)) props.transfers.focusedBatch.value = undefined;
 	});
@@ -62,36 +119,31 @@
 
 	const replaceable = (task: TransferTask) => retryable(task) && task.error?.code === 'WORKSPACE_FILE_EXISTS';
 
+	const retryIssues = computed(() => issueMembers.value.filter(retryable));
+	const overwriteIssues = computed(() => issueMembers.value.filter(replaceable));
+
 	const retry = (tasks: TransferTask[], overwrite = false) =>
 		Promise.all(tasks.map((task) => props.transfers.retry(task, overwrite)));
 
-	function items(task: TransferTask): UiMenuItem[] {
-		const children = members(task);
-		return [
-			{ id: 'details', label: t('transferCenter.details'), icon: ChevronDown },
-			...(children.some(canCancelTransfer)
-				? [{ id: 'cancel', label: t('transferCenter.cancel'), icon: X, tone: 'danger' as const }]
-				: []),
-			...(children.some(retryable) ? [{ id: 'retry', label: t('transferCenter.retry'), icon: RotateCcw }] : []),
-			...(children.some(replaceable)
-				? [{ id: 'overwrite', label: t('transferCenter.overwrite'), icon: Copy }]
-				: []),
-			...(children.length === 1 && children[0].host && props.transfers.canRetry(children[0])
-				? [{ id: 'trust', label: t('transferCenter.verifyHost'), icon: Fingerprint }]
-				: []),
-		];
+	function toggleDetails(task: TransferTask) {
+		const key = taskKey(task);
+		expanded.value = expanded.value === key ? undefined : key;
 	}
 
-	function toggleDetails(id: string) {
-		expanded.value = expanded.value === id ? undefined : id;
+	function showIssue(task: TransferTask) {
+		const key = taskKey(task);
+		if (conflictsByBatch.value.has(key)) conflictBatch.value = key;
+		else inspecting.value = key;
 	}
 
-	function select(task: TransferTask, id: string) {
-		if (id === 'details') toggleDetails(task.id);
-		if (id === 'cancel') canceling.value = members(task).filter(canCancelTransfer);
-		if (id === 'overwrite') overwriting.value = members(task).filter(replaceable);
-		if (id === 'retry') void retry(members(task).filter(retryable));
-		if (id === 'trust') trusting.value = members(task)[0];
+	function cancelTask(task: TransferTask) {
+		const tasks = members(task).filter(canCancelTransfer);
+		if (tasks.length) canceling.value = tasks;
+	}
+
+	function decideConflict(decision: 'skip' | 'overwrite') {
+		const prompt = conflict.value;
+		if (prompt) props.transfers.resolveUploadConflict(prompt.id, decision, applyRemaining.value);
 	}
 
 	async function confirmHost() {
@@ -185,23 +237,33 @@
 									t(tab.value === 'active' ? 'transferCenter.empty' : 'transferCenter.emptyHistory')
 								"
 							/>
-							<TransferTaskRow
-								v-for="task in lists[tab.value]"
-								:key="task.id"
-								:task="task"
-								:i18n="i18n"
-								:items="items(task)"
-								:members="members(task)"
-								:can-retry="transfers.canRetry"
-								:expanded="expanded === task.id"
-								:date-format="dateFormat"
-								@details="toggleDetails(task.id)"
-								@select="select(task, $event)"
-								@cancel-member="canceling = [$event]"
-								@retry-member="retry([$event])"
-								@overwrite-member="overwriting = [$event]"
-								@trust-member="trusting = $event"
-							/>
+							<template
+								v-for="group in tab.value === 'active' ? activeGroup : historyGroups"
+								:key="group.key"
+							>
+								<h3 v-if="group.label" class="workspace-transfer-day">{{ group.label }}</h3>
+								<TransferTaskRow
+									v-for="task in group.tasks"
+									:key="taskKey(task)"
+									:task="task"
+									:i18n="i18n"
+									:paths="transfers.pathsFor(task)"
+									:members="members(task)"
+									:has-issue="
+										conflictsByBatch.has(taskKey(task)) || members(task).some(hasTransferIssue)
+									"
+									:can-retry="transfers.canRetry"
+									:expanded="expanded === taskKey(task)"
+									:time-format="timeFormat"
+									@details="toggleDetails(task)"
+									@issue="showIssue(task)"
+									@cancel="cancelTask(task)"
+									@cancel-member="canceling = [$event]"
+									@retry-member="retry([$event])"
+									@overwrite-member="overwriting = [$event]"
+									@trust-member="trusting = $event"
+								/>
+							</template>
 						</UiScrollArea>
 						<footer v-if="tab.value === 'active' && cancelable.length" class="workspace-transfer-footer">
 							<UiButton
@@ -272,34 +334,82 @@
 		@confirm="confirmHost"
 	/>
 	<UiDialog
+		:open="issueMembers.length > 0"
+		:title="t('transferCenter.issue')"
+		:close-label="t('close')"
+		@update:open="!$event && (inspecting = undefined)"
+	>
+		<ul class="workspace-transfer-issues">
+			<li v-for="task in issueMembers" :key="task.id" class="workspace-transfer-issue-item">
+				<span class="workspace-transfer-issue-icon"><FileIcon :name="task.label" kind="file" /></span>
+				<div class="workspace-transfer-issue-content">
+					<strong dir="auto">{{ task.label }}</strong>
+					<p v-if="task.destination" class="workspace-transfer-issue-target">
+						{{ t('transferCenter.to') }} <bdi>{{ task.destination }}</bdi>
+					</p>
+					<p class="workspace-transfer-issue-reason">{{ transferIssueReason(task, i18n) }}</p>
+					<UiButton
+						v-if="task.host && transfers.canRetry(task)"
+						class="workspace-transfer-issue-verify"
+						density="compact"
+						@click="
+							inspecting = undefined;
+							trusting = task;
+						"
+						>{{ t('transferCenter.verifyHost') }}</UiButton
+					>
+				</div>
+			</li>
+		</ul>
+		<template #footer>
+			<UiButton
+				v-if="overwriteIssues.length"
+				@click="
+					overwriting = overwriteIssues;
+					inspecting = undefined;
+				"
+			>
+				{{ t('transferCenter.overwrite') }}
+			</UiButton>
+			<UiButton
+				v-if="retryIssues.length"
+				tone="primary"
+				@click="
+					retry(retryIssues);
+					inspecting = undefined;
+				"
+			>
+				{{ t('transferCenter.retry') }}
+			</UiButton>
+			<UiButton v-if="!retryIssues.length" @click="inspecting = undefined">{{ t('close') }}</UiButton>
+		</template>
+	</UiDialog>
+	<UiDialog
 		:open="!!conflict"
 		:title="t('transferCenter.uploadConflict')"
 		:close-label="t('close')"
-		:show-close="false"
-		:close-on-escape="false"
-		:close-on-interact-outside="false"
+		@update:open="!$event && (conflictBatch = undefined)"
 	>
-		<p>{{ t('transferCenter.uploadConflictHint', { name: conflict?.label ?? '' }) }}</p>
-		<p class="workspace-upload-conflict-path">
-			<code>{{ conflict?.path }}</code>
-		</p>
+		<dl class="workspace-upload-conflict">
+			<div>
+				<dt>{{ t('transferCenter.files') }}</dt>
+				<dd>{{ conflict?.label }}</dd>
+			</div>
+			<div>
+				<dt>{{ t('transferCenter.to') }}</dt>
+				<dd>
+					<strong v-if="conflictTask?.destination">{{ conflictTask.destination }}</strong>
+					<code>{{ conflict?.path }}</code>
+				</dd>
+			</div>
+		</dl>
 		<label class="workspace-upload-conflict-apply">
 			<input v-model="applyRemaining" type="checkbox" />
 			{{ t('transferCenter.applyRemaining') }}
 		</label>
 		<template #footer>
-			<UiButton appearance="ghost" @click="transfers.cancelUploadConflict(conflict!.id)">
-				{{ t(conflict?.batch.tree ? 'transferCenter.cancel' : 'transferCenter.cancelFile') }}
-			</UiButton>
-			<UiButton @click="transfers.resolveUploadConflict(conflict!.id, 'skip', applyRemaining)">
-				{{ t('transferCenter.skip') }}
-			</UiButton>
-			<UiButton
-				tone="primary"
-				@click="transfers.resolveUploadConflict(conflict!.id, 'overwrite', applyRemaining)"
-			>
-				{{ t('transferCenter.replace') }}
-			</UiButton>
+			<UiButton @click="decideConflict('skip')">{{ t('transferCenter.skip') }}</UiButton>
+			<UiButton tone="primary" @click="decideConflict('overwrite')">{{ t('transferCenter.replace') }}</UiButton>
 		</template>
 	</UiDialog>
 </template>
@@ -317,6 +427,7 @@
 	}
 	.workspace-transfer-center[data-narrow='true'] {
 		--transfer-gutter: clamp(10px, 4vw, 16px);
+		--transfer-handle-height: 17px;
 		inset: auto 0 0;
 		width: 100%;
 		height: min(78dvh, 710px);
@@ -325,10 +436,10 @@
 		border-radius: 22px 22px 0 0;
 	}
 	.workspace-transfer-center > .ui-dialog__surface > .ui-dialog__header {
-		padding: 11px var(--transfer-gutter);
+		padding: 7px var(--transfer-gutter);
 	}
 	.workspace-transfer-center[data-narrow='true'] > .ui-dialog__surface > .ui-dialog__header {
-		padding-block-start: 22px;
+		padding-block-start: var(--transfer-handle-height);
 	}
 	.workspace-transfer-center .ui-dialog__title {
 		display: flex;
@@ -341,7 +452,7 @@
 		inset: 0 0 auto;
 		display: grid;
 		place-items: center;
-		height: 20px;
+		height: var(--transfer-handle-height);
 		touch-action: none;
 	}
 	.workspace-transfer-handle span {
@@ -391,9 +502,86 @@
 	.workspace-transfer-list .ui-empty-state {
 		margin: auto 0;
 	}
-	.workspace-upload-conflict-path {
-		overflow-wrap: anywhere;
+	.workspace-transfer-day {
+		margin: 3px 2px 0;
 		color: var(--ui-muted);
+		font-size: 12px;
+		font-weight: 540;
+	}
+	.workspace-transfer-issues,
+	.workspace-upload-conflict {
+		display: grid;
+		gap: 8px;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	.workspace-transfer-issue-item {
+		display: grid;
+		grid-template-columns: 32px minmax(0, 1fr);
+		align-items: start;
+		gap: 10px;
+		padding: 11px;
+		border: 1px solid color-mix(in srgb, var(--ui-border) 64%, transparent);
+		border-radius: 12px;
+		background: color-mix(in srgb, var(--ui-text) 3%, var(--ui-surface));
+		font-size: 13px;
+		line-height: 1.5;
+		overflow-wrap: anywhere;
+		user-select: text;
+	}
+	.workspace-transfer-issue-icon {
+		display: grid;
+		place-items: center;
+		block-size: 32px;
+		border-radius: 9px;
+		background: color-mix(in srgb, var(--ui-text) 6%, var(--ui-surface));
+		color: var(--ui-muted);
+	}
+	.workspace-transfer-issue-content strong {
+		display: block;
+		font-size: 14px;
+		font-weight: 600;
+		white-space: pre-wrap;
+	}
+	.workspace-transfer-issue-target {
+		margin: 2px 0 0;
+		color: var(--ui-muted);
+		font-size: 12px;
+	}
+	.workspace-transfer-issue-reason {
+		margin: 7px 0 0;
+	}
+	.workspace-transfer-issue-verify {
+		margin-block-start: 8px;
+	}
+	.workspace-upload-conflict > div {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 9px;
+		padding: 9px 11px;
+		border-radius: 9px;
+		background: color-mix(in srgb, var(--ui-text) 5%, var(--ui-surface));
+		overflow-wrap: anywhere;
+	}
+	.workspace-upload-conflict dd {
+		margin: 0;
+		color: var(--ui-muted);
+	}
+	.workspace-upload-conflict dt {
+		flex: none;
+	}
+	.workspace-upload-conflict dd {
+		min-width: 0;
+		text-align: end;
+	}
+	.workspace-upload-conflict strong,
+	.workspace-upload-conflict code {
+		display: block;
+	}
+	.workspace-upload-conflict code {
+		font-size: 12px;
 	}
 	.workspace-upload-conflict-apply {
 		display: flex;

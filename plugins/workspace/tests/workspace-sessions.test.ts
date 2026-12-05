@@ -70,6 +70,7 @@ it('clears the Connections binding on abort before dependency cleanup', () => {
 
 it('does not delete a suspended session until confirmation and releases marked tabs before window closure', async () => {
 	const scope = effectScope();
+	const hasPendingFiles = vi.fn(() => false);
 	const suspended: SessionInfo = {
 		id: randomUUID(),
 		connectionId: randomUUID(),
@@ -87,6 +88,7 @@ it('does not delete a suspended session until confirmation and releases marked t
 	});
 	const model = scope.run(() =>
 		useWorkspaceSessions({
+			hasPendingFiles,
 			ctx: {
 				signal: new AbortController().signal,
 				app: {
@@ -134,6 +136,15 @@ it('does not delete a suspended session until confirmation and releases marked t
 		expect(model.tabs.value).toHaveLength(1);
 		expect(model.suspended.value).toEqual([]);
 		update({ items: [{ ...suspended, state: 'attached' }] });
+		hasPendingFiles.mockReturnValueOnce(true);
+		const canceled = { preventDefault: vi.fn() };
+		const closing = beforeClose(canceled);
+		expect(model.confirmOpen.value).toBe(true);
+		model.answer(false);
+		await closing;
+		expect(canceled.preventDefault).toHaveBeenCalledOnce();
+		expect(model.tabs.value).toHaveLength(1);
+		expect(hasPendingFiles).toHaveBeenCalledWith(undefined);
 		const event = { preventDefault: vi.fn() };
 		await beforeClose(event);
 		expect(event.preventDefault).not.toHaveBeenCalled();

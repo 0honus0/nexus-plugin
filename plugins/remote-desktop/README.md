@@ -9,7 +9,7 @@ The browser registers a desktop opener with Connection Management and brings an 
 - **Native** uses IronRDP WebAssembly for RDP and noVNC for VNC. Nexus forwards the protocol to the browser and delivers session credentials over the signed-in connection. Use HTTPS when deploying the host.
 - **Guacamole** uses guacd to connect to the target. Nexus passes credentials to guacd on the server and gives the browser a short-lived session ticket.
 
-Select **Guacd** or **Native** and click a saved connection card. Search by name or address and filter using tags set in Connection Management. The first connection uses the current viewport. The browser remembers each connection's last windowed viewport size for its next session. RDP continues to adapt as the window is resized.
+Select **Guacd** or **Native** and click the green lightning bolt on a saved connection card. If the card shows a yellow exclamation mark, click it to see which credential is needed. Connections are grouped by tag and searchable by name, address, or tag. The first connection uses the current viewport. The browser remembers each connection's last windowed viewport size for its next session. RDP continues to adapt as the window is resized.
 
 When there are no saved RDP or VNC connections, **Add connection** opens a form inside Remote Desktop with RDP selected. The form saves through the Connection Management browser API and can use or create a password credential through the Credentials browser API.
 

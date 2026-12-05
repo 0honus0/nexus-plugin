@@ -2,6 +2,7 @@ export interface FileManagerFile {
 	readonly name: string;
 	readonly path: string;
 	readonly sessionId: string;
+	readonly connectionName: string;
 	readonly size: number;
 	/** Resolve another file on the same remote filesystem. Directories cannot be opened as documents. */
 	resolvePath(path: string, signal: AbortSignal): Promise<FileManagerFile>;

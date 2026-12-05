@@ -19,7 +19,7 @@
 		view: PluginWindowApi;
 		i18n: WorkspaceI18n;
 	}>();
-	const emit = defineEmits<{ busy: [value: boolean]; attachment: [value: AttachmentStatus] }>();
+	const emit = defineEmits<{ attachment: [value: AttachmentStatus] }>();
 	const transport = useSessionTransport(props.ctx, props.session.id, props.view.signal, {
 		suspended: () => props.session.state === 'suspended',
 
@@ -87,7 +87,6 @@
 			transport,
 			recovery,
 			input,
-			busy: (value) => emit('busy', value),
 		}"
 	/>
 	<WorkspaceHostTrust

@@ -206,7 +206,7 @@ test(
 		await expect(document.locator('iframe')).toHaveCount(0);
 		await expect(document.getByText('Embedded HTML preview marker')).toHaveCount(0);
 		await expect(document.locator('img')).toHaveAttribute('src', /^data:image\/png;base64,/u);
-		await expect(word.locator('.file-preview__info')).toHaveText('Read only');
+		await expect(word.locator('.file-preview__metadata')).toHaveText('Read only');
 		await expect(word.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
 		assert.equal(
 			requests.some((url) => /(?:SpreadsheetPreview|spreadsheet-preview\.worker)-/u.test(url)),

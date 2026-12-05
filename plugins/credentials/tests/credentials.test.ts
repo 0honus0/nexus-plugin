@@ -138,7 +138,6 @@ test(
 		await expect.poll(() => catalogRequests).toBeGreaterThan(initialRequests);
 
 		const addCredential = app.getByRole('button', { name: 'Add credential', exact: true });
-		await expect(addCredential).toHaveAttribute('title', 'Add credential');
 		await expect(addCredential).toHaveText('');
 		await addCredential.click();
 		const dialog = page.getByRole('dialog', { name: 'Add credential' });

@@ -78,7 +78,7 @@ function utf16WithoutSignature(bytes: Uint8Array<ArrayBuffer>): TextEncoding | u
 	if (!oddZeroes && evenZeroes >= minimum) return 'utf-16be';
 }
 
-export async function decodeText(buffer: ArrayBuffer, choice: EncodingChoice) {
+export async function decodeText(buffer: ArrayBuffer, choice: EncodingChoice, fallback: TextEncoding = 'gb18030') {
 	const bytes = new Uint8Array(buffer);
 	const [a, b, c] = bytes;
 	const signature =
@@ -117,7 +117,7 @@ export async function decodeText(buffer: ArrayBuffer, choice: EncodingChoice) {
 		// Statistical detection can pick an encoding that rejects valid GBK bytes.
 	}
 	try {
-		return await decode(bytes, 'gb18030');
+		return await decode(bytes, fallback);
 	} catch (cause) {
 		if (detectedEncoding) return decode(bytes, detectedEncoding);
 		throw cause;

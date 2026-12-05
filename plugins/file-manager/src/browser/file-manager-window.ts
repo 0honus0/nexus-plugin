@@ -40,6 +40,7 @@ interface FileWindowSession {
 	readonly signal: AbortSignal;
 	readonly connectionId: string;
 	readonly purpose: 'tab' | 'destination';
+	panelBusy: boolean;
 	state: 'opening' | 'confirm-host' | 'connected' | 'disconnected';
 	trust: FileHostTrust;
 	host?: FileHostConfirmation;
@@ -132,10 +133,18 @@ export class FileManagerWindow implements FileManagerWindowApi {
 
 	readonly hideTransfers = () => (this.#transfers.open.value = false);
 
-	readonly hasTransfers = (ownerId?: string): boolean => {
-		const sessions = ownerId ? [this.#entries.get(ownerId)] : [...this.#entries.values()];
-		return sessions.some((entry) => entry?.session && this.#transfers.hasPending(entry.session.id));
+	readonly hasPendingOperations = (ownerId?: string): boolean => {
+		if (this.#signal.aborted) return false;
+		const sessions = ownerId === undefined ? [...this.#entries.values()] : [this.#entries.get(ownerId)];
+		return sessions.some(
+			(entry) => entry?.session && (entry.panelBusy || this.#transfers.hasPending(entry.session.id)),
+		);
 	};
+
+	setPanelBusy(ownerId: string, sessionId: string, busy: boolean): void {
+		const entry = this.#entries.get(ownerId);
+		if (entry?.session?.id === sessionId) entry.panelBusy = busy;
+	}
 
 	get(id: string): FileWindowSession | undefined {
 		return this.#entries.get(id);
@@ -153,6 +162,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			signal: AbortSignal.any([this.#signal, controller.signal]),
 			connectionId,
 			purpose,
+			panelBusy: false,
 			state: 'opening',
 			trust: {},
 		});
@@ -188,7 +198,15 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		const entry = this.#entries.get(ownerId);
 		if (this.#signal.aborted || entry?.state !== 'connected' || entry.session?.id !== sessionId) return false;
 		return this.openPreview(
-			new WorkspacePreviewFile(this.#client, entry.signal, this.#transfers, sessionId, file, mode),
+			new WorkspacePreviewFile(
+				this.#client,
+				entry.signal,
+				this.#transfers,
+				sessionId,
+				entry.session.name,
+				file,
+				mode,
+			),
 		);
 	}
 

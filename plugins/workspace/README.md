@@ -5,7 +5,7 @@
 ## 设计
 
 - 后端持有 SSH 与 PTY 会话。浏览器的 xterm.js 通过 WebSocket 接入，浏览器通道断开时可重新接入原有 Shell，SSH 断开时由会话服务按重连流程重新拨号。 [会话服务](src/node/workspace-service.ts)
-- 文件面板使用 `FileManagerApi.bindWindow`，首次显示时由文件管理器为同一个连接档案独立建立 SSH/SFTP 会话，复用代理、跳板和已保存的主机指纹。终端和文件会话各自处理断线与关闭。
+- 文件面板使用 `FileManagerApi.bindWindow`，首次显示时由文件管理器为同一个连接档案独立建立 SSH/SFTP 会话，复用代理、跳板和已保存的主机指纹。关闭终端前查询文件管理器的待完成操作，终端和文件会话各自处理断线与关闭。
 - Remote Tools 提供状态采集和 Shell 的当前目录能力，终端可切换到文件管理器收藏的目录。
 
 ## 功能

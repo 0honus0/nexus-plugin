@@ -454,13 +454,22 @@
 		<UiDialog v-model:open="settingsOpen" :title="copy.office.settings" :close-label="copy.cancel">
 			<div class="spreadsheet-preview__settings">
 				<UiField :label="copy.office.rowsPerPage" v-slot="{ id }">
-					<UiInput :id="id" v-model="rowsField" type="number" min="10" max="2000" step="1" />
+					<UiInput
+						:id="id"
+						v-model="rowsField"
+						type="number"
+						inputmode="numeric"
+						min="10"
+						max="2000"
+						step="1"
+					/>
 				</UiField>
 				<UiField :label="copy.office.maximumColumns" v-slot="{ id }">
 					<UiInput
 						:id="id"
 						v-model="columnsField"
 						type="number"
+						inputmode="numeric"
 						min="5"
 						:max="spreadsheetMaximumColumns"
 						step="1"

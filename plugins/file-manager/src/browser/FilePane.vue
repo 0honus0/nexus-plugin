@@ -1,6 +1,6 @@
 <script setup lang="ts">
 	import { computed, onBeforeUnmount, onScopeDispose, ref, shallowRef, watch, nextTick, useTemplateRef } from 'vue';
-	import { useDropZone, useClipboard, useMediaQuery } from '@vueuse/core';
+	import { useDropZone, useClipboard, useMediaQuery, useStorage } from '@vueuse/core';
 	import {
 		Search,
 		Copy,
@@ -71,13 +71,13 @@
 		scale?: number;
 		filesOnly?: boolean;
 	}>();
-	const emit = defineEmits<{ busy: [value: boolean]; fileOpened: []; scale: [value: number] }>();
+	const emit = defineEmits<{ fileOpened: []; scale: [value: number] }>();
 	const { t } = props.i18n;
 	const listNavigation = useTemplateRef<FileManagerListNavigation>('fileList');
 	const lifetime = new AbortController();
 	const signal = AbortSignal.any([props.sessionSignal, lifetime.signal]);
 	onScopeDispose(() => lifetime.abort());
-	onBeforeUnmount(() => emit('busy', false));
+	onBeforeUnmount(() => props.manager.setPanelBusy(props.ownerId, props.sessionId, false));
 	const { context: ctx } = props.manager;
 	const client = new WorkspaceClient(ctx, signal),
 		shared = useWorkspaceFilesState();
@@ -100,11 +100,14 @@
 	);
 	const browserSearch = useFileSearch(ctx, props.sessionId, path, signal);
 	const { query: search, searching, truncated } = browserSearch;
+	const showHidden = useStorage('nexus-terminal:file-manager:show-hidden', true, undefined, {
+		writeDefaults: false,
+		flush: 'sync',
+	});
 	const surface = ref<HTMLElement>(),
 		searchTrigger = ref<InstanceType<typeof UiButton>>(),
 		searchDock = ref<HTMLElement>(),
 		searchExpanded = ref(false),
-		showHidden = ref(false),
 		sort = ref<FileSort>({ field: 'name', direction: 'asc' });
 	const {
 		scale: fileScale,
@@ -298,8 +301,8 @@
 	});
 	watch(
 		() => busy.value || !!syncing.value,
-		(value) => emit('busy', value),
-		{ immediate: true },
+		(value) => props.manager.setPanelBusy(props.ownerId, props.sessionId, value),
+		{ immediate: true, flush: 'sync' },
 	);
 	watch([visibleRows, sorting], () => {
 		if (sorting.value || (!selected.value.length && !anchor.value)) return;
@@ -736,18 +739,14 @@
 		<div class="workspace-file-header workspace-panel-bar">
 			<div class="workspace-file-tools">
 				<UiButton
-					class="workspace-file-upload workspace-panel-primary"
-					:appearance="filesOnly ? 'solid' : 'soft'"
-					:icon-only="!filesOnly"
-					tone="primary"
+					appearance="ghost"
+					icon-only
 					:aria-label="t('upload')"
 					:title="t('upload')"
-					:disabled="!enabled || !loaded || directoryChanging || busy"
+					:disabled="!canUpload"
 					@click="uploadInput?.click()"
-				>
-					<template #leading><Upload :size="16" /></template>
-					<span class="workspace-file-upload-label">{{ t('upload') }}</span>
-				</UiButton>
+					><Upload :size="16" aria-hidden="true"
+				/></UiButton>
 				<UiButton
 					appearance="ghost"
 					icon-only
@@ -1008,9 +1007,6 @@
 		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 25%, var(--ui-border));
 		flex: none;
 	}
-	.workspace-files:not([data-files-only]) .workspace-file-upload-label {
-		display: none;
-	}
 	.workspace-file-search {
 		flex-basis: 100%;
 	}
@@ -1023,12 +1019,6 @@
 	@container file-pane (max-width: 345px) {
 		[data-files-only] .workspace-file-tools {
 			gap: 4px;
-		}
-		.workspace-file-tools .workspace-file-upload {
-			--ui-button-padding-inline: 0px;
-		}
-		.workspace-file-upload-label {
-			display: none;
 		}
 	}
 	[data-files-only] .workspace-file-header {
@@ -1078,6 +1068,21 @@
 			grid-template-columns: minmax(0, 1fr);
 			gap: 6px;
 			padding: 10px;
+		}
+		[data-files-only] .workspace-file-tools {
+			flex-wrap: nowrap;
+		}
+		[data-files-only] .workspace-file-tools > .workspace-tool-group,
+		[data-files-only] .workspace-file-tools > :deep(.ui-button),
+		[data-files-only] .workspace-file-tools .workspace-tool-group > :deep(.ui-button) {
+			flex: 1 1 auto;
+			min-inline-size: 0;
+		}
+		[data-files-only] .workspace-file-tools > .workspace-tool-group:has(> .ui-button:nth-of-type(2)) {
+			flex-grow: 2;
+		}
+		[data-files-only] .workspace-file-tools > .workspace-tool-group:has(> .ui-button:nth-of-type(3)) {
+			flex-grow: 3;
 		}
 	}
 	.workspace-file-drop {

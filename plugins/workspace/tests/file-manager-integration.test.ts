@@ -164,7 +164,7 @@ test(
 		await files.getByRole('button', { name: 'terminal-config', exact: true }).dblclick();
 		const extensionless = page.getByRole('region', { name: 'terminal-config', exact: true });
 		await expect(extensionless.locator('.view-lines')).toContainText('连接名称=Nexus');
-		await expect(extensionless.locator('.file-preview__info')).toHaveText('UTF-8 · LF');
+		await expect(extensionless.locator('.file-preview__metadata--encoding')).toHaveText('UTF-8 · LF');
 		await page
 			.locator('.application-window')
 			.filter({ has: extensionless })
@@ -268,7 +268,7 @@ test(
 		const explicit = page.getByRole('region', { name: 'explicit.gbk', exact: true }).last();
 		await expect(explicit.locator('.view-lines')).toContainText('中文');
 		await expect(explicit.getByRole('combobox', { name: 'File encoding' })).toHaveText('GBK');
-		const encodingInfo = explicit.locator('.file-preview__info');
+		const encodingInfo = explicit.locator('.file-preview__metadata--encoding');
 		await expect(encodingInfo).toHaveText('GBK · CRLF');
 
 		const expectNotice = async (message: string) => {

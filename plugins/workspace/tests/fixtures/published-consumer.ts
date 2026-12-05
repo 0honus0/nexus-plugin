@@ -91,6 +91,7 @@ export function useFilePanel(
 	return context.use({ files: ['@nexus-terminal/file-manager', 'files'] }, (scope) => {
 		const window = scope.plugin.files.bindWindow(view, scope);
 		window.openSession('file-panel', connectionId);
+		void window.hasPendingOperations('file-panel');
 		scope.onDispose(() => window.closeSession('file-panel'));
 		void window.panel;
 	});

@@ -6,9 +6,8 @@ import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentia
 import { FolderOpen } from '@lucide/vue';
 import { defineAsyncComponent, defineComponent, h, onScopeDispose, reactive, shallowRef } from 'vue';
 import { useI18n } from 'vue-i18n';
-import type { PluginModuleApi, PluginWindowApi, PluginWindowProps } from 'nexus-terminal/browser';
+import type { PluginModuleApi, PluginScopeApi, PluginWindowApi, PluginWindowProps } from 'nexus-terminal/browser';
 import FilePreviewWindow from './FilePreviewWindow.vue';
-import FileManagerTile from './FileManagerTile.vue';
 import { language, messages } from './messages.js';
 import { previewFormat } from './preview-formats.js';
 import { PreviewDocument } from './preview-document.js';
@@ -80,8 +79,8 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			credentials.value = plugin.credentials;
 		},
 	);
-	const api: FileManagerApi = {
-		bindWindow(view, owner = view) {
+	const api = {
+		bindWindow(view: PluginWindowApi, owner: PluginScopeApi = view) {
 			const window = new FileManagerWindow(context, view, owner.signal, preferences, openFile, connections);
 			const removePluginCleanup = context.onDispose(dispose);
 			const removeViewCleanup = view.onDispose(dispose);
@@ -96,7 +95,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 
 			return window;
 		},
-	};
+	} satisfies FileManagerApi;
 	context.provide('files', api);
 
 	const component = defineComponent({
@@ -108,6 +107,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			if (!batch) {
 				const { locale } = useI18n({ useScope: 'global' });
 				const i18n = new FileManagerI18n(locale);
+				const files = api.bindWindow(view);
 				onScopeDispose(i18n.dispose);
 				return () =>
 					h(FileManagerApp, {
@@ -116,7 +116,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 						i18n,
 						connections: connections.value,
 						credentials: credentials.value,
-						api,
+						files,
 					});
 			}
 
@@ -174,7 +174,6 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 
 				icon: FolderOpen,
 				component,
-				tile: { component: FileManagerTile, showAtIconSize: true },
 				multipleWindows: true,
 				scrollMode: 'content',
 				defaultWindowSize: { width: 920, height: 600 },

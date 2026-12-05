@@ -15,9 +15,11 @@ import {
 } from '../shared/oidc-http-types.js';
 import type { OidcService } from './oidc-service.js';
 
-const cookieName = 'nexus.oidc';
-
 const cookieAttributes = { httpOnly: true, sameSite: 'lax' } as const;
+
+function loginCookie(state: string) {
+	return `nexus.oidc.${state}`;
+}
 
 export function registerOidcHttp(context: PluginContextApi, service: OidcService) {
 	if (!context.authMethods) throw new Error('OIDC_AUTH_METHOD_UNAVAILABLE');
@@ -38,8 +40,8 @@ export function registerOidcHttp(context: PluginContextApi, service: OidcService
 				output: OidcAuthorizationSchema,
 
 				async handler({ origin }: z.output<typeof OidcStartSchema>, signal, request) {
-					const { authorizationUrl, transaction } = await service.start(origin, signal);
-					request.setCookie(cookieName, transaction, {
+					const { authorizationUrl, transaction, state } = await service.start(origin, signal);
+					request.setCookie(loginCookie(state), transaction, {
 						...cookieAttributes,
 						path: finishPath,
 						secure: origin.startsWith('https:'),
@@ -55,15 +57,19 @@ export function registerOidcHttp(context: PluginContextApi, service: OidcService
 				output: EmptySchema,
 
 				async handler({ query }: z.output<typeof OidcFinishSchema>, signal, request) {
-					const transaction = parseCookie(request.cookieHeader ?? '')[cookieName];
-					const verified = await service.verify(transaction, query, signal);
-					if (!verified) {
+					const states = new URLSearchParams(query).getAll('state');
+					const [state] = states;
+					const name =
+						states.length === 1 && state && /^[\w-]{43}$/u.test(state) ? loginCookie(state) : undefined;
+					const transaction = name && parseCookie(request.cookieHeader ?? '')[name];
+					const verified = name ? await service.verify(transaction, query, signal) : undefined;
+					if (!name || !verified) {
 						context.app.log.report({ level: 'warn', code: 'OIDC_LOGIN_FAILED' });
 						throw new HttpFailure(401, 'OIDC_LOGIN_FAILED');
 					}
 					const { origin, revision } = verified;
 					service.assertCurrent(revision);
-					request.setCookie(cookieName, '', {
+					request.setCookie(name, '', {
 						...cookieAttributes,
 						path: finishPath,
 						secure: origin.startsWith('https:'),

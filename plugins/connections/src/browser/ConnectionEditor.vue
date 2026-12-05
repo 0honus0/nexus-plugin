@@ -382,6 +382,7 @@
 						@update:model-value="port = String($event)"
 						:id="field.id"
 						type="number"
+						inputmode="numeric"
 						required
 						min="1"
 						max="65535"

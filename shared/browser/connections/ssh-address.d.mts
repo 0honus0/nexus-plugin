@@ -4,4 +4,4 @@ export interface ParsedQuickAddress {
 	readonly username?: string;
 }
 
-export function parseQuickAddress(raw: string): ParsedQuickAddress | undefined;
+export function parseQuickAddress(raw: string, options?: { allowBareHost?: boolean }): ParsedQuickAddress | undefined;

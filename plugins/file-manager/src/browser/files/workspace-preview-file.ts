@@ -15,6 +15,7 @@ export class WorkspacePreviewFile implements FileManagerFile {
 		private readonly lifetime: AbortSignal,
 		private readonly transfers: Pick<WorkspaceTransfers, 'download'>,
 		readonly sessionId: string,
+		readonly connectionName: string,
 		entry: FileEntry,
 		readonly mode: FileManagerFile['mode'],
 	) {
@@ -33,7 +34,15 @@ export class WorkspacePreviewFile implements FileManagerFile {
 		const entry = await this.client.resolveFile(this.sessionId, path, active);
 		active.throwIfAborted();
 		if (entry.kind !== 'file') throw new Error('WORKSPACE_NOT_FILE');
-		return new WorkspacePreviewFile(this.client, this.lifetime, this.transfers, this.sessionId, entry, 'reuse');
+		return new WorkspacePreviewFile(
+			this.client,
+			this.lifetime,
+			this.transfers,
+			this.sessionId,
+			this.connectionName,
+			entry,
+			'reuse',
+		);
 	}
 
 	async read(maxBytes: number, signal: AbortSignal): Promise<ArrayBuffer> {

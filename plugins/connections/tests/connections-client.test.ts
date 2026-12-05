@@ -146,3 +146,32 @@ test('parseQuickAddress splits ssh commands, user@host:port, and IPv6 endpoints 
 	for (const value of ['ssh -p 0 example.com', 'ssh -pinvalid example.com', 'ssh://host:65536', 'user@[::1]:text'])
 		assert.equal(parseQuickAddress(value), undefined);
 });
+
+test('SSH import extracts connection fields from shorthand and OpenSSH arguments', () => {
+	const expected = { host: 'example.com', port: 9902, username: 'root' };
+	for (const value of [
+		'root@example.com -p9902',
+		'root@example.com -p 9902',
+		'-p 9902 root@example.com',
+		'root@example.com:9902',
+		'ssh://root@example.com:9902',
+		'ssh -lroot -p9902 -- example.com',
+		'ssh -o "Port 9902" -oUser=root example.com',
+		'ssh -i "$HOME/My key" -p9902 "root@example.com"',
+		'ssh -p9902 root@example.com echo -p1234',
+	]) {
+		assert.deepEqual(parseQuickAddress(value), expected, value);
+	}
+
+	assert.deepEqual(parseQuickAddress('example.com', { allowBareHost: true }), { host: 'example.com' });
+	assert.deepEqual(parseQuickAddress('2001:db8::1', { allowBareHost: true }), { host: '2001:db8::1' });
+	for (const value of [
+		'root@example.com -p',
+		'root@example.com -p65536',
+		'root@example.com another.example.com',
+		'ssh root@$HOST',
+		'ssh root@example.com; echo invalid',
+	]) {
+		assert.equal(parseQuickAddress(value, { allowBareHost: true }), undefined, value);
+	}
+});

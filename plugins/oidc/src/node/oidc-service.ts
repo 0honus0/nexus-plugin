@@ -93,7 +93,7 @@ export class OidcService {
 		signal.throwIfAborted();
 		if (this.#config !== config) throw new HttpFailure(503, 'OIDC_CONFIGURATION_CHANGED');
 		const transaction = this.#remember({ ...flow, purpose: 'login', config });
-		return { authorizationUrl, transaction };
+		return { authorizationUrl, transaction, state: flow.state };
 	}
 
 	async verify(transaction: string | undefined, query: string, signal: AbortSignal) {

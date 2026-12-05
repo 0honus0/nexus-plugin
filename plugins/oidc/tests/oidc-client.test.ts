@@ -3,6 +3,7 @@ import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
 import {
 	bindOidcAccount,
 	finishOidcPopupCallback,
+	resumeOidcSignIn,
 	signInWithOidc,
 	withOidcDeadline,
 } from '../src/browser/oidc-client-api';
@@ -262,9 +263,9 @@ it.each(['?state=stale&code=old', '?state=fixture&state=duplicate&code=old'])(
 	},
 );
 
-it('opens sign-in in a popup and completes the session in the original document', async () => {
+it('refreshes the original document when the popup completes sign-in', async () => {
 	const f = fixture();
-	f.fetch.mockResolvedValueOnce(Response.json({ authorizationUrl })).mockResolvedValueOnce(Response.json({}));
+	f.fetch.mockResolvedValueOnce(Response.json({ authorizationUrl }));
 	const action = { baseURL: basePath, signal: f.controller.signal, onComplete: vi.fn() };
 	const started = Promise.withResolvers<void>();
 	f.popup.location.assign.mockImplementationOnce(() => started.resolve());
@@ -278,21 +279,51 @@ it('opens sign-in in a popup and completes the session in the original document'
 		new URL(basePath + 'start', input.origin),
 		expect.objectContaining({ method: 'POST', body: JSON.stringify({ origin: input.origin }) }),
 	);
-	expect(f.popup.sessionStorage.setItem).toHaveBeenCalledExactlyOnceWith(key, 'fixture');
+	expect(f.popup.sessionStorage.setItem).not.toHaveBeenCalled();
 	expect(action.onComplete).not.toHaveBeenCalled();
 
-	f.channels[0]!.dispatchEvent(new MessageEvent('message', { data: { query } }));
+	f.channels[0]!.dispatchEvent(new MessageEvent('message', { data: { error: null } }));
 	await login;
 	expect(f.json).not.toHaveBeenCalled();
 	expect(f.replaceState).not.toHaveBeenCalled();
-	expect(f.fetch).toHaveBeenNthCalledWith(
-		2,
+	expect(f.fetch).toHaveBeenCalledOnce();
+	expect(f.channels[1]?.postMessage).toHaveBeenCalledExactlyOnceWith('received');
+	expect(action.onComplete).toHaveBeenCalledOnce();
+	expect(f.popup.close).not.toHaveBeenCalled();
+	expect(f.report).not.toHaveBeenCalled();
+});
+
+it('lets the callback stay open when the original document cannot confirm the new session', async () => {
+	const f = fixture();
+	f.fetch.mockResolvedValueOnce(Response.json({ authorizationUrl }));
+	const action = {
+		baseURL: basePath,
+		signal: f.controller.signal,
+		onComplete: vi.fn().mockRejectedValueOnce(new Error('session check unavailable')),
+	};
+	const started = Promise.withResolvers<void>();
+	f.popup.location.assign.mockImplementationOnce(() => started.resolve());
+	const result = expect(signInWithOidc(action)).rejects.toThrow('session check unavailable');
+	await started.promise;
+	f.channels[0]!.dispatchEvent(new MessageEvent('message', { data: { error: null } }));
+	await result;
+	expect(f.channels).toHaveLength(1);
+	expect(f.channels[0]?.postMessage).not.toHaveBeenCalled();
+	expect(f.popup.close).not.toHaveBeenCalled();
+});
+
+it('completes the login in the callback even when the original document is gone', async () => {
+	const f = fixture(query);
+	f.fetch.mockResolvedValueOnce(Response.json({}));
+	const action = { baseURL: basePath, signal: f.controller.signal, onComplete: vi.fn() };
+	await resumeOidcSignIn(action, query);
+	expect(f.fetch).toHaveBeenCalledExactlyOnceWith(
 		new URL(basePath + 'finish', input.origin),
 		expect.objectContaining({ method: 'POST', credentials: 'same-origin', body: JSON.stringify({ query }) }),
 	);
+	expect(f.channels[0]?.postMessage).toHaveBeenCalledExactlyOnceWith({ error: null });
 	expect(action.onComplete).toHaveBeenCalledOnce();
-	expect(f.popup.close).toHaveBeenCalledOnce();
-	expect(f.report).not.toHaveBeenCalled();
+	expect(f.close).not.toHaveBeenCalled();
 });
 
 it('ends a pending login after returning to the original page with the popup closed', async () => {

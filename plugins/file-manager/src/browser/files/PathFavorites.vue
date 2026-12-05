@@ -136,7 +136,7 @@
 			/>
 			<div class="workspace-library-list">
 				<article v-for="item in items" :key="item.id" class="workspace-library-row">
-					<button class="workspace-library-main" :title="item.path" @click="visit(item)">
+					<button class="workspace-library-main" :data-ui-tooltip="item.path" @click="visit(item)">
 						<span class="workspace-library-symbol"><FolderHeart :size="20" /></span
 						><span
 							><strong>{{ item.name }}</strong

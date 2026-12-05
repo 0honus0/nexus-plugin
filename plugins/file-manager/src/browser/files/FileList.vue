@@ -17,7 +17,6 @@
 	defineSlots<FileManagerListSlots>();
 
 	const columns = [
-		{ key: 'type', label: 'fileType', minimum: 36, initial: 48 },
 		{ key: 'name', label: 'sortName', minimum: 100, sort: 'name', initial: 240 },
 		{ key: 'size', label: 'fileSize', minimum: 54, sort: 'size', initial: 76 },
 		{ key: 'permissions', label: 'filePermissions', minimum: 70, initial: 86 },
@@ -37,7 +36,12 @@
 	);
 	const table = useTemplateRef<HTMLElement>('table');
 	const { width: tableWidth } = useElementSize(table);
-	const wideTable = computed(() => tableWidth.value >= 500 && tableWidth.value / (props.scale ?? 1) >= 560);
+	const tableLayout = computed(() => {
+		const width = tableWidth.value / (props.scale ?? 1);
+		if (width >= 445) return 'full';
+		if (width >= 400) return 'size';
+		return 'compact';
+	});
 	let resizing: { column: Column; pointer: number; x: number; width: number; zoom: number } | undefined;
 
 	function setColumnWidth(column: Column, width: number) {
@@ -172,7 +176,7 @@
 		ref="table"
 		class="workspace-file-viewport"
 		:data-files-only="filesOnly || undefined"
-		:data-wide-table="wideTable || undefined"
+		:data-file-layout="tableLayout"
 		:style="columnStyles"
 	>
 		<div class="workspace-file-columns">
@@ -269,15 +273,19 @@
 						@pointerenter="emit('prefetch', entry, $event)"
 						@pointerleave="emit('cancelPrefetch')"
 					>
-						<slot name="icon" :entry="entry" /><span
-							class="workspace-file-name"
-							:title="displayName(entry)"
-						>
-							<span class="workspace-file-name-line">
-								<span class="workspace-file-stem">{{ stem(entry) }}</span>
-								<span v-if="suffix(entry)" class="workspace-file-extension">{{ suffix(entry) }}</span>
+						<span class="workspace-file-name" :title="displayName(entry)">
+							<slot name="icon" :entry="entry" />
+							<span class="workspace-file-name-content">
+								<span class="workspace-file-name-line">
+									<span class="workspace-file-stem">{{ stem(entry) }}</span>
+									<span v-if="suffix(entry)" class="workspace-file-extension">{{
+										suffix(entry)
+									}}</span>
+								</span>
+								<span v-if="location(entry)" class="workspace-file-location">{{
+									location(entry)
+								}}</span>
 							</span>
-							<span v-if="location(entry)" class="workspace-file-location">{{ location(entry) }}</span>
 						</span>
 						<span class="workspace-file-size">{{
 							isParent(entry)
@@ -315,9 +323,11 @@
 
 <style scoped>
 	.workspace-file-viewport {
-		--file-icon-width: 18px;
 		--file-column-gap: 6px;
-		--file-columns: var(--file-icon-width) minmax(0, 1fr) min(39%, 118px);
+		--file-size-track: clamp(54px, var(--file-size-width, 76px), 15%);
+		--file-permissions-track: clamp(70px, var(--file-permissions-width, 86px), 17%);
+		--file-modified-track: clamp(86px, var(--file-modified-width, 144px), 23%);
+		--file-columns: minmax(0, 1fr) min(39%, 118px);
 		position: relative;
 		display: grid;
 		grid-template-rows: auto minmax(0, 1fr);
@@ -325,6 +335,17 @@
 		flex: 1 1 0;
 		min-height: 0;
 		overflow: clip;
+	}
+	.workspace-file-viewport[data-file-layout='size'] {
+		--file-columns: minmax(0, 1fr) var(--file-size-track) var(--file-modified-track);
+	}
+	.workspace-file-viewport[data-file-layout='full'] {
+		--file-name-space: calc(
+			100% - var(--file-size-track) - var(--file-permissions-track) - var(--file-modified-track) - 3 *
+				var(--file-column-gap)
+		);
+		--file-columns: min(var(--file-name-width, 100%), var(--file-name-space)) var(--file-size-track)
+			var(--file-permissions-track) var(--file-modified-track);
 	}
 	.workspace-file-list {
 		box-sizing: border-box;
@@ -371,7 +392,6 @@
 		font-weight: 500;
 	}
 	.workspace-file-row.is-parent .workspace-file-name {
-		grid-column: 2;
 		color: var(--ui-muted);
 		font-weight: 520;
 		letter-spacing: 0.06em;
@@ -388,6 +408,12 @@
 		outline-offset: -2px;
 	}
 	.workspace-file-name {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+	}
+	.workspace-file-name-content {
 		display: grid;
 		min-width: 0;
 		line-height: 18px;
@@ -426,7 +452,6 @@
 	}
 	.workspace-file-size,
 	.workspace-file-permissions,
-	.workspace-file-column[data-column='type'],
 	.workspace-file-column[data-column='size'],
 	.workspace-file-column[data-column='permissions'],
 	.workspace-file-column-resizer {
@@ -456,11 +481,9 @@
 		scrollbar-gutter: stable;
 	}
 	[data-files-only] .workspace-file-columns,
-	[data-wide-table] .workspace-file-columns {
+	[data-file-layout='size'] .workspace-file-columns,
+	[data-file-layout='full'] .workspace-file-columns {
 		display: grid;
-	}
-	.workspace-file-column[data-column='name'] {
-		grid-column: 2;
 	}
 	.workspace-file-column {
 		display: flex;
@@ -497,45 +520,33 @@
 		inset-inline-end: 0;
 	}
 	[data-files-only] .workspace-file-list,
-	[data-wide-table] .workspace-file-list {
+	[data-file-layout='size'] .workspace-file-list,
+	[data-file-layout='full'] .workspace-file-list {
 		min-height: 0;
 		padding: 0;
 		scrollbar-gutter: stable;
 	}
 	[data-files-only] .workspace-file-row,
-	[data-wide-table] .workspace-file-row {
+	[data-file-layout='size'] .workspace-file-row,
+	[data-file-layout='full'] .workspace-file-row {
 		padding-inline: calc(6px / var(--workspace-file-scale, 1));
 		border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 70%, transparent);
 		border-radius: 0;
 	}
-	[data-wide-table] .workspace-file-columns,
-	[data-wide-table] .workspace-file-row {
-		--type-track: clamp(36px, var(--file-type-width, 48px), 14%);
-		--size-track: clamp(54px, var(--file-size-width, 76px), 15%);
-		--permissions-track: clamp(70px, var(--file-permissions-width, 86px), 17%);
-		--modified-track: clamp(86px, var(--file-modified-width, 144px), 23%);
-		--name-space: calc(
-			100% - var(--type-track) - var(--size-track) - var(--permissions-track) - var(--modified-track) - 4 *
-				var(--file-column-gap)
-		);
-		grid-template-columns:
-			var(--type-track) min(var(--file-name-width, 100%), var(--name-space)) var(--size-track)
-			var(--permissions-track) var(--modified-track);
-	}
-	[data-wide-table] .workspace-file-column {
+	[data-file-layout='size'] .workspace-file-column[data-column='size'],
+	[data-file-layout='full'] .workspace-file-column {
 		display: flex;
 	}
-	[data-wide-table] .workspace-file-column-resizer,
-	[data-wide-table] .workspace-file-size,
-	[data-wide-table] .workspace-file-permissions {
+	[data-file-layout='size'] .workspace-file-size,
+	[data-file-layout='full'] .workspace-file-column-resizer,
+	[data-file-layout='full'] .workspace-file-size,
+	[data-file-layout='full'] .workspace-file-permissions {
 		display: block;
 	}
-	[data-wide-table] .workspace-file-modified,
-	[data-wide-table] .workspace-file-size,
-	[data-wide-table] .workspace-file-permissions {
+	[data-file-layout='full'] .workspace-file-modified {
 		text-align: start;
 	}
-	[data-wide-table] .workspace-file-column[data-column='modified'] {
+	[data-file-layout='full'] .workspace-file-column[data-column='modified'] {
 		justify-content: start;
 	}
 	.workspace-file-loading {

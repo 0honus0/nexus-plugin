@@ -3,7 +3,7 @@
 	import { useEventListener, useResizeObserver } from '@vueuse/core';
 	import { useI18n } from 'vue-i18n';
 	import { ChevronLeft, ChevronRight, ListTree, Maximize, Minus, Plus, Search, X, ZoomIn } from '@lucide/vue';
-	import { UiButton, UiDropdownMenu, UiLoadingTiles } from 'nexus-terminal/browser/ui';
+	import { UiButton, UiDropdownMenu, UiInput, UiLoadingTiles } from 'nexus-terminal/browser/ui';
 	import {
 		AnnotationEditorType,
 		AnnotationMode,
@@ -40,6 +40,7 @@
 	const pageViews = ref<HTMLDivElement>();
 	const searchBar = ref<InstanceType<typeof PreviewSearchBar>>();
 	const page = ref(position.value.page);
+	const pageInput = ref(String(page.value));
 	const pageCount = ref(0);
 	const scale = ref(1);
 	const narrow = ref(false);
@@ -76,6 +77,9 @@
 	let task: PDFDocumentLoadingTask | undefined;
 	let initialized = false;
 	let navigation = 0;
+	watch(page, (value) => {
+		pageInput.value = String(value);
+	});
 
 	async function load() {
 		const container = scroller.value;
@@ -160,15 +164,14 @@
 		{ signal },
 	);
 
-	eventBus.on(
-		'pagechanging',
-		({ pageNumber }: { pageNumber: number }) => {
-			if (!initialized || !props.visible || !scroller.value?.clientWidth) return;
-			page.value = pageNumber;
-			position.value = { ...position.value, page: pageNumber };
-		},
-		{ signal },
-	);
+	function syncPage(pageNumber: number) {
+		if (!initialized || !props.visible || !scroller.value?.clientWidth) return;
+		page.value = pageNumber;
+		pageInput.value = String(pageNumber);
+		if (position.value.page !== pageNumber) position.value = { ...position.value, page: pageNumber };
+	}
+
+	eventBus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => syncPage(pageNumber), { signal });
 
 	eventBus.on(
 		'scalechanging',
@@ -199,9 +202,10 @@
 				return;
 			}
 			await nextTick();
-			if (!viewer || !scroller.value?.clientWidth) return;
+			if (signal.aborted || !props.visible || !viewer || !scroller.value?.clientWidth) return;
 			viewer.currentScaleValue = position.value.scale;
 			viewer.update();
+			syncPage(viewer.currentPageNumber);
 		},
 	);
 
@@ -223,7 +227,7 @@
 	function pageEntered(event: Event) {
 		const input = event.currentTarget as HTMLInputElement;
 		const value = input.valueAsNumber;
-		input.value = String(page.value);
+		pageInput.value = String(page.value);
 		if (Number.isFinite(value)) void jumpToPage(value);
 	}
 
@@ -431,11 +435,12 @@
 				>
 					<ChevronLeft :size="16" />
 				</UiButton>
-				<input
+				<UiInput
+					v-model="pageInput"
 					type="number"
+					inputmode="numeric"
 					min="1"
 					:max="pageCount"
-					:value="page"
 					:disabled="!pageCount"
 					:aria-label="labels.page"
 					@change="pageEntered"
@@ -570,23 +575,15 @@
 		border-block-end: 1px solid var(--ui-border);
 		background: var(--ui-surface);
 	}
-	.pdf-preview__pagination input {
-		width: 3.5em;
-		min-width: 0;
-		height: 28px;
-		appearance: textfield;
-		border: 1px solid var(--ui-border);
-		border-radius: 6px;
-		background: var(--ui-surface);
-		color: var(--ui-text);
-		font: inherit;
-		font-size: 12px;
-		text-align: center;
+	.pdf-preview__pagination > [data-ui='input'] {
+		--ui-input-height: 28px;
+		--ui-input-font-size: 12px;
+		--ui-control-padding-inline: 2px;
+		--ui-control-radius: 6px;
+		width: 42px;
 	}
-	.pdf-preview__pagination input::-webkit-inner-spin-button,
-	.pdf-preview__pagination input::-webkit-outer-spin-button {
-		appearance: none;
-		margin: 0;
+	.pdf-preview__pagination :deep(input) {
+		text-align: center;
 	}
 	.pdf-preview__page-count {
 		color: var(--ui-muted);

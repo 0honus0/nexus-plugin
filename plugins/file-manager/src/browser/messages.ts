@@ -1,13 +1,6 @@
 export const messages = {
 	en: {
 		title: 'File Manager',
-		tileTitle: 'Files',
-		tile: {
-			folders: 'Folders',
-			text: 'Text',
-			images: 'Images',
-			sheets: 'Sheets',
-		},
 		loading: 'Opening File Manager…',
 		empty: 'Open a file from File Manager.',
 		viewMode: 'View mode',
@@ -21,6 +14,7 @@ export const messages = {
 		mixedEndings: 'Mixed',
 		editor: {
 			settings: 'Editor settings',
+			location: 'File location',
 			tabScope: 'Tabs in new windows',
 			shared: 'Shared across sessions',
 			perSession: 'Separate by session',
@@ -110,13 +104,6 @@ export const messages = {
 	},
 	zh: {
 		title: '文件管理器',
-		tileTitle: '文件',
-		tile: {
-			folders: '目录',
-			text: '文本',
-			images: '图片',
-			sheets: '表格',
-		},
 		loading: '正在打开文件管理器…',
 		empty: '从文件管理器打开文件。',
 		viewMode: '显示模式',
@@ -130,6 +117,7 @@ export const messages = {
 		mixedEndings: '混合',
 		editor: {
 			settings: '编辑器设置',
+			location: '文件位置',
 			tabScope: '新窗口标签范围',
 			shared: '跨会话共享',
 			perSession: '每个会话独立',

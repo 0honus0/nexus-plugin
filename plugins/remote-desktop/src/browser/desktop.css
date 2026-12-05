@@ -225,9 +225,9 @@
 	--ui-button-background: color-mix(in srgb, var(--ui-primary) 14%, var(--ui-surface));
 }
 
-.remote-desktop-setup__filters {
+.remote-desktop-setup__toolbar {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) clamp(112px, 24cqi, 156px) auto;
+	grid-template-columns: minmax(0, 1fr) auto;
 	align-items: center;
 	gap: 8px;
 }
@@ -238,19 +238,19 @@
 	--ui-button-text: var(--ui-muted);
 }
 
-@container remote-desktop (max-width: 460px) {
-	.remote-desktop-setup__filters {
-		grid-template-columns: minmax(0, 1fr) auto;
+@container remote-desktop (max-width: 420px) {
+	.remote-desktop-setup__toolbar {
+		grid-template-columns: minmax(0, 1fr);
 	}
 
-	.remote-desktop-setup__filters > [data-ui='input'] {
-		grid-column: 1 / -1;
+	.remote-desktop-setup__toolbar > .remote-desktop-mode > button {
+		--ui-button-height: 36px;
 	}
 }
 
 .remote-desktop-targets {
 	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, max(224px, calc((100% - 20px) / 3))), 1fr));
 	gap: 10px;
 }
 
@@ -270,8 +270,7 @@
 	--_target-accent: var(--ui-app-cyan, var(--ui-primary));
 }
 
-.remote-desktop-target.ui-action-card:hover:not(:disabled),
-.remote-desktop-target.ui-action-card[aria-busy='true'] {
+.remote-desktop-target.ui-action-card:hover:not(:disabled) {
 	--ui-action-card-background: color-mix(in srgb, var(--_target-accent) 6%, var(--ui-surface));
 	border-color: color-mix(in srgb, var(--_target-accent) 45%, var(--ui-border));
 }
@@ -280,33 +279,45 @@
 	opacity: var(--ui-disabled-opacity, 0.62);
 }
 
+.remote-desktop-setup:has(.remote-desktop-target[aria-busy='true']) .remote-desktop-target.ui-action-card:disabled {
+	opacity: 1;
+}
+
 .remote-desktop-target .ui-action-card__content {
 	display: grid;
 	grid-template-columns: auto minmax(0, 1fr) auto;
 	align-items: center;
 	gap: 10px;
-	min-height: 72px;
-	padding: 9px 11px;
+	min-height: 60px;
+	padding: 8px 10px;
 }
 
 .remote-desktop-target__icon,
 .remote-desktop-target__action {
 	display: grid;
 	place-items: center;
-	color: var(--_target-accent);
-	background: color-mix(in srgb, var(--_target-accent) 12%, var(--ui-surface));
 }
 
 .remote-desktop-target__icon {
-	width: 38px;
-	height: 38px;
-	border-radius: 10px;
+	width: 34px;
+	height: 34px;
+	border-radius: 9px;
+	color: var(--_target-accent);
+	background: color-mix(in srgb, var(--_target-accent) 12%, var(--ui-surface));
 }
 
 .remote-desktop-target__action {
 	width: 28px;
 	height: 28px;
-	border-radius: 8px;
+	color: var(--ui-success);
+}
+
+.remote-desktop-target__warning {
+	color: var(--ui-warning);
+}
+
+.remote-desktop-target__action .desktop-connect-spinner {
+	color: var(--_target-accent);
 }
 
 .remote-desktop-target__body {
@@ -414,16 +425,6 @@
 	grid-column: 1 / -1;
 }
 
-.remote-desktop-create input[type='number'] {
-	appearance: textfield;
-}
-
-.remote-desktop-create input[type='number']::-webkit-inner-spin-button,
-.remote-desktop-create input[type='number']::-webkit-outer-spin-button {
-	margin: 0;
-	appearance: none;
-}
-
 .desktop-connect-spinner {
 	animation: desktop-connect-spin 900ms linear infinite;
 }
@@ -441,12 +442,6 @@ html[data-ui-motion='reduced'] .desktop-connect-spinner {
 @media (prefers-reduced-motion: reduce) {
 	.desktop-connect-spinner {
 		animation: none;
-	}
-}
-
-@container remote-desktop (max-width: 604px) {
-	.remote-desktop-targets {
-		grid-template-columns: minmax(0, 1fr);
 	}
 }
 
@@ -494,15 +489,15 @@ html[data-ui-motion='reduced'] .desktop-connect-spinner {
 }
 
 .remote-desktop-certificate-dialog {
+	--ui-dialog-width: 620px;
 	--ui-dialog-footer-gap: 8px;
 }
 
 .remote-desktop-certificate {
 	display: grid;
-	gap: 12px;
+	gap: 10px;
 	min-width: 0;
 	overflow-wrap: anywhere;
-	container-type: inline-size;
 }
 
 .remote-desktop-certificate__warning {
@@ -515,74 +510,46 @@ html[data-ui-motion='reduced'] .desktop-connect-spinner {
 	line-height: 1.5;
 }
 
-.remote-desktop-certificate__server-card {
-	padding: 12px;
-	border: 1px solid color-mix(in srgb, var(--ui-primary) 18%, var(--ui-border));
-	border-radius: var(--ui-radius, 10px);
-	background: color-mix(in srgb, var(--ui-primary) 6%, var(--ui-surface));
+.remote-desktop-certificate__details {
+	padding-inline: 2px;
 }
 
-.remote-desktop-certificate__server {
+.remote-desktop-certificate__details summary {
 	display: flex;
 	align-items: center;
-	gap: 10px;
-	font-size: 15px;
+	justify-content: space-between;
+	min-height: 30px;
+	color: var(--ui-muted);
+	font-size: 12px;
+	font-weight: 500;
+	list-style: none;
+	cursor: pointer;
 }
 
-.remote-desktop-certificate__server svg {
-	flex: none;
-	color: var(--ui-primary);
+.remote-desktop-certificate__details summary::-webkit-details-marker {
+	display: none;
+}
+
+.remote-desktop-certificate__details[open] summary svg {
+	transform: rotate(180deg);
 }
 
 .remote-desktop-certificate__identity {
 	display: grid;
 	grid-template-columns: fit-content(40%) minmax(0, 1fr);
 	gap: 5px 12px;
-	margin: 10px 0 0;
+	margin: 4px 0 0;
 	font-size: 12px;
 	line-height: 1.5;
 }
 
-.remote-desktop-certificate dt {
+.remote-desktop-certificate__identity dt {
 	color: var(--ui-muted);
 }
 
-.remote-desktop-certificate dd {
+.remote-desktop-certificate__identity dd {
 	min-width: 0;
 	margin: 0;
-}
-
-.remote-desktop-certificate__fingerprints {
-	margin: 0;
-	border: 1px solid var(--ui-border);
-	border-radius: var(--ui-radius, 10px);
-	background: color-mix(in srgb, var(--ui-background) 55%, var(--ui-surface));
-}
-
-.remote-desktop-certificate__fingerprint {
-	display: grid;
-	grid-template-columns: minmax(0, 32%) minmax(0, 1fr);
-	align-items: start;
-	gap: 12px;
-	padding: 10px 12px;
-	font-size: 12px;
-	line-height: 1.5;
-}
-
-.remote-desktop-certificate__fingerprint + .remote-desktop-certificate__fingerprint {
-	border-block-start: 1px solid var(--ui-border);
-}
-
-.remote-desktop-certificate__fingerprint code {
-	display: block;
-	color: var(--ui-text);
-	font-family: var(--ui-font-mono, monospace);
-	font-size: 11px;
-	user-select: text;
-}
-
-.remote-desktop-certificate__fingerprint code > span {
-	display: inline-block;
 }
 
 .remote-desktop-certificate-dialog .remote-desktop-certificate__action {
@@ -592,13 +559,6 @@ html[data-ui-motion='reduced'] .desktop-connect-spinner {
 	padding-block: 5px;
 	line-height: 1.25;
 	white-space: normal;
-}
-
-@container (max-width: 340px) {
-	.remote-desktop-certificate__fingerprint {
-		grid-template-columns: minmax(0, 1fr);
-		gap: 5px;
-	}
 }
 
 .remote-desktop-file-clipboard {

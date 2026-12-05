@@ -66,14 +66,13 @@
 			component: WorkspaceFilePane,
 
 			props() {
-				const { ctx, view, session, transport, busy, active } = props.context;
+				const { ctx, view, session, transport, active } = props.context;
 				return {
 					ctx,
 					session,
 					active: active && visible('files') && view.state.value.mode !== 'minimized',
 					terminalAvailable: transport.connected.value && !transport.terminalClosed.value,
 					onFileOpened: fileOpened,
-					onBusy: busy,
 				};
 			},
 		},

@@ -2,6 +2,8 @@
 	import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, useId, watch } from 'vue';
 	import { useStorage } from '@vueuse/core';
 	import {
+		ChevronDown,
+		CircleAlert,
 		Clipboard,
 		ClipboardType,
 		Keyboard,
@@ -11,13 +13,13 @@
 		Monitor,
 		PanelsTopLeft,
 		Pin,
-		Plug2,
 		Plus,
 		Pointer,
 		RefreshCw,
 		Search,
 		Touchpad,
 		Unplug,
+		Zap,
 	} from '@lucide/vue';
 	import { useI18n } from 'vue-i18n';
 	import { z } from 'zod';
@@ -29,10 +31,13 @@
 		UiEmptyState,
 		UiInput,
 		UiLoadingTiles,
-		UiSelect,
+		UiTransition,
 	} from 'nexus-terminal/browser/ui';
-	import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
+	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
+	import ConnectionGroups from '../../../../shared/browser/connections/ConnectionGroups.vue';
+	import FingerprintRows from '../../../../shared/browser/connections/FingerprintRows.vue';
+	import { groupConnections } from '../../../../shared/browser/connections/group-connections.mjs';
 	import {
 		DesktopDisplaySchema,
 		DesktopSessionResponseSchema,
@@ -65,7 +70,7 @@
 		targetChanged: [id: string | undefined];
 		creationChanged: [open: boolean];
 	}>();
-	const { t } = useI18n({ useScope: 'local', messages });
+	const { t, n } = useI18n({ useScope: 'local', messages });
 	const viewport = ref<HTMLElement>();
 	const app = ref<HTMLElement>();
 	const toolbar = ref<HTMLElement>();
@@ -87,7 +92,7 @@
 	watch(createOpen, (open) => emit('creationChanged', open), { flush: 'sync' });
 	const mode = ref<DesktopMode>('native');
 	const search = ref('');
-	const selectedTagId = ref('all');
+	const query = computed(() => search.value.trim().toLocaleLowerCase());
 	const guacamole = ref(false);
 	const modesReady = ref(false);
 	const loadingCatalog = ref(false);
@@ -144,9 +149,9 @@
 	const certificateFingerprints = computed(() => {
 		const current = certificate.value;
 		if (!current) return [];
-		const fingerprints = [{ label: 'certificateFingerprint', octets: current.fingerprint.split(':') }];
+		const fingerprints = [{ label: t('certificateFingerprint'), value: current.fingerprint }];
 		if (certificateChanged.value && current.previousFingerprint) {
-			fingerprints.push({ label: 'previousFingerprint', octets: current.previousFingerprint.split(':') });
+			fingerprints.push({ label: t('previousFingerprint'), value: current.previousFingerprint });
 		}
 		return fingerprints;
 	});
@@ -159,45 +164,36 @@
 
 	const catalog = computed(() => {
 		try {
-			const { connections, tags } = props.connections.catalog.value;
+			const { connections } = props.connections.catalog.value;
 			return {
 				items: connections.filter(({ type }) => type !== 'ssh'),
-				tags,
 				loaded: props.connections.loaded.value,
 			};
 		} catch (cause) {
 			if (!(cause instanceof Error) || !('code' in cause) || cause.code !== 'PLUGIN_SERVICE_EXPIRED') throw cause;
-			return { items: [], tags: [], loaded: false };
+			return { items: [], loaded: false };
 		}
 	});
 	const connections = computed(() => catalog.value.items);
-	const desktopTags = computed(() => {
-		const names = new Set(connections.value.flatMap(({ tags }) => tags));
-		return catalog.value.tags.filter(({ name }) => names.has(name));
-	});
-	const tagOptions = computed(() => [
-		{ value: 'all', label: t('allTags') },
-		...desktopTags.value.map(({ id, name }) => ({ value: id, label: name })),
-		{ value: 'untagged', label: t('untagged') },
-	]);
-	const tag = computed({
-		get: () => (tagOptions.value.some(({ value }) => value === selectedTagId.value) ? selectedTagId.value : 'all'),
-
-		set: (id: string) => {
-			selectedTagId.value = id;
-		},
-	});
-	const visibleConnections = computed(() => {
-		const query = search.value.trim().toLowerCase();
-		const tagName = desktopTags.value.find(({ id }) => id === tag.value)?.name;
-		const untagged = tag.value === 'untagged';
-		return connections.value.filter(({ id, name, host, port, tags }) => {
-			if (state.value === 'connecting' && id === connectionId.value) return true;
-			if (untagged ? tags.length > 0 : tagName && !tags.includes(tagName)) return false;
-			return name.toLowerCase().includes(query) || `${displayHost(host)}:${port}`.toLowerCase().includes(query);
-		});
-	});
+	const keyCredentials = computed(
+		() => new Set(props.credentials.items.value.filter(({ type }) => type === 'privateKey').map(({ id }) => id)),
+	);
+	const groups = computed(() =>
+		groupConnections(
+			connections.value.filter(({ id, name, host, port, tags }) => {
+				if (!query.value || (state.value === 'connecting' && id === connectionId.value)) return true;
+				return [name, `${displayHost(host)}:${port}`, ...tags].some((value) =>
+					value.toLocaleLowerCase().includes(query.value),
+				);
+			}),
+			(connection) => connection.tags,
+		),
+	);
 	const selected = computed(() => connections.value.find(({ id }) => id === connectionId.value));
+	const connectingGroups = computed(() => {
+		if (state.value !== 'connecting' || !selected.value) return undefined;
+		return selected.value.tags.length ? selected.value.tags : [''];
+	});
 	const toolbarFixed = computed(() => toolbarPinned.value && !nativeFullscreen.value);
 	const hideToolbar = computed(
 		() =>
@@ -224,9 +220,8 @@
 		return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
 	}
 
-	function clearFilters(): void {
-		search.value = '';
-		tag.value = 'all';
+	function needsPassword({ type, credentialId }: Connection): boolean {
+		return credentialId ? keyCredentials.value.has(credentialId) : type === 'rdp';
 	}
 
 	async function refreshCatalog(): Promise<void> {
@@ -322,6 +317,10 @@
 	async function start(id: string, trust?: DesktopSessionInput['trust']): Promise<void> {
 		const chosen = connections.value.find((connection) => connection.id === id);
 		if (!chosen || props.view.signal.aborted) return;
+		if (!trust && needsPassword(chosen)) {
+			report('DESKTOP_PASSWORD_REQUIRED');
+			return;
+		}
 		stop('connecting');
 		connectionId.value = id;
 		const controller = new AbortController();
@@ -581,6 +580,7 @@
 		window.addEventListener('blur', releaseVirtualKeys);
 		window.addEventListener('pagehide', rememberDisplay);
 		void refreshCatalog();
+		if (!props.credentials.loaded.value) void props.credentials.refresh(props.view.signal).catch(() => undefined);
 		void props.context.app.http
 			.json('/modes', z.strictObject({ guacamole: z.boolean() }), { signal: props.view.signal })
 			.then((result) => {
@@ -775,131 +775,147 @@
 					>
 				</div>
 			</div>
-			<div v-if="state !== 'connected'" class="remote-desktop-setup-frame">
-				<section class="remote-desktop-setup" :aria-label="t('connection')">
-					<div class="remote-desktop-setup__filters">
-						<UiInput
-							v-model="search"
-							type="search"
-							:placeholder="t('search')"
-							:aria-label="t('search')"
-							:disabled="!connections.length || state === 'connecting' || !!certificate"
-						>
-							<template #leading><Search :size="16" aria-hidden="true" /></template>
-							<template #trailing>
+			<UiTransition preset="fade" :appear="false">
+				<div v-if="state !== 'connected'" class="remote-desktop-setup-frame">
+					<section class="remote-desktop-setup" :aria-label="t('connection')">
+						<div class="remote-desktop-setup__toolbar">
+							<UiInput
+								v-model="search"
+								type="search"
+								:placeholder="t('search')"
+								:aria-label="t('search')"
+								:disabled="!connections.length || state === 'connecting' || !!certificate"
+							>
+								<template #leading><Search :size="16" aria-hidden="true" /></template>
+								<template #trailing>
+									<UiButton
+										class="remote-desktop-setup__refresh"
+										appearance="ghost"
+										icon-only
+										:aria-label="t('refreshConnections')"
+										:title="t('refreshConnections')"
+										:loading="loadingCatalog"
+										loading-animation="icon"
+										loading-focusable
+										:disabled="state === 'connecting' || !!certificate"
+										@click="refreshCatalog"
+										><RefreshCw :size="15" aria-hidden="true"
+									/></UiButton>
+								</template>
+							</UiInput>
+							<div class="remote-desktop-mode" role="group" :aria-label="t('mode')">
 								<UiButton
-									class="remote-desktop-setup__refresh"
-									appearance="ghost"
-									icon-only
-									:aria-label="t('refreshConnections')"
-									:title="t('refreshConnections')"
-									:loading="loadingCatalog"
-									loading-animation="icon"
-									loading-focusable
-									:disabled="state === 'connecting' || !!certificate"
-									@click="refreshCatalog"
-									><RefreshCw :size="15" aria-hidden="true"
-								/></UiButton>
-							</template>
-						</UiInput>
-						<UiSelect
-							v-model="tag"
-							:options="tagOptions"
-							:aria-label="t('filterByTag')"
-							:disabled="!connections.length || state === 'connecting' || !!certificate"
-						/>
-						<div class="remote-desktop-mode" role="group" :aria-label="t('mode')">
-							<UiButton
-								density="compact"
-								:appearance="mode === 'guacamole' ? 'soft' : 'ghost'"
-								:tone="mode === 'guacamole' ? 'primary' : 'neutral'"
-								:aria-pressed="mode === 'guacamole'"
-								:disabled="!guacamole || state === 'connecting' || !!certificate"
-								:title="!guacamole && modesReady ? t('errors.DESKTOP_GATEWAY_UNAVAILABLE') : undefined"
-								@click="mode = 'guacamole'"
-								>Guacd</UiButton
-							>
-							<UiButton
-								density="compact"
-								:appearance="mode === 'native' ? 'soft' : 'ghost'"
-								:tone="mode === 'native' ? 'primary' : 'neutral'"
-								:aria-pressed="mode === 'native'"
-								:disabled="!modesReady || state === 'connecting' || !!certificate"
-								@click="mode = 'native'"
-								>Native</UiButton
-							>
+									density="compact"
+									:appearance="mode === 'guacamole' ? 'soft' : 'ghost'"
+									:tone="mode === 'guacamole' ? 'primary' : 'neutral'"
+									:aria-pressed="mode === 'guacamole'"
+									:disabled="!guacamole || state === 'connecting' || !!certificate"
+									:title="
+										!guacamole && modesReady ? t('errors.DESKTOP_GATEWAY_UNAVAILABLE') : undefined
+									"
+									@click="mode = 'guacamole'"
+									>Guacd</UiButton
+								>
+								<UiButton
+									density="compact"
+									:appearance="mode === 'native' ? 'soft' : 'ghost'"
+									:tone="mode === 'native' ? 'primary' : 'neutral'"
+									:aria-pressed="mode === 'native'"
+									:disabled="!modesReady || state === 'connecting' || !!certificate"
+									@click="mode = 'native'"
+									>Native</UiButton
+								>
+							</div>
 						</div>
-					</div>
-					<div v-if="visibleConnections.length" class="remote-desktop-targets">
-						<UiActionCard
-							v-for="connection in visibleConnections"
-							:key="connection.id"
-							class="remote-desktop-target"
-							:data-protocol="connection.type"
-							:label="
-								t(
-									state === 'connecting' && connectionId === connection.id
-										? 'cancelTarget'
-										: 'connectTarget',
-									{ name: connection.name },
-								)
-							"
-							:aria-busy="(state === 'connecting' && connectionId === connection.id) || undefined"
-							:disabled="
-								!modesReady ||
-								!!certificate ||
-								(state === 'connecting' && connectionId !== connection.id)
-							"
-							@click="openConnection(connection.id)"
+						<ConnectionGroups
+							v-show="groups.size"
+							:groups="groups"
+							:ungrouped="t('ungrouped')"
+							:query="query"
+							:format-count="n"
+							:keep-open="connectingGroups"
+							v-slot="{ tag }"
 						>
-							<span class="remote-desktop-target__icon">
-								<component
-									:is="connection.type === 'rdp' ? Monitor : PanelsTopLeft"
-									:size="20"
-									aria-hidden="true"
-								/>
-							</span>
-							<span class="remote-desktop-target__body">
-								<strong :title="connection.name">{{ connection.name }}</strong>
-								<span class="remote-desktop-target__metadata">
-									<span class="remote-desktop-target__protocol">{{
-										connection.type.toUpperCase()
-									}}</span>
-									<span
-										class="remote-desktop-target__address"
-										:title="displayHost(connection.host) + ':' + connection.port"
-									>
-										<span>{{ displayHost(connection.host) }}</span><span
-											>:{{ connection.port }}</span
-										>
+							<div class="remote-desktop-targets">
+								<UiActionCard
+									v-for="connection in groups.get(tag)"
+									:key="connection.id"
+									class="remote-desktop-target"
+									:data-protocol="connection.type"
+									:label="
+										t(
+											state === 'connecting' && connectionId === connection.id
+												? 'cancelTarget'
+												: needsPassword(connection)
+													? 'targetIssue'
+													: 'connectTarget',
+											{ name: connection.name },
+										)
+									"
+									:aria-busy="(state === 'connecting' && connectionId === connection.id) || undefined"
+									:disabled="
+										!modesReady ||
+										!!certificate ||
+										(state === 'connecting' && connectionId !== connection.id)
+									"
+									@click="openConnection(connection.id)"
+								>
+									<span class="remote-desktop-target__icon">
+										<component
+											:is="connection.type === 'rdp' ? Monitor : PanelsTopLeft"
+											:size="20"
+											aria-hidden="true"
+										/>
 									</span>
-								</span>
-							</span>
-							<span class="remote-desktop-target__action" aria-hidden="true">
-								<LoaderCircle
-									v-if="state === 'connecting' && connectionId === connection.id"
-									class="desktop-connect-spinner"
-									:size="16"
-								/>
-								<Plug2 v-else :size="16" />
-							</span>
-						</UiActionCard>
-					</div>
-					<UiEmptyState v-else-if="connections.length" :icon="Search" :title="t('noMatches')">
-						<UiButton @click="clearFilters">{{ t('clearFilters') }}</UiButton>
-					</UiEmptyState>
-					<UiLoadingTiles
-						v-else-if="!catalog.loaded && loadingCatalog"
-						class="remote-desktop-setup__loading"
-						:label="t('loadingConnections')"
-					/>
-					<UiEmptyState v-else :icon="Monitor" :title="t('empty')">
-						<UiButton v-if="catalog.loaded" tone="primary" appearance="soft" @click="createOpen = true">
-							<template #leading><Plus :size="16" aria-hidden="true" /></template>{{ t('addConnection') }}
-						</UiButton>
-					</UiEmptyState>
-				</section>
-			</div>
+									<span class="remote-desktop-target__body">
+										<strong :title="connection.name">{{ connection.name }}</strong>
+										<span class="remote-desktop-target__metadata">
+											<span class="remote-desktop-target__protocol">{{
+												connection.type.toUpperCase()
+											}}</span>
+											<span
+												class="remote-desktop-target__address"
+												:title="displayHost(connection.host) + ':' + connection.port"
+											>
+												<span>{{ displayHost(connection.host) }}</span><span
+													>:{{ connection.port }}</span
+												>
+											</span>
+										</span>
+									</span>
+									<span class="remote-desktop-target__action" aria-hidden="true">
+										<LoaderCircle
+											v-if="state === 'connecting' && connectionId === connection.id"
+											class="desktop-connect-spinner"
+											:size="18"
+										/>
+										<CircleAlert
+											v-else-if="needsPassword(connection)"
+											class="remote-desktop-target__warning"
+											:size="18"
+										/>
+										<Zap v-else :size="18" />
+									</span>
+								</UiActionCard>
+							</div>
+						</ConnectionGroups>
+						<UiEmptyState v-if="!groups.size && connections.length" :icon="Search" :title="t('noMatches')">
+							<UiButton @click="search = ''">{{ t('clearSearch') }}</UiButton>
+						</UiEmptyState>
+						<UiLoadingTiles
+							v-else-if="!connections.length && !catalog.loaded && loadingCatalog"
+							class="remote-desktop-setup__loading"
+							:label="t('loadingConnections')"
+						/>
+						<UiEmptyState v-else-if="!connections.length" :icon="Monitor" :title="t('empty')">
+							<UiButton v-if="catalog.loaded" tone="primary" appearance="soft" @click="createOpen = true">
+								<template #leading><Plus :size="16" aria-hidden="true" /></template
+								>{{ t('addConnection') }}
+							</UiButton>
+						</UiEmptyState>
+					</section>
+				</div>
+			</UiTransition>
 		</div>
 		<CreateDesktopConnection
 			v-if="createOpen"
@@ -928,22 +944,21 @@
 		<UiDialog
 			:open="!!certificate"
 			:title="t('certificate')"
+			:description="certificateEndpoint"
 			:aria-describedby="certificateChanged ? certificateWarningId : undefined"
 			:resizable="false"
 			:close-label="t('cancel')"
-			class="remote-desktop-certificate-dialog"
+			class="fingerprint-dialog remote-desktop-certificate-dialog"
 			@update:open="!$event && stop('idle')"
 		>
 			<div v-if="certificate" class="remote-desktop-certificate">
 				<p v-if="certificateChanged" :id="certificateWarningId" class="remote-desktop-certificate__warning">
 					{{ t('certificateChanged') }}
 				</p>
-				<div class="remote-desktop-certificate__server-card">
-					<div class="remote-desktop-certificate__server">
-						<Monitor :size="18" aria-hidden="true" />
-						<strong>{{ certificateEndpoint }}</strong>
-					</div>
-					<dl v-if="certificate.subject || certificate.issuer" class="remote-desktop-certificate__identity">
+				<FingerprintRows :rows="certificateFingerprints" split-octets />
+				<details v-if="certificate.subject || certificate.issuer" class="remote-desktop-certificate__details">
+					<summary>{{ t('certificateDetails') }}<ChevronDown :size="15" aria-hidden="true" /></summary>
+					<dl class="remote-desktop-certificate__identity">
 						<template v-if="certificate.subject">
 							<dt>
 								{{
@@ -961,35 +976,19 @@
 							<dd>{{ certificate.issuer }}</dd>
 						</template>
 					</dl>
-				</div>
-				<dl class="remote-desktop-certificate__fingerprints">
-					<div
-						v-for="{ label, octets } in certificateFingerprints"
-						:key="label"
-						class="remote-desktop-certificate__fingerprint"
-					>
-						<dt>{{ t(label) }}</dt>
-						<dd>
-							<code
-								><span v-for="(octet, index) in octets" :key="index">{{
-									octet + (index < octets.length - 1 ? ':' : '')
-								}}</span></code
-							>
-						</dd>
-					</div>
-				</dl>
+				</details>
 			</div>
 			<template #footer>
 				<UiButton class="remote-desktop-certificate__action" @click="stop('idle')">{{ t('cancel') }}</UiButton>
-				<UiButton class="remote-desktop-certificate__action" @click="trustCertificate(false)">{{
-					t('accept')
+				<UiButton class="remote-desktop-certificate__action" @click="trustCertificate(true)">{{
+					t('acceptPermanently')
 				}}</UiButton>
 				<UiButton
 					class="remote-desktop-certificate__action"
 					tone="primary"
 					appearance="solid"
-					@click="trustCertificate(true)"
-					>{{ t('acceptPermanently') }}</UiButton
+					@click="trustCertificate(false)"
+					>{{ t('accept') }}</UiButton
 				>
 			</template>
 		</UiDialog>

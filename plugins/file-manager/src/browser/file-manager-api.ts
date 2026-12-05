@@ -16,7 +16,8 @@ export interface FileManagerWindowApi {
 	setConfirmDeletion(value: boolean): Promise<void>;
 	toggleTransfers(): void;
 	hideTransfers(): void;
-	hasTransfers(ownerId?: string): boolean;
+	/** Read the pending file work for one owner or for the entire bound window. */
+	hasPendingOperations(ownerId?: string): boolean;
 	openSession(ownerId: string, connectionId: string): void;
 	closeSession(ownerId: string): Promise<void>;
 }

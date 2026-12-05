@@ -17,6 +17,9 @@ test('encoded text preserves Unicode signatures and automatically opens legacy t
 	const misdetectedGbk = Uint8Array.of(0x93, 0xed, 0xd9, 0xf1, 0x8f, 0xf0).buffer;
 	await assert.rejects(decodeText(misdetectedGbk, 'shift_jis'));
 	assert.deepEqual(await decodeText(misdetectedGbk, 'auto'), { text: '擁亳忦', encoding: 'gb18030', bom: false });
+	assert.deepEqual(await decodeText(misdetectedGbk, 'auto', 'gbk'), { text: '擁亳忦', encoding: 'gbk', bom: false });
+	const utf8 = new TextEncoder().encode('中文').buffer;
+	assert.deepEqual(await decodeText(utf8, 'auto', 'gbk'), { text: '中文', encoding: 'utf-8', bom: false });
 	for (const encoding of ['utf-16le', 'utf-16be'] as const) {
 		const text = 'hello 日本語\r\nend';
 		const bytes = await encodeText(text, encoding, false);

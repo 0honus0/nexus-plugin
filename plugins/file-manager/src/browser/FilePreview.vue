@@ -17,6 +17,7 @@
 		RotateCw,
 		Save,
 		Search,
+		Server,
 		ZoomIn,
 	} from '@lucide/vue';
 	import {
@@ -62,9 +63,10 @@
 		focused: boolean;
 		editorSettings: Readonly<EditorSettings>;
 	}>();
-	const emit = defineEmits<{ open: [file: FileManagerFile] }>();
+	const emit = defineEmits<{ open: [file: FileManagerFile]; location: [] }>();
 	const { locale } = useI18n({ useScope: 'global' });
 	const copy = computed(() => messages[language(locale.value)]);
+	const fileLocation = computed(() => props.tab.file.connectionName + ' · ' + props.tab.file.path);
 	const state = ref<'loading' | 'tooLarge' | 'binary' | 'invalidText' | 'failed' | 'ready'>(
 		props.tab.text ? 'ready' : 'loading',
 	);
@@ -100,6 +102,7 @@
 		{ value: 'auto', label: copy.value.autoEncoding },
 		...Object.entries(textEncodings).map(([value, label]) => ({ value, label })),
 	]);
+	const encodingValue = computed(() => props.tab.text?.encoding ?? props.tab.encodingChoice);
 	const endingOptions = computed(() =>
 		Object.entries(lineEndings)
 			.filter(([value]) => value !== 'mixed' || props.tab.text?.originalLineEnding === 'mixed')
@@ -227,7 +230,7 @@
 			} else {
 				let decoded;
 				try {
-					decoded = await decodeText(bytes, choice);
+					decoded = await decodeText(bytes, choice, format.encodingHint);
 				} catch (cause) {
 					if (signal.aborted) return;
 					if (tab.text) {
@@ -530,21 +533,34 @@
 		/>
 		<UiEmptyState v-else :icon="File" :title="copy.previewStatus[state]" />
 		<footer class="file-preview__footer">
-			<div class="file-preview__info" :title="tab.file.path">
-				<span v-if="imageSize">{{ imageSize.width }} × {{ imageSize.height }}</span>
-				<span v-else-if="tab.text"
+			<div class="file-preview__info">
+				<UiButton
+					class="file-preview__location"
+					appearance="ghost"
+					density="compact"
+					:aria-label="copy.editor.location + ' · ' + fileLocation"
+					:title="fileLocation"
+					aria-haspopup="dialog"
+					@click="emit('location')"
+				>
+					<template #leading><Server :size="14" aria-hidden="true" /></template>
+					<span class="file-preview__source" dir="auto">{{ tab.file.connectionName }}</span>
+				</UiButton>
+				<span v-if="imageSize" class="file-preview__metadata"
+					>{{ imageSize.width }} × {{ imageSize.height }}</span
+				>
+				<span v-else-if="tab.text" class="file-preview__metadata file-preview__metadata--encoding"
 					>{{ textEncodings[tab.text.encoding] }} ·
 					{{ tab.text.lineEnding === 'mixed' ? copy.mixedEndings : lineEndings[tab.text.lineEnding]
 					}}<template v-if="tab.mode === 'preview'"> · {{ copy.readOnly }}</template></span
 				>
-				<span v-else-if="office && state === 'ready'">{{ copy.readOnly }}</span>
-				<span v-else>{{ tab.file.path }}</span>
+				<span v-else-if="office && state === 'ready'" class="file-preview__metadata">{{ copy.readOnly }}</span>
 			</div>
 			<div v-if="state === 'binary' && editor" class="file-preview__tools">
 				<UiSelect
 					class="file-preview__encoding"
 					density="compact"
-					:model-value="tab.encodingChoice"
+					:model-value="encodingValue"
 					:options="encodingOptions"
 					:aria-label="copy.encoding"
 					@update:model-value="chooseEncoding"
@@ -555,7 +571,7 @@
 					v-if="editor"
 					class="file-preview__encoding"
 					density="compact"
-					:model-value="tab.encodingChoice"
+					:model-value="encodingValue"
 					:options="encodingOptions"
 					:aria-label="copy.encoding"
 					:disabled="state === 'loading' || tab.saving"
@@ -583,7 +599,7 @@
 						type="button"
 						:aria-pressed="tab.mode === mode"
 						:aria-label="copy[mode === 'preview' ? 'rendered' : mode]"
-						:title="copy[mode === 'preview' ? 'rendered' : mode]"
+						:data-ui-tooltip="copy[mode === 'preview' ? 'rendered' : mode]"
 						@click="tab.mode = mode"
 					>
 						<span>{{ copy[mode === 'preview' ? 'rendered' : mode] }}</span>
@@ -611,6 +627,7 @@
 					:aria-label="copy.save"
 					:title="copy.save"
 					:loading="tab.saving"
+					loading-animation="spinner"
 					:disabled="!dirty || tab.saving"
 					@click="save"
 					><Save :size="15"
@@ -790,16 +807,28 @@
 		background: color-mix(in srgb, var(--ui-text) 4%, var(--ui-surface));
 	}
 	.file-preview__info {
+		display: flex;
+		align-items: center;
+		gap: 8px;
 		min-width: 0;
 		flex: 1;
 		color: var(--ui-muted);
 		font-size: 12px;
+	}
+	.file-preview__location {
+		min-width: 0;
+		flex: 0 1 auto;
+		--ui-button-padding-inline: 6px;
+	}
+	.file-preview__location :deep(.ui-button__content) {
+		min-width: 0;
+	}
+	.file-preview__source,
+	.file-preview__metadata {
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-	.file-preview__info [role='status'] {
-		color: var(--ui-text);
 	}
 	.file-preview__tools,
 	.file-preview__modes {
@@ -850,6 +879,17 @@
 			gap: 5px;
 			padding-inline: 7px;
 		}
+		.file-preview__info {
+			gap: 4px;
+		}
+		.file-preview__location {
+			--ui-button-height: 30px;
+			flex: none;
+		}
+		.file-preview__source,
+		.file-preview__metadata--encoding {
+			display: none;
+		}
 		.file-preview__tools {
 			--ui-button-height: 30px;
 			flex: 0 1 auto;
@@ -861,7 +901,7 @@
 		.file-preview__tools > .file-preview__encoding {
 			flex: 0 1 auto;
 			min-width: 58px;
-			max-width: 96px;
+			max-width: 124px;
 			margin-inline-end: 2px;
 		}
 		.file-preview__endings {

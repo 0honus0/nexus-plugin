@@ -394,7 +394,7 @@
 								type="button"
 								class="workspace-quick-row"
 								:class="{ 'is-selected': focusedId === item.id }"
-								:title="item.name + '\n' + item.command"
+								:data-ui-tooltip="item.name + '\n' + item.command"
 								:aria-label="t('tools.runNamed', { name: item.name })"
 								:disabled="catalog.busy.value"
 								@click="run(item)"

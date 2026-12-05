@@ -55,12 +55,12 @@
 	.credentials-tile {
 		--tile-bg: linear-gradient(
 			145deg,
-			color-mix(in srgb, var(--ui-app-violet) 14%, var(--ui-surface)),
-			color-mix(in srgb, var(--ui-app-violet) 24%, var(--ui-surface))
+			color-mix(in srgb, var(--ui-app-amber) 14%, var(--ui-surface)),
+			color-mix(in srgb, var(--ui-app-amber) 24%, var(--ui-surface))
 		);
 		--tile-ink: var(--ui-text);
-		--tile-muted: color-mix(in srgb, var(--ui-text) 79%, var(--ui-app-violet));
-		--tile-art: var(--ui-app-violet);
+		--tile-muted: color-mix(in srgb, var(--ui-text) 79%, var(--ui-app-amber));
+		--tile-art: var(--ui-app-amber);
 		--tile-edge: color-mix(in srgb, var(--tile-art) 31%, transparent);
 		--_padding: clamp(7px, 7cqmin, 20px);
 	}

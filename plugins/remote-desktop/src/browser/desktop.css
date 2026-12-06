@@ -256,6 +256,7 @@
 
 .remote-desktop-target.ui-action-card {
 	--_target-accent: var(--ui-app-blue, var(--ui-primary));
+	--connection-endpoint-accent: var(--_target-accent);
 	--ui-action-card-text: var(--ui-text);
 	--ui-action-card-background: var(--ui-surface);
 	--ui-action-card-radius: 13px;
@@ -326,43 +327,12 @@
 	gap: 4px;
 }
 
-.remote-desktop-target__body strong,
-.remote-desktop-target__address > span:first-child {
+.remote-desktop-target__body strong {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-}
-
-.remote-desktop-target__body strong {
 	font-size: 14px;
 	font-weight: 650;
-}
-
-.remote-desktop-target__metadata {
-	display: flex;
-	align-items: baseline;
-	min-width: 0;
-	gap: 7px;
-	font-size: 12px;
-	color: var(--ui-muted);
-}
-
-.remote-desktop-target__protocol {
-	color: var(--_target-accent);
-	font-size: 10px;
-	font-weight: 700;
-	letter-spacing: 0.035em;
-}
-
-.remote-desktop-target__address {
-	display: flex;
-	min-width: 0;
-	white-space: nowrap;
-	font-variant-numeric: tabular-nums;
-}
-
-.remote-desktop-target__address > span:last-child {
-	flex: none;
 }
 
 .remote-desktop-setup__loading {

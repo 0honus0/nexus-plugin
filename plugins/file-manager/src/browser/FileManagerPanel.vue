@@ -29,6 +29,7 @@
 		:owner-id="ownerId"
 		:session-id="entry.session.id"
 		:session-signal="entry.signal"
+		:directory="entry.directory"
 		:manager="window"
 		:i18n="i18n"
 		:files-only="filesOnly"
@@ -39,14 +40,16 @@
 		@file-opened="emit('fileOpened')"
 		@scale="emit('scale', $event)"
 	/>
-	<UiEmptyState
-		v-else-if="entry?.state === 'disconnected'"
-		:icon="FolderOpen"
-		:title="t('sessionStatus.disconnected')"
-	>
-		<UiButton density="compact" @click="window.retry(ownerId)">{{ t('retryConnections') }}</UiButton>
-	</UiEmptyState>
-	<UiLoadingTiles v-else-if="active" :label="t('sessionStatus.connecting')" />
+	<div v-else-if="active" class="file-manager-panel-state">
+		<UiEmptyState
+			v-if="entry?.state === 'disconnected'"
+			:icon="FolderOpen"
+			:title="t('sessionStatus.disconnected')"
+		>
+			<UiButton density="compact" @click="window.retry(ownerId)">{{ t('retryConnections') }}</UiButton>
+		</UiEmptyState>
+		<UiLoadingTiles v-else :label="t('sessionStatus.connecting')" />
+	</div>
 	<SshHostTrust
 		:host="active ? entry?.host : undefined"
 		:busy="entry?.state === 'opening'"
@@ -55,3 +58,13 @@
 		@cancel="window.cancel(ownerId)"
 	/>
 </template>
+
+<style scoped>
+	.file-manager-panel-state {
+		display: grid;
+		flex: 1;
+		min-width: 0;
+		min-height: 0;
+		place-items: center;
+	}
+</style>

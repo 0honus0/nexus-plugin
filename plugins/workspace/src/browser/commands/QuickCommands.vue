@@ -292,9 +292,6 @@
 			@focusout="blurSearch"
 			@click="closeSearchAfterAction"
 		>
-			<strong v-if="!searchExpanded" class="workspace-quick-title" :title="t('tools.commands')">{{
-				t('tools.commands')
-			}}</strong>
 			<UiButton
 				v-if="!searchExpanded"
 				class="workspace-quick-search-toggle"
@@ -546,14 +543,8 @@
 		align-items: center;
 		gap: 5px;
 	}
-	.workspace-quick-title {
-		flex: 1;
-		min-width: 0;
-		overflow: hidden;
-		font-size: 12px;
-		font-weight: 650;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+	.workspace-quick-search-toggle {
+		margin-inline-end: auto;
 	}
 	.workspace-quick-search {
 		display: flex;
@@ -592,9 +583,6 @@
 		}
 		.workspace-quick-controls:has(.workspace-quick-search) {
 			grid-template-columns: repeat(4, minmax(0, 1fr));
-		}
-		.workspace-quick-title {
-			grid-column: 1 / -1;
 		}
 		.workspace-quick-search {
 			grid-column: 1 / -1;

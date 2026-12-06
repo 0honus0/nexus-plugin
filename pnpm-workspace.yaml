@@ -13,3 +13,4 @@ allowBuilds:
 
 patchedDependencies:
   guacamole-common-js@1.6.0: patches/guacamole-common-js@1.6.0.patch
+  ssh2@1.17.0: patches/ssh2@1.17.0.patch

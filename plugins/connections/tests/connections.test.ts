@@ -107,20 +107,20 @@ test(
 
 		await page.locator('.dock-reveal').evaluate((button: HTMLElement) => button.click());
 		await page.getByRole('button', { name: 'Edit desktop' }).click();
-		const sizeButton = tile.locator('.desktop-tile__size');
-		await sizeButton.click();
-		const size = page.getByRole('dialog', { name: 'Tile size' });
-		await size.getByRole('button', { name: '2 × 1', exact: true }).click();
-		await size.getByRole('button', { name: 'Close application' }).click();
-		await expect(tile.locator('[data-type="ssh"] strong')).toHaveText('1');
-		await expect(tile.locator('.connections-tile__arc')).toHaveCount(3);
-		for (const width of [2, 3]) {
-			if (width === 3) await tile.getByRole('button', { name: 'Move Connections' }).press('Shift+ArrowRight');
-			await expect(sizeButton).toHaveText(width + ' × 1');
+		const resize = tile.getByRole('button', { name: 'Move Connections' });
+		const cover = tile.locator('.connections-tile');
+		for (const width of [2, 3, 4]) {
+			await resize.press('Shift+ArrowRight');
+			await expect(cover).toHaveAttribute('data-size', `${width}x1`);
 			const groups = tile.locator('.connections-tile__group');
 			await expect(groups).toHaveCount(3);
+			await expect(groups.filter({ hasText: 'SSH' }).locator('strong')).toHaveText('1');
+			await expect(tile.locator('.connections-tile__arc')).toHaveCount(3);
 			const rows = await groups.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().top));
 			expect(Math.max(...rows) - Math.min(...rows)).toBeLessThan(1);
+			const title = await tile.locator('.connections-tile__title').boundingBox();
+			const sshLabel = await groups.filter({ hasText: 'SSH' }).getByText('SSH').boundingBox();
+			expect(title!.x).toBeCloseTo(sshLabel!.x, 1);
 		}
 		const sideSizes = await tile
 			.locator('.connections-tile__icon, .connections-tile__ring')
@@ -128,22 +128,24 @@ test(
 		expect(sideSizes).toHaveLength(2);
 		expect(sideSizes[0]).toBeCloseTo(sideSizes[1]);
 
-		await sizeButton.click();
-		await size.getByRole('button', { name: '1 × 2', exact: true }).click();
-		await size.getByRole('button', { name: 'Close application' }).click();
+		for (const width of [3, 2, 1]) {
+			await resize.press('Shift+ArrowLeft');
+			await expect(cover).toHaveAttribute('data-size', `${width}x1`);
+		}
 		for (const height of [2, 3]) {
-			if (height === 3) await tile.getByRole('button', { name: 'Move Connections' }).press('Shift+ArrowDown');
-			await expect(sizeButton).toHaveText('1 × ' + height);
-			await expect(tile.locator('.connections-tile')).toHaveAttribute('data-shape', 'tall');
+			await resize.press('Shift+ArrowDown');
+			await expect(cover).toHaveAttribute('data-size', `1x${height}`);
+			await expect(cover).toHaveAttribute('data-shape', 'tall');
 			const groups = tile.locator('.connections-tile__group');
 			await expect(groups).toHaveCount(3);
 			const rows = await groups.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().top));
 			expect(Math.max(...rows) - Math.min(...rows)).toBeLessThan(1);
 		}
 
-		await sizeButton.click();
-		await size.getByRole('button', { name: '1 × 1', exact: true }).click();
-		await size.getByRole('button', { name: 'Close application' }).click();
+		for (const height of [2, 1]) {
+			await resize.press('Shift+ArrowUp');
+			await expect(cover).toHaveAttribute('data-size', `1x${height}`);
+		}
 		await page.locator('.dock-reveal').evaluate((button: HTMLElement) => button.click());
 		await page.getByRole('button', { name: 'Finish editing' }).click();
 
@@ -151,12 +153,14 @@ test(
 		await expect(tile.locator('.connections-tile__groups')).toHaveCount(0);
 		await expect(tile.locator('.connections-tile__total strong')).toHaveText('3');
 		await expect(tile.locator('.connections-tile__total').getByText('Saved', { exact: true })).toBeVisible();
+		const ring = (await tile.locator('.connections-tile__ring').boundingBox())!;
+		expect(ring.width).toBeGreaterThan(0);
+		expect(ring.width).toBeCloseTo(ring.height, 1);
 		await tile.getByRole('button', { name: 'Connections', exact: true }).click();
 		const app = page.getByRole('region', { name: 'Connections', exact: true }).first();
 		await expect(app.getByText('SSH fixture')).toBeVisible();
 		await expect(app.getByText('RDP fixture')).toBeVisible();
 		await expect(app.getByText('VNC fixture')).toBeVisible();
-		const cover = tile.locator('.connections-tile');
 		const rdpCard = app.locator('.connections-card[data-type="rdp"]');
 		// The development host does not supply the production CSS transform's theme variables.
 		await cover.or(rdpCard).evaluateAll((elements) => {

@@ -14,7 +14,9 @@ import type { SshErrorCode } from './ssh-error.js';
 export type { SshErrorCode } from './ssh-error.js';
 
 export type SshConnectionState =
-	{ state: 'connected' | 'closing' | 'closed' } | { state: 'failed'; code: SshErrorCode };
+	| { state: 'connected'; latencyMs?: number }
+	| { state: 'closing' | 'closed' }
+	| { state: 'failed'; code: SshErrorCode };
 
 /** 保留 ssh2 的认证、算法与跳板选项。调用者明确提供主机校验策略。 */
 export type SshConnectOptions = Omit<ConnectConfig, 'hostVerifier'> & {
@@ -38,9 +40,10 @@ export interface SshApi {
 export interface SshConnectionApi {
 	readonly id: string;
 
+	/** 当前连接状态，连接预热后可读到最近一次 SSH 保活往返耗时。 */
 	getState(): Readonly<SshConnectionState>;
 
-	/** 观察后续变化，当前值用 getState 读取。关闭后自动释放订阅。 */
+	/** 观察连接生命周期。关闭后自动释放订阅。 */
 	onStateChange(listener: (state: Readonly<SshConnectionState>) => void): () => void;
 
 	/** 返回原生双向通道，支持 stderr、exit 和 setWindow。用完后可单独关闭。 */

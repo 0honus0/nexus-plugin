@@ -216,6 +216,39 @@ test(
 		const response = await host.request(path + '/' + key.id, { method: 'DELETE' });
 		assert.equal(response.status, 204);
 		await expect(app.getByText('SSH key fixture')).toHaveCount(0);
+
+		for (let index = 1; index <= 5; index++) {
+			await host.json(
+				path,
+				{
+					credential: {
+						name: `Scroll fixture ${index}`,
+						username: 'fixture-user',
+						type: 'password',
+						password: secret,
+					},
+				},
+				'POST',
+				201,
+			);
+		}
+		const cards = app.locator('.credentials-card');
+		await expect(cards).toHaveCount(7);
+
+		const cardSizes = () =>
+			cards.evaluateAll((items) => items.map((item) => ({ width: item.clientWidth, height: item.clientHeight })));
+
+		await page.setViewportSize({ width: 390, height: 740 });
+		await expect(app).toHaveClass(/\bis-compact\b/u);
+		const natural = await cardSizes();
+		await page.setViewportSize({ width: 390, height: 260 });
+		await expect(app).toHaveCSS('height', '260px');
+		await expect.poll(cardSizes).toEqual(natural);
+		const list = app.locator('.credentials-list');
+		await expect.poll(() => list.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+		await cards.last().scrollIntoViewIfNeeded();
+		await expect(cards.last()).toBeInViewport({ ratio: 1 });
+		await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
 		expect(browserErrors).toEqual([]);
 	},
 );

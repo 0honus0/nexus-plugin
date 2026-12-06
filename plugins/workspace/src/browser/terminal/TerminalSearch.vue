@@ -6,7 +6,14 @@
 	import type { WorkspaceI18n } from '../workspace-i18n';
 	import { isTerminalFindShortcut } from './terminal-search';
 
-	const props = defineProps<{ addon: SearchAddon; active: boolean; i18n: WorkspaceI18n; highlightLimit: number }>();
+	const props = defineProps<{
+		addon: SearchAddon;
+		active: boolean;
+		compact: boolean;
+		triggerTarget?: HTMLElement;
+		i18n: WorkspaceI18n;
+		highlightLimit: number;
+	}>();
 	const emit = defineEmits<{ open: []; clearSelection: []; focusTerminal: []; revealMatch: [] }>();
 	const panelId = useId();
 	const panel = ref<HTMLElement>();
@@ -103,19 +110,22 @@
 
 <template>
 	<div v-show="active" class="workspace-terminal-search" :data-open="visible || undefined">
-		<UiButton
-			v-show="!visible"
-			ref="trigger"
-			density="compact"
-			icon-only
-			:aria-controls="panelId"
-			:aria-expanded="visible"
-			aria-keyshortcuts="Control+F Meta+F"
-			:aria-label="i18n.t('terminalSearch.open')"
-			:title="i18n.t('terminalSearch.open')"
-			@click="open()"
-			><Search :size="17"
-		/></UiButton>
+		<Teleport v-if="!compact || triggerTarget" :to="triggerTarget" :disabled="!triggerTarget">
+			<UiButton
+				v-show="active && (!visible || !!triggerTarget)"
+				ref="trigger"
+				:appearance="triggerTarget ? 'ghost' : 'soft'"
+				density="compact"
+				icon-only
+				:aria-controls="panelId"
+				:aria-expanded="visible"
+				aria-keyshortcuts="Control+F Meta+F"
+				:aria-label="i18n.t('terminalSearch.open')"
+				:title="i18n.t('terminalSearch.open')"
+				@click="open()"
+				><Search :size="17"
+			/></UiButton>
+		</Teleport>
 		<div
 			:id="panelId"
 			ref="panel"
@@ -136,26 +146,33 @@
 				spellcheck="false"
 				:aria-label="i18n.t('terminalSearch.query')"
 				:placeholder="i18n.t('terminalSearch.query')"
-			/>
+			>
+				<template #leading><Search :size="14" aria-hidden="true" /></template>
+				<template #trailing>
+					<span class="workspace-terminal-search__status" role="status">{{ resultLabel }}</span>
+				</template>
+			</UiInput>
 			<div class="workspace-terminal-search__actions">
-				<UiButton
-					appearance="ghost"
-					icon-only
-					:disabled="!query"
-					:aria-label="i18n.t('terminalSearch.previous')"
-					:title="i18n.t('terminalSearch.previous')"
-					@click="find('previous')"
-					><ChevronUp :size="17"
-				/></UiButton>
-				<UiButton
-					appearance="ghost"
-					icon-only
-					:disabled="!query"
-					:aria-label="i18n.t('terminalSearch.next')"
-					:title="i18n.t('terminalSearch.next')"
-					@click="find('next')"
-					><ChevronDown :size="17"
-				/></UiButton>
+				<div class="workspace-terminal-search__steps">
+					<UiButton
+						appearance="ghost"
+						icon-only
+						:disabled="!query"
+						:aria-label="i18n.t('terminalSearch.previous')"
+						:title="i18n.t('terminalSearch.previous')"
+						@click="find('previous')"
+						><ChevronUp :size="17"
+					/></UiButton>
+					<UiButton
+						appearance="ghost"
+						icon-only
+						:disabled="!query"
+						:aria-label="i18n.t('terminalSearch.next')"
+						:title="i18n.t('terminalSearch.next')"
+						@click="find('next')"
+						><ChevronDown :size="17"
+					/></UiButton>
+				</div>
 				<UiButton
 					appearance="ghost"
 					icon-only
@@ -165,7 +182,6 @@
 					><X :size="17"
 				/></UiButton>
 			</div>
-			<div class="workspace-terminal-search__status" role="status">{{ resultLabel }}</div>
 		</div>
 	</div>
 </template>
@@ -195,16 +211,40 @@
 	}
 	.workspace-terminal-search__actions {
 		display: flex;
+		align-items: center;
+		gap: 3px;
+	}
+	.workspace-terminal-search__steps {
+		display: flex;
+		align-items: center;
+		border: 1px solid var(--ui-border);
+		border-radius: 7px;
+		background: color-mix(in srgb, var(--ui-text) 4%, var(--ui-surface));
+	}
+	.workspace-terminal-search__actions :deep(.ui-button) {
+		--ui-button-height: 32px;
+		--ui-button-radius: 6px;
+	}
+	.workspace-terminal-search__panel :deep(.ui-input) {
+		--ui-input-height: 34px;
+		--ui-control-padding-inline: 7px;
+		--ui-control-gap: 5px;
+		--ui-control-radius: 7px;
+	}
+	.workspace-terminal-search__panel :deep(input::-webkit-search-cancel-button) {
+		appearance: none;
 	}
 	.workspace-terminal-search__status {
-		grid-column: 1 / -1;
-		text-align: end;
-		font-size: 12px;
+		max-inline-size: min(86px, 27cqw);
+		overflow: hidden;
+		font-size: 11px;
+		font-variant-numeric: tabular-nums;
 		color: var(--ui-muted);
-		padding-inline: 5px;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.workspace-terminal-search__status:empty {
-		position: absolute;
+		display: none;
 	}
 	@container workspace-terminal (max-width: 520px) {
 		.workspace-terminal-search[data-open] {
@@ -219,17 +259,13 @@
 			width: 100%;
 			box-shadow: none;
 		}
-		.workspace-terminal-search__status {
-			min-block-size: 1lh;
-		}
-		.workspace-terminal-search__status:empty {
-			position: static;
-		}
 	}
 	@media (pointer: coarse) {
-		.workspace-terminal-search :deep(button) {
-			min-width: 40px;
-			min-height: 40px;
+		.workspace-terminal-search__actions :deep(.ui-button) {
+			--ui-button-height: 36px;
+		}
+		.workspace-terminal-search__panel :deep(.ui-input) {
+			--ui-input-height: 38px;
 		}
 	}
 </style>

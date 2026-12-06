@@ -3,7 +3,7 @@
 	import { ArrowDown, ArrowUp, Folder, LoaderCircle } from '@lucide/vue';
 	import { useElementSize, useStorage } from '@vueuse/core';
 	import { UiContextMenu, UiEmptyState } from 'nexus-terminal/browser/ui';
-	import { computed, nextTick, ref, useTemplateRef } from 'vue';
+	import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
 	import type {
 		FileManagerListEntry,
 		FileManagerListEmits,
@@ -23,9 +23,19 @@
 		{ key: 'modified', label: 'fileModified', minimum: 86, sort: 'modified', initial: 144 },
 	] as const;
 	type Column = (typeof columns)[number];
+	const [, sizeColumn, permissionsColumn, modifiedColumn] = columns;
+	const columnGap = 6;
+	const cellPadding = 6;
+	const scrollbarGutter = 6;
+	const readableNameWidth = 140;
+	const sizeLayoutWidth = readableNameWidth + sizeColumn.minimum + columnGap;
+	const permissionsLayoutWidth = sizeLayoutWidth + permissionsColumn.minimum + columnGap;
+	const fullLayoutWidth = permissionsLayoutWidth + modifiedColumn.initial + columnGap;
 	const widths = useStorage<Partial<Record<Column['key'], number>>>('nexus.workspace.files.columns', {});
-	const columnStyles = computed(() =>
-		Object.fromEntries(
+	const columnStyles = computed(() => ({
+		'--file-column-gap': `${columnGap}px`,
+		'--file-cell-padding': `${cellPadding}px`,
+		...Object.fromEntries(
 			columns.flatMap((column) => {
 				const width = widths.value[column.key];
 				if (typeof width !== 'number' || !Number.isFinite(width)) return [];
@@ -33,13 +43,14 @@
 				return [['--file-' + column.key + '-width', pixels]];
 			}),
 		),
-	);
+	}));
 	const table = useTemplateRef<HTMLElement>('table');
 	const { width: tableWidth } = useElementSize(table);
 	const tableLayout = computed(() => {
-		const width = tableWidth.value / (props.scale ?? 1);
-		if (width >= 445) return 'full';
-		if (width >= 400) return 'size';
+		const width = (tableWidth.value - 2 * cellPadding) / (props.scale ?? 1) - scrollbarGutter;
+		if (width >= fullLayoutWidth) return 'full';
+		if (width >= permissionsLayoutWidth) return 'permissions';
+		if (width >= sizeLayoutWidth) return 'size';
 		return 'compact';
 	});
 	let resizing: { column: Column; pointer: number; x: number; width: number; zoom: number } | undefined;
@@ -125,6 +136,17 @@
 			entry: props.entries[item.index],
 		})),
 	);
+	const pendingOffset = ref<number>();
+	watch(
+		[pendingOffset, tableWidth, () => props.enabled],
+		([offset, width, enabled]) => {
+			// Column headers affect the scroll range once the visible table has been measured.
+			if (offset === undefined || !width || !enabled || !list.value?.clientHeight) return;
+			pendingOffset.value = undefined;
+			virtualizer.value.scrollToOffset(offset);
+		},
+		{ flush: 'post' },
+	);
 
 	async function focusEntry(index: number) {
 		pendingFocus.value = index;
@@ -136,7 +158,7 @@
 	}
 
 	function scrollToOffset(offset: number) {
-		virtualizer.value.scrollToOffset(offset);
+		pendingOffset.value = offset;
 	}
 
 	function onFocusOut(event: FocusEvent) {
@@ -323,11 +345,10 @@
 
 <style scoped>
 	.workspace-file-viewport {
-		--file-column-gap: 6px;
 		--file-size-track: clamp(54px, var(--file-size-width, 76px), 15%);
 		--file-permissions-track: clamp(70px, var(--file-permissions-width, 86px), 17%);
-		--file-modified-track: clamp(86px, var(--file-modified-width, 144px), 23%);
-		--file-columns: minmax(0, 1fr) min(39%, 118px);
+		--file-modified-track: clamp(86px, var(--file-modified-width, 144px), 28%);
+		--file-columns: minmax(0, 1fr);
 		position: relative;
 		display: grid;
 		grid-template-rows: auto minmax(0, 1fr);
@@ -337,7 +358,10 @@
 		overflow: clip;
 	}
 	.workspace-file-viewport[data-file-layout='size'] {
-		--file-columns: minmax(0, 1fr) var(--file-size-track) var(--file-modified-track);
+		--file-columns: minmax(0, 1fr) var(--file-size-track);
+	}
+	.workspace-file-viewport[data-file-layout='permissions'] {
+		--file-columns: minmax(0, 1fr) var(--file-size-track) var(--file-permissions-track);
 	}
 	.workspace-file-viewport[data-file-layout='full'] {
 		--file-name-space: calc(
@@ -450,15 +474,13 @@
 		white-space: nowrap;
 		opacity: 0.85;
 	}
-	.workspace-file-size,
-	.workspace-file-permissions,
-	.workspace-file-column[data-column='size'],
-	.workspace-file-column[data-column='permissions'],
+	[data-file-layout='compact'] :is(.workspace-file-size, .workspace-file-column[data-column='size']),
+	:is([data-file-layout='compact'], [data-file-layout='size'])
+		:is(.workspace-file-permissions, .workspace-file-column[data-column='permissions']),
+	.workspace-file-viewport:not([data-file-layout='full'])
+		:is(.workspace-file-modified, .workspace-file-column[data-column='modified']),
 	.workspace-file-column-resizer {
 		display: none;
-	}
-	.workspace-file-modified {
-		text-align: end;
 	}
 	.workspace-file-viewport[data-files-only] {
 		margin: 0 14px;
@@ -470,7 +492,7 @@
 		grid-template-columns: var(--file-columns);
 		column-gap: var(--file-column-gap);
 		zoom: var(--workspace-file-scale, 1);
-		padding-inline: calc(6px / var(--workspace-file-scale, 1));
+		padding-inline: calc(var(--file-cell-padding) / var(--workspace-file-scale, 1));
 		min-block-size: 32px;
 		border-bottom: 1px solid var(--ui-border);
 		background: color-mix(in srgb, var(--ui-text) 4%, var(--ui-surface));
@@ -480,9 +502,7 @@
 		overflow: hidden;
 		scrollbar-gutter: stable;
 	}
-	[data-files-only] .workspace-file-columns,
-	[data-file-layout='size'] .workspace-file-columns,
-	[data-file-layout='full'] .workspace-file-columns {
+	.workspace-file-viewport:is([data-files-only], :not([data-file-layout='compact'])) .workspace-file-columns {
 		display: grid;
 	}
 	.workspace-file-column {
@@ -490,9 +510,6 @@
 		position: relative;
 		min-width: 0;
 		align-items: center;
-	}
-	.workspace-file-column[data-column='modified'] {
-		justify-content: end;
 	}
 	.workspace-file-column button {
 		display: flex;
@@ -519,35 +536,18 @@
 	.workspace-file-column:last-child .workspace-file-column-resizer {
 		inset-inline-end: 0;
 	}
-	[data-files-only] .workspace-file-list,
-	[data-file-layout='size'] .workspace-file-list,
-	[data-file-layout='full'] .workspace-file-list {
+	.workspace-file-viewport:is([data-files-only], :not([data-file-layout='compact'])) .workspace-file-list {
 		min-height: 0;
 		padding: 0;
 		scrollbar-gutter: stable;
 	}
-	[data-files-only] .workspace-file-row,
-	[data-file-layout='size'] .workspace-file-row,
-	[data-file-layout='full'] .workspace-file-row {
-		padding-inline: calc(6px / var(--workspace-file-scale, 1));
+	.workspace-file-viewport:is([data-files-only], :not([data-file-layout='compact'])) .workspace-file-row {
+		padding-inline: calc(var(--file-cell-padding) / var(--workspace-file-scale, 1));
 		border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 70%, transparent);
 		border-radius: 0;
 	}
-	[data-file-layout='size'] .workspace-file-column[data-column='size'],
-	[data-file-layout='full'] .workspace-file-column {
-		display: flex;
-	}
-	[data-file-layout='size'] .workspace-file-size,
-	[data-file-layout='full'] .workspace-file-column-resizer,
-	[data-file-layout='full'] .workspace-file-size,
-	[data-file-layout='full'] .workspace-file-permissions {
+	[data-file-layout='full'] .workspace-file-column-resizer {
 		display: block;
-	}
-	[data-file-layout='full'] .workspace-file-modified {
-		text-align: start;
-	}
-	[data-file-layout='full'] .workspace-file-column[data-column='modified'] {
-		justify-content: start;
 	}
 	.workspace-file-loading {
 		position: absolute;

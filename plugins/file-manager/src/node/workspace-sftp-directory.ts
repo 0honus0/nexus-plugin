@@ -1,9 +1,15 @@
 import { promisify } from 'node:util';
 import type { FileEntryWithStats, SFTPWrapper } from 'ssh2';
+import { WorkspaceError } from './workspace-error';
 
 const readAheadAfter = 256;
 
 const readAheadPages = 4;
+
+export function isSftpClosed(sftp: SFTPWrapper): boolean {
+	// ssh2 settles issued requests on channel end. Commands sent afterward may never receive a callback.
+	return 'readable' in sftp && sftp.readable === false;
+}
 
 /** A true result stops visiting pages. Issued requests settle before CLOSE. */
 export async function visitSftpDirectory(
@@ -15,7 +21,13 @@ export async function visitSftpDirectory(
 	const open = promisify(sftp.opendir.bind(sftp));
 	const read = promisify(sftp.readdir.bind(sftp));
 	const close = promisify(sftp.close.bind(sftp));
-	signal?.throwIfAborted();
+
+	function assertOpen(): void {
+		signal?.throwIfAborted();
+		if (isSftpClosed(sftp)) throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
+	}
+
+	assertOpen();
 	const handle = await open(path);
 	const pending: Promise<FileEntryWithStats[] | undefined>[] = [];
 	let eof = false;
@@ -36,7 +48,7 @@ export async function visitSftpDirectory(
 
 	try {
 		for (;;) {
-			signal?.throwIfAborted();
+			assertOpen();
 			const window = count >= readAheadAfter ? readAheadPages : 1;
 			while (!eof && pending.length < window) pending.push(requestPage());
 			const next = pending.shift();
@@ -55,7 +67,7 @@ export async function visitSftpDirectory(
 	} finally {
 		await Promise.allSettled(pending);
 		try {
-			await close(handle);
+			if (!isSftpClosed(sftp)) await close(handle);
 		} catch (cause) {
 			if (!failed) throw cause;
 		}

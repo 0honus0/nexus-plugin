@@ -1,11 +1,12 @@
 <script setup lang="ts">
 	import { computed, nextTick, useTemplateRef } from 'vue';
-	import { Folder, ChevronUp, Search } from '@lucide/vue';
+	import { Folder, FolderOpen, Plug, SendHorizontal } from '@lucide/vue';
 	import { UiButton, UiDialog, UiInput, UiField, UiSelect } from 'nexus-terminal/browser/ui';
 	import { ListboxContent, ListboxItem, ListboxRoot, ListboxVirtualizer } from 'reka-ui';
 	import SshHostTrust from '../../../../../shared/browser/connections/SshHostTrust.vue';
 	import type { FileManagerI18n } from '../file-manager-i18n';
 	import type { FileOperations } from './use-file-operations';
+	import FileIcon from './FileIcon.vue';
 	import SendTargetPicker from './SendTargetPicker.vue';
 	import { SendMethodSchema } from '../../shared/workspace-transfer-types';
 	const props = defineProps<{
@@ -36,6 +37,9 @@
 	const mode = computed(() => parseInt(s.mode, 8) || 0);
 	const directoryList = useTemplateRef<HTMLElement>('directoryList');
 	const directoryRowHeight = 42;
+	const needsDestinationConnection = computed(
+		() => s.kind === 'send' && s.targets.length === 1 && !props.operations.destinationSession.value,
+	);
 	const sendMethods = computed(() =>
 		SendMethodSchema.options.map((value) => ({
 			value,
@@ -50,6 +54,11 @@
 
 	function toggle(bit: number) {
 		s.mode = (mode.value ^ bit).toString(8).padStart(3, '0');
+	}
+
+	function openDestination() {
+		if (needsDestinationConnection.value) props.operations.connectDestination();
+		else void browse();
 	}
 
 	async function browse(destination = s.destination) {
@@ -78,10 +87,17 @@
 		:close-on-interact-outside="!busy"
 		@update:open="!$event && !destinationHost && operations.close()"
 	>
+		<template v-if="s.kind === 'send'" #title>
+			<span class="workspace-send-title">
+				<span class="workspace-send-title-icon"><SendHorizontal :size="17" aria-hidden="true" /></span>
+				{{ title }}
+			</span>
+		</template>
 		<form
 			v-if="s.kind !== 'remove'"
 			:id="'file-operation-' + sessionId"
 			class="workspace-file-dialog"
+			:data-operation="s.kind"
 			@submit.prevent="operations.save()"
 		>
 			<UiField v-if="s.kind === 'compress'" :label="t('filesMenu.format')" v-slot="field"
@@ -130,34 +146,43 @@
 				:busy="busy"
 				:i18n="i18n"
 			/>
-			<UiButton
-				v-if="s.kind === 'send' && s.targets.length === 1 && !operations.destinationSession.value"
-				appearance="ghost"
-				:disabled="busy"
-				:loading="connectingDestination"
-				@click="operations.connectDestination()"
-				>{{ t('filesMenu.connectToBrowse') }}</UiButton
-			>
-			<UiField v-if="s.kind === 'send'" :label="t('filesMenu.sendMethod')" v-slot="field">
-				<UiSelect
-					:id="field.id"
-					:model-value="s.method"
-					:options="sendMethods"
-					:disabled="busy"
-					@update:model-value="setSendMethod"
-				/>
-			</UiField>
 			<template v-if="s.kind === 'extract' || s.kind === 'send'">
-				<UiField :label="t('filesMenu.destination')" v-slot="field"
-					><div class="workspace-directory-input">
-						<UiInput v-model="s.destination" :id="field.id" :disabled="busy" /><UiButton
-							:aria-label="t('filesMenu.browse')"
-							:loading="s.reading"
-							:disabled="busy || (s.kind === 'send' && !operations.destinationSession.value)"
-							@click="browse()"
-							><Search :size="16"
-						/></UiButton></div
-				></UiField>
+				<div class="workspace-destination-fields">
+					<UiField class="workspace-destination-field" :label="t('filesMenu.destination')" v-slot="field">
+						<UiInput v-model="s.destination" :id="field.id" :disabled="busy" :spellcheck="false">
+							<template #leading><Folder :size="16" aria-hidden="true" /></template>
+							<template #trailing>
+								<UiButton
+									class="workspace-destination-action"
+									appearance="ghost"
+									icon-only
+									:aria-label="
+										t(needsDestinationConnection ? 'filesMenu.connectToBrowse' : 'filesMenu.browse')
+									"
+									:loading="s.reading || (s.kind === 'send' && connectingDestination)"
+									loading-focusable
+									:disabled="busy || (s.kind === 'send' && s.targets.length !== 1)"
+									@click="openDestination"
+								>
+									<Plug v-if="needsDestinationConnection" :size="16" aria-hidden="true" />
+									<FolderOpen v-else :size="17" aria-hidden="true" />
+								</UiButton>
+							</template>
+						</UiInput>
+					</UiField>
+					<UiField v-if="s.kind === 'send'" :label="t('filesMenu.sendMethod')" v-slot="field">
+						<UiSelect
+							:id="field.id"
+							:model-value="s.method"
+							:options="sendMethods"
+							:disabled="busy"
+							appearance="filled"
+							text-align="center"
+							block
+							@update:model-value="setSendMethod"
+						/>
+					</UiField>
+				</div>
 				<div v-if="s.browsing" class="workspace-directory-picker">
 					<UiButton
 						appearance="ghost"
@@ -166,7 +191,7 @@
 						:disabled="busy || s.reading || s.destination === '/'"
 						@click="browse(s.destination.replace(/\/[^/]+\/?$/, '') || '/')"
 					>
-						<ChevronUp :size="16" aria-hidden="true" />..
+						<FileIcon name=".." kind="directory" />..
 					</UiButton>
 					<ListboxRoot :key="s.destination" :disabled="busy || s.reading">
 						<ListboxContent as-child :aria-label="t('filesMenu.subfolders')" :aria-busy="s.reading">
@@ -189,8 +214,8 @@
 										:title="option.name"
 										@select.prevent="browse(option.path)"
 									>
-										<Folder :size="16" aria-hidden="true" />
-										<span>{{ option.name }}</span>
+										<FileIcon :name="option.name" kind="directory" />
+										<span class="workspace-directory-name">{{ option.name }}</span>
 									</ListboxItem>
 								</ListboxVirtualizer>
 								<ListboxItem v-else value="" disabled class="workspace-directory-option">
@@ -250,7 +275,27 @@
 <style scoped>
 	.workspace-file-dialog {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: 16px;
+	}
+	.workspace-file-dialog[data-operation='send'] {
+		--ui-control-height: 38px;
+		container: workspace-send / inline-size;
+		gap: 14px;
+	}
+	.workspace-send-title {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+	}
+	.workspace-send-title-icon {
+		display: grid;
+		flex: 0 0 33px;
+		place-items: center;
+		block-size: 33px;
+		border-radius: 10px;
+		background: color-mix(in srgb, var(--ui-primary) 12%, var(--ui-surface));
+		color: var(--ui-primary);
 	}
 	.workspace-extract-overwrite {
 		display: flex;
@@ -273,22 +318,34 @@
 	.workspace-permissions input {
 		accent-color: var(--ui-primary);
 	}
-	.workspace-directory-input {
-		display: flex;
-		gap: 6px;
+	.workspace-destination-fields {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 12px;
 	}
-	.workspace-directory-input :deep(.ui-input) {
-		flex: 1;
-		min-width: 0;
+	@container workspace-send (min-width: 390px) {
+		.workspace-destination-fields {
+			grid-template-columns: minmax(0, 1fr) minmax(128px, 0.4fr);
+			align-items: end;
+		}
+	}
+	.workspace-destination-field :deep(.ui-input) {
+		padding-inline-end: 4px;
+	}
+	.workspace-destination-action {
+		--ui-button-height: 28px;
+		--ui-button-radius: 7px;
 	}
 	.workspace-directory-picker {
 		display: flex;
 		flex-direction: column;
-		border: 1px solid var(--ui-border);
-		border-radius: 10px;
-		padding: 4px;
+		padding: 5px;
+		border: 1px solid color-mix(in srgb, var(--ui-border) 68%, transparent);
+		border-radius: 12px;
+		background: color-mix(in srgb, var(--ui-text) 3%, var(--ui-surface));
 	}
 	.workspace-directory-picker .ui-button {
+		--ui-button-padding-inline: 10px;
 		justify-content: flex-start;
 	}
 	.workspace-directory-list {
@@ -310,10 +367,7 @@
 		font-size: 13px;
 		cursor: pointer;
 	}
-	.workspace-directory-option svg {
-		flex: none;
-	}
-	.workspace-directory-option span {
+	.workspace-directory-name {
 		min-inline-size: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;

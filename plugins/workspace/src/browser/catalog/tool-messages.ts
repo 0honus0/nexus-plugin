@@ -17,8 +17,6 @@ export const toolMessages = {
 		jsonSyntaxError: 'JSON 语法不正确，请检查括号、引号和逗号。',
 		jsonColorsError: '请提供背景、文字颜色；颜色格式为 #RRGGBB 或 #RRGGBBAA。',
 		removeNamed: '删除 · {name}',
-		themes: '终端配色',
-		themeHint: '调整文字、光标、选区与 ANSI 色板。命令高亮由远端 Shell 或程序提供；RGB 真彩色不随色板变化。',
 		searchThemes: '搜索主题',
 		importTheme: '导入主题',
 		exportTheme: '导出主题',
@@ -105,9 +103,6 @@ export const toolMessages = {
 		jsonSyntaxError: 'Invalid JSON syntax. Check brackets, quotes and commas.',
 		jsonColorsError: 'Provide background and foreground colors in #RRGGBB or #RRGGBBAA format.',
 		removeNamed: 'Delete · {name}',
-		themes: 'Terminal colors',
-		themeHint:
-			'Colors for text, cursor, selection and ANSI output. Highlighting comes from the remote shell or app; RGB true color is independent.',
 		searchThemes: 'Search themes',
 		importTheme: 'Import theme',
 		exportTheme: 'Export theme',

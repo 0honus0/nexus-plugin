@@ -33,30 +33,48 @@ export function useSshRecovery(
 	viewSignal: AbortSignal,
 	enabled: () => boolean,
 	transport: SessionTransport,
+	available: () => boolean,
 ) {
 	const phase = ref<'idle' | 'waiting' | 'dialing' | 'failed'>('idle');
 	const failure = ref<string>();
 	const host = shallowRef<HostConfirmation>();
 	const stopped = ref(false);
 	const signal = AbortSignal.any([ctx.signal, viewSignal]);
-	let pending: AbortController | undefined;
+	let pending: { controller: AbortController; manual: boolean } | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let attempts = 0;
 	let trust: WorkspaceHostTrust = {};
 
 	const active = () => enabled() && transport.attached.value && transport.sshLost.value && !signal.aborted;
 
-	function clear() {
+	function clearTimer() {
 		clearTimeout(timer);
 		timer = undefined;
-		pending?.abort();
+	}
+
+	function abortDial() {
+		const attempt = pending;
 		pending = undefined;
+		attempt?.controller.abort();
+	}
+
+	function clear() {
+		clearTimer();
+		abortDial();
 		host.value = undefined;
 		trust = {};
 	}
 
 	function schedule() {
-		if (!active() || stopped.value || pending || timer !== undefined || host.value) return;
+		if (
+			!active() ||
+			!available() ||
+			stopped.value ||
+			phase.value === 'dialing' ||
+			timer !== undefined ||
+			host.value
+		)
+			return;
 		const delay = retryDelays[attempts];
 		if (delay === undefined) {
 			phase.value = 'failed';
@@ -65,17 +83,17 @@ export function useSshRecovery(
 		phase.value = 'waiting';
 		timer = setTimeout(() => {
 			timer = undefined;
-			if (active() && !stopped.value) void dial(false);
+			if (!stopped.value) void dial(false);
 		}, delay);
 	}
 
 	async function dial(manual: boolean) {
-		if (!active() || pending) return;
-		clearTimeout(timer);
-		timer = undefined;
+		if (!active() || pending || (!manual && !available())) return;
+		clearTimer();
 		if (!manual) attempts++;
 		const controller = new AbortController();
-		pending = controller;
+		const attempt = { controller, manual };
+		pending = attempt;
 		phase.value = 'dialing';
 		const client = new WorkspaceClient(ctx, AbortSignal.any([signal, controller.signal]));
 		try {
@@ -85,7 +103,7 @@ export function useSshRecovery(
 				{ manual, ...trust },
 				SessionReconnectResultSchema,
 			);
-			if (pending !== controller || !active()) return;
+			if (pending !== attempt || !active()) return;
 			if (result.state === 'confirm-host') {
 				stopped.value = true;
 				phase.value = 'failed';
@@ -93,13 +111,13 @@ export function useSshRecovery(
 			}
 			// A fresh WebSocket snapshot confirms which shell actually owns the tab.
 		} catch (cause) {
-			if (pending !== controller || !active()) return;
+			if (pending !== attempt || !active()) return;
 			const code = String(describeWorkspaceError(cause, 'reconnect', 'WORKSPACE_OPERATION_FAILED').code);
 			failure.value = code;
 			phase.value = 'failed';
 			if (manual || !(transient.has(code) || cause instanceof TypeError)) stopped.value = true;
 		} finally {
-			if (pending === controller) {
+			if (pending === attempt) {
 				pending = undefined;
 				if (phase.value === 'failed') schedule();
 			}
@@ -127,18 +145,28 @@ export function useSshRecovery(
 	}
 
 	watch(
-		[transport.sshLost, transport.attached, enabled],
-		([lost, attached, foreground]) => {
+		[transport.sshLost, transport.attached, enabled, available],
+		([lost, attached, selected, reachable], [, , , wasReachable]) => {
 			if (!lost) {
 				clear();
 				attempts = 0;
 				stopped.value = false;
 				failure.value = undefined;
 				phase.value = 'idle';
-			} else if (!attached || !foreground) {
+				return;
+			}
+			if (reachable && wasReachable === false && !stopped.value && attempts === retryDelays.length) attempts = 0;
+			if (!attached || !selected) {
 				if (host.value) stopped.value = true;
 				clear();
 				phase.value = 'failed';
+			} else if (!reachable) {
+				clearTimer();
+				if (pending && !pending.manual) {
+					attempts--;
+					abortDial();
+					phase.value = 'failed';
+				} else if (phase.value === 'waiting') phase.value = 'failed';
 			} else schedule();
 		},
 		{ immediate: true },

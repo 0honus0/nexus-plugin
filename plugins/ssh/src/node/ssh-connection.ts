@@ -6,6 +6,13 @@ import ssh2, { type ClientChannel, type ExecOptions, type SFTPWrapper } from 'ss
 import type { SshConnectOptions, SshConnectionApi, SshConnectionState, SshShellOptions } from './ssh-contract.js';
 import { SshError, type SshErrorCode } from './ssh-error.js';
 
+declare module 'ssh2' {
+	interface Client {
+		/** Emitted by the bundled keepalive instrumentation. */
+		on(event: 'keepalive', listener: (latencyMs: number) => void): this;
+	}
+}
+
 type Channel = ClientChannel | SFTPWrapper;
 
 type HostVerifier = (key: Buffer | string, done: (accepted: boolean) => void) => boolean | void;
@@ -94,6 +101,10 @@ export class SshConnection implements SshConnectionApi {
 			this.#client.once('connect', () => (handshaking = true));
 			this.#client.once('handshake', () => (handshaking = false));
 			this.#client.on('error', (cause) => this.#fail(connectionError(cause, hostRejected, handshaking)));
+			this.#client.on('keepalive', (latencyMs: number) => {
+				if (this.#state.state === 'connected')
+					this.#state = Object.freeze({ state: 'connected', latencyMs: Math.round(latencyMs) });
+			});
 			this.#client.once('ready', () => {
 				if (!this.#pending.delete(reject)) return;
 				this.#ready = true;

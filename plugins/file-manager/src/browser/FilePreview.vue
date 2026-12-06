@@ -144,13 +144,13 @@
 		...(editor.value && editorVisible.value && state.value === 'ready'
 			? [{ id: 'find', label: copy.value.find, icon: Search, disabled: !codeEditor.value }]
 			: []),
+		{ id: 'download', label: copy.value.download, icon: ArrowDownToLine },
 		{
 			id: 'refresh',
 			label: copy.value.refresh,
 			icon: RotateCw,
 			disabled: state.value === 'loading' || props.tab.saving,
 		},
-		{ id: 'download', label: copy.value.download, icon: ArrowDownToLine },
 	]);
 
 	const mobileActions = computed(() => [
@@ -549,12 +549,11 @@
 				<span v-if="imageSize" class="file-preview__metadata"
 					>{{ imageSize.width }} × {{ imageSize.height }}</span
 				>
-				<span v-else-if="tab.text" class="file-preview__metadata file-preview__metadata--encoding"
-					>{{ textEncodings[tab.text.encoding] }} ·
-					{{ tab.text.lineEnding === 'mixed' ? copy.mixedEndings : lineEndings[tab.text.lineEnding]
-					}}<template v-if="tab.mode === 'preview'"> · {{ copy.readOnly }}</template></span
+				<span
+					v-else-if="(tab.text && tab.mode === 'preview') || (office && state === 'ready')"
+					class="file-preview__metadata"
+					>{{ copy.readOnly }}</span
 				>
-				<span v-else-if="office && state === 'ready'" class="file-preview__metadata">{{ copy.readOnly }}</span>
 			</div>
 			<div v-if="state === 'binary' && editor" class="file-preview__tools">
 				<UiSelect
@@ -620,19 +619,6 @@
 					</UiButton>
 				</UiDropdownMenu>
 				<UiButton
-					v-if="editor && tab.text && state === 'ready'"
-					appearance="ghost"
-					density="compact"
-					icon-only
-					:aria-label="copy.save"
-					:title="copy.save"
-					:loading="tab.saving"
-					loading-animation="spinner"
-					:disabled="!dirty || tab.saving"
-					@click="save"
-					><Save :size="15"
-				/></UiButton>
-				<UiButton
 					v-for="action in fileActions"
 					:key="action.id"
 					class="file-preview__file-action"
@@ -656,6 +642,19 @@
 						><Ellipsis :size="17"
 					/></UiButton>
 				</UiDropdownMenu>
+				<UiButton
+					v-if="editor && tab.text && state === 'ready'"
+					appearance="ghost"
+					density="compact"
+					icon-only
+					:aria-label="copy.save"
+					:title="copy.save"
+					:loading="tab.saving"
+					loading-animation="spinner"
+					:disabled="!dirty || tab.saving"
+					@click="save"
+					><Save :size="15"
+				/></UiButton>
 			</div>
 		</footer>
 
@@ -886,8 +885,7 @@
 			--ui-button-height: 30px;
 			flex: none;
 		}
-		.file-preview__source,
-		.file-preview__metadata--encoding {
+		.file-preview__source {
 			display: none;
 		}
 		.file-preview__tools {

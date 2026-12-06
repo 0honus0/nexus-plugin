@@ -4,6 +4,7 @@ import { useMediaQuery } from '@vueuse/core';
 import {
 	FolderOpen,
 	Keyboard,
+	Gauge,
 	Zap,
 	Server,
 	Palette,
@@ -43,6 +44,7 @@ export function usePresentation(context: () => PresentationContext) {
 		},
 	});
 	const { config, toolOpen, panelVisibility, locked, loaded } = layout;
+	const connectionStatusOpen = ref(false);
 	const coarsePointer = useMediaQuery('(pointer: coarse)');
 	const touched = ref(false);
 	const wideKeyboard = computed(() => layout.profile.value === 'wide' && (coarsePointer.value || touched.value));
@@ -54,9 +56,10 @@ export function usePresentation(context: () => PresentationContext) {
 	watch(
 		() => files.value?.transfersOpen.value,
 		(open) => {
-			if (open)
-				for (const [id, value] of Object.entries(config.value.tools))
-					if (value.presentation === 'sheet') toolOpen[id as WorkspaceTool] = false;
+			if (!open) return;
+			connectionStatusOpen.value = false;
+			for (const [id, value] of Object.entries(config.value.tools))
+				if (value.presentation === 'sheet') toolOpen[id as WorkspaceTool] = false;
 		},
 	);
 
@@ -71,6 +74,7 @@ export function usePresentation(context: () => PresentationContext) {
 
 	function toggle(id: WorkspaceTool) {
 		if (!loaded.value) return;
+		connectionStatusOpen.value = false;
 		files.value?.hideTransfers();
 		if (config.value.tools[id] && !panelVisibility[id as WorkspacePane]) {
 			const next = !toolOpen[id];
@@ -100,6 +104,7 @@ export function usePresentation(context: () => PresentationContext) {
 						},
 					]
 				: []),
+			{ id: 'connection-status', label: t('connectionStatus.title'), icon: Gauge, disabled: !loaded.value },
 			{
 				id: 'session-options',
 				label: t('sessionOptions'),
@@ -131,6 +136,11 @@ export function usePresentation(context: () => PresentationContext) {
 
 			onSelect: (action, id) => {
 				if (!context().active || !loaded.value) return;
+				if (action === 'connection-status') {
+					files.value?.hideTransfers();
+					connectionStatusOpen.value = !connectionStatusOpen.value;
+					return;
+				}
 				if (action === 'keyboard') {
 					toggleKeyboard();
 					return;
@@ -197,5 +207,5 @@ export function usePresentation(context: () => PresentationContext) {
 		};
 		return config.value.navigation.items.flatMap((id) => (definitions[id] ? [definitions[id]] : []));
 	});
-	return { ...layout, visible, navigation, keyboardAvailable, notePointer };
+	return { ...layout, visible, navigation, keyboardAvailable, notePointer, connectionStatusOpen };
 }

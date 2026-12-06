@@ -38,5 +38,6 @@
 				><component :is="item.icon" :size="18" aria-hidden="true"
 			/></UiButton>
 		</template>
+		<slot />
 	</nav>
 </template>

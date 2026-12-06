@@ -124,35 +124,29 @@
 </script>
 <template>
 	<section class="workspace-tool-panel workspace-theme-panel">
-		<header class="workspace-tool-heading">
-			<span class="workspace-library-symbol"><Palette :size="20" /></span>
-			<div>
-				<h3>{{ t('tools.themes') }}</h3>
-				<p>{{ t('tools.themeHint') }}</p>
-			</div>
-		</header>
 		<div class="workspace-library-toolbar">
-			<UiInput
-				v-model="search"
-				density="compact"
-				:placeholder="t('tools.searchThemes')"
-				:aria-label="t('tools.searchThemes')"
-			>
-				<template #leading><Search :size="15" /></template>
+			<UiInput v-model="search" density="compact" :aria-label="t('tools.searchThemes')">
+				<template #leading><Search :size="15" aria-hidden="true" /></template>
 			</UiInput>
 			<div class="workspace-library-actions">
 				<UiButton
 					appearance="soft"
 					density="compact"
+					icon-only
+					:aria-label="t('tools.importTheme')"
 					:disabled="!catalog.loaded.value || catalog.busy.value"
 					@click="input?.click()"
 				>
-					<template #leading><Upload :size="15" /></template>
-					{{ t('tools.importTheme') }}
+					<Upload :size="16" aria-hidden="true" />
 				</UiButton>
-				<UiButton appearance="solid" tone="primary" density="compact" @click="edit()">
-					<template #leading><Plus :size="16" /></template>
-					{{ t('tools.newTheme') }}
+				<UiButton
+					appearance="soft"
+					density="compact"
+					icon-only
+					:aria-label="t('tools.newTheme')"
+					@click="edit()"
+				>
+					<Plus :size="16" aria-hidden="true" />
 				</UiButton>
 			</div>
 			<input

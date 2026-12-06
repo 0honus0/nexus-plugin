@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto';
 import type { SessionInfo } from '../src/shared/workspace-types';
 import { useWorkspaceSessions } from '../src/browser/use-workspace-sessions';
 
+const lifecycle = { state: ref({ foreground: true, online: true }) };
+
 it('clears the Connections binding on abort before dependency cleanup', () => {
 	const dependency = new AbortController();
 	const connection = { id: 'fixture-connection', tags: ['fixture'] };
@@ -34,7 +36,7 @@ it('clears the Connections binding on abort before dependency cleanup', () => {
 		useWorkspaceSessions({
 			ctx: {
 				signal: new AbortController().signal,
-				app: { state: { subscribe: () => () => {} } },
+				app: { lifecycle, state: { subscribe: () => () => {} } },
 
 				use(_selection: unknown, bind: (context: object) => void) {
 					bind({
@@ -68,6 +70,83 @@ it('clears the Connections binding on abort before dependency cleanup', () => {
 	}
 });
 
+it('cancels a connection and releases a late session without disturbing the next attempt', async () => {
+	const scope = effectScope();
+	const connection = { id: randomUUID(), type: 'ssh', credentialId: randomUUID(), tags: [] };
+	const abandoned: SessionInfo = {
+		id: randomUUID(),
+		connectionId: connection.id,
+		name: 'Fixture',
+		state: 'disconnected',
+		markedForSuspend: false,
+		terminal: 'running',
+		createdAt: 1,
+	};
+	const next = { ...abandoned, id: randomUUID() };
+	const firstReply = Promise.withResolvers<unknown>();
+	const nextReply = Promise.withResolvers<unknown>();
+	const json = vi
+		.fn<(path: string, schema: unknown, options: RequestInit) => Promise<unknown>>()
+		.mockReturnValueOnce(firstReply.promise)
+		.mockReturnValueOnce(nextReply.promise)
+		.mockResolvedValue(undefined);
+	const report = vi.fn();
+	const dependency = new AbortController();
+	const model = scope.run(() =>
+		useWorkspaceSessions({
+			ctx: {
+				signal: new AbortController().signal,
+				app: { lifecycle, state: { subscribe: () => () => {} }, http: { json }, log: { report } },
+
+				use(_selection: unknown, bind: (context: object) => void) {
+					bind({
+						signal: dependency.signal,
+						plugin: { connections: { loaded: ref(true), catalog: ref({ connections: [connection] }) } },
+
+						onDispose() {},
+					});
+					return () => {};
+				},
+			} as unknown as PluginContextApi,
+			view: {
+				signal: new AbortController().signal,
+
+				onBeforeClose: () => () => {},
+			} as unknown as PluginWindowApi,
+		}),
+	)!;
+
+	try {
+		model.start(connection.id);
+		expect(model.connecting.value).toBe(true);
+		const firstSignal = json.mock.calls[0]![2].signal;
+		expect(firstSignal?.aborted).toBe(false);
+		model.cancelConnect();
+		expect(firstSignal?.aborted).toBe(true);
+		expect(model.connecting.value).toBe(false);
+		expect(model.selected.value).toBe('');
+
+		model.start(connection.id);
+		firstReply.resolve({ result: { state: 'created', session: abandoned } });
+		await vi.waitFor(() =>
+			expect(json).toHaveBeenCalledWith(
+				'sessions/' + abandoned.id + '/release',
+				expect.anything(),
+				expect.objectContaining({ method: 'POST', signal: expect.objectContaining({ aborted: false }) }),
+			),
+		);
+		expect(model.connecting.value).toBe(true);
+		expect(model.tabs.value).toEqual([]);
+
+		nextReply.resolve({ result: { state: 'created', session: next } });
+		await vi.waitFor(() => expect(model.tabs.value).toEqual([next]));
+		expect(model.connecting.value).toBe(false);
+		expect(report).not.toHaveBeenCalled();
+	} finally {
+		scope.stop();
+	}
+});
+
 it('does not delete a suspended session until confirmation and releases marked tabs before window closure', async () => {
 	const scope = effectScope();
 	const hasPendingFiles = vi.fn(() => false);
@@ -92,6 +171,7 @@ it('does not delete a suspended session until confirmation and releases marked t
 			ctx: {
 				signal: new AbortController().signal,
 				app: {
+					lifecycle,
 					state: {
 						subscribe: (_topic: string, _schema: unknown, observer: { updated: typeof update }) => {
 							update = observer.updated;
@@ -199,6 +279,7 @@ it('applies the confirmed suspend mark without waiting for a state frame, preser
 			ctx: {
 				signal: new AbortController().signal,
 				app: {
+					lifecycle,
 					state: {
 						subscribe: (_topic: string, _schema: unknown, observer: { updated: typeof update }) => {
 							update = observer.updated;

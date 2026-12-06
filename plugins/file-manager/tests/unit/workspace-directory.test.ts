@@ -34,9 +34,9 @@ function files(
 	const opendir = vi.fn((path: string, reply: (error: undefined, handle: Buffer) => void) =>
 		reply(undefined, Buffer.from(path)),
 	);
-	const sftp = Object.assign(new EventEmitter(), { opendir, realpath, readdir, close });
+	const sftp = Object.assign(new EventEmitter(), { opendir, realpath, readdir, close, readable: true });
 	const browser = new WorkspaceFiles({ sftp: async () => sftp as unknown as SFTPWrapper } as SshConnectionApi);
-	return { browser, opendir, close };
+	return { browser, opendir, close, sftp };
 }
 
 it('starts reading absolute directories while the canonical path is still being resolved', async () => {
@@ -133,6 +133,26 @@ it('stops refilling on cancel and waits for issued reads before closing the hand
 	await canceled;
 	expect(read).toHaveBeenCalledTimes(6);
 	expect(close).toHaveBeenCalledOnce();
+});
+
+it('finishes a canceled directory request when the SSH connection closes during a read', async () => {
+	const controller = new AbortController();
+	const reading = Promise.withResolvers<ReadReply>();
+	const closeSent = Promise.withResolvers<never>();
+	const { browser, close, sftp } = files(
+		(path, reply) => reply(undefined, path),
+		(_handle, reply) => reading.resolve(reply),
+		vi.fn(() => closeSent.reject(new Error('SFTP drops commands sent after the channel ends'))),
+	);
+	const result = browser.list('/directory', controller.signal);
+	const canceled = expect(Promise.race([result, closeSent.promise])).rejects.toMatchObject({ name: 'AbortError' });
+	const reply = await reading.promise;
+	controller.abort();
+	// ssh2 fails the requests already sent, then marks the channel unreadable.
+	reply(new Error('No response from server'));
+	sftp.readable = false;
+	await canceled;
+	expect(close).not.toHaveBeenCalled();
 });
 
 it('closes after a preflight match and reads a fresh listing on the next request', async () => {

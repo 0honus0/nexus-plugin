@@ -83,7 +83,7 @@
 		start,
 		add,
 		confirmHost,
-		cancelHost,
+		cancelConnect,
 		close,
 		toggleSuspend,
 	} = useWorkspaceSessions({
@@ -204,15 +204,16 @@
 	);
 
 	const attachment = ref<Record<string, AttachmentStatus>>({});
-	watch(
-		() => new Set(tabs.value.map(({ id }) => id)),
-		(ids, previous) => {
-			for (const id of previous) if (!ids.has(id)) void fileWindow.value?.closeSession(id);
-			for (const id of Object.keys(attachment.value)) {
-				if (!ids.has(id)) delete attachment.value[id];
-			}
-		},
-	);
+	watch([fileWindow, tabIds], ([files, ids], [previousFiles, previousIds]) => {
+		for (const id of previousIds) if (!ids.has(id)) void previousFiles?.closeSession(id);
+		for (const id of Object.keys(attachment.value)) {
+			if (!ids.has(id)) delete attachment.value[id];
+		}
+		if (!files) return;
+		for (const { id, connectionId } of tabs.value) {
+			if (files !== previousFiles || !previousIds.has(id)) files.openSession(id, connectionId);
+		}
+	});
 	let lastSessionId = '';
 	watch(active, (id) => {
 		if (id !== 'home') lastSessionId = id;
@@ -303,6 +304,7 @@
 			:connecting="connecting"
 			:i18n="i18n"
 			@connect="openConnection"
+			@cancel="cancelConnect"
 			@create="openCreate"
 			@manage="manage"
 			@retry="retryConnections"
@@ -431,5 +433,5 @@
 			><UiButton tone="danger" @click="answer(true)">{{ t('continue') }}</UiButton></template
 		>
 	</UiDialog>
-	<WorkspaceHostTrust :host="host" :busy="connecting" :i18n="i18n" @confirm="confirmHost" @cancel="cancelHost" />
+	<WorkspaceHostTrust :host="host" :busy="connecting" :i18n="i18n" @confirm="confirmHost" @cancel="cancelConnect" />
 </template>

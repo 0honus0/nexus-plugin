@@ -63,6 +63,14 @@ export function useWorkspaceLayout(props: {
 		minimumSize.height = api.value?.minimumHeight ?? 0;
 	}
 
+	function layoutViewport() {
+		const dock = api.value;
+		if (!dock) return;
+		const width = Math.max(viewport.width, dock.minimumWidth);
+		const height = Math.max(viewport.height, dock.minimumHeight);
+		if (dock.width !== width || dock.height !== height) dock.layout(width, height);
+	}
+
 	const profile = ref<LayoutProfile>('compact');
 	const config = computed<PresentationProfile>(() => presentationProfiles[profile.value]);
 	provide(panePresentationKey, {
@@ -129,15 +137,17 @@ export function useWorkspaceLayout(props: {
 			const sizes = dockSizes(dock);
 			const gridResized = dock.grid.width !== lastGridBounds.width || dock.grid.height !== lastGridBounds.height;
 			lastGridBounds = { width: dock.grid.width, height: dock.grid.height };
-			presentation[currentProfile] = {
-				sizes: { ...presentation[currentProfile]?.sizes, ...sizes },
-				scales: { ...scales },
-			};
 			const tools = rememberedTools(currentProfile);
 			const structure = dockStructure(dock, tools);
 			const structureChanged = structure !== currentStructure;
 			const sizesChanged = !gridResized && !sameDockSizes(sizes, currentSizes);
 			const layoutChanged = force || structureChanged || sizesChanged;
+			const preferred = presentation[currentProfile]?.sizes;
+			presentation[currentProfile] = {
+				sizes: layoutChanged ? { ...preferred, ...sizes } : (preferred ?? sizes),
+				scales: { ...scales },
+			};
+			if (gridResized || layoutChanged) currentSizes = sizes;
 			const saved = shared.values.get(currentProfile)?.value;
 			const terminalChanged = changedScale === 'terminal' && saved?.scales?.terminal !== scales.terminal;
 			if (!layoutChanged && !terminalChanged) return;
@@ -147,10 +157,7 @@ export function useWorkspaceLayout(props: {
 					? { ...saved, scales: savedScales }
 					: { version: 4, scales: savedScales, tools, locked: true, dock },
 			);
-			if (layoutChanged) {
-				currentStructure = structure;
-				currentSizes = sizes;
-			}
+			if (layoutChanged) currentStructure = structure;
 			shared.update(currentProfile, value, owner, force || structureChanged);
 			appliedStructureRevision = shared.values.get(currentProfile)?.structureRevision;
 		} catch (cause) {
@@ -244,15 +251,14 @@ export function useWorkspaceLayout(props: {
 				: (toolOpen[tool] ?? options.defaultOpen);
 		}
 		try {
-			// Mounting or re-showing a tab can leave Dockview at 0×0 until its own observer runs.
-			// fromJSON fits the saved grid to the current viewport, so give it usable bounds first.
-			api.value.layout(
-				Math.max(viewport.width, api.value.minimumWidth),
-				Math.max(viewport.height, api.value.minimumHeight),
-			);
-			if (!saved) defaults();
+			if (!saved) {
+				layoutViewport();
+				defaults();
+			}
 			const dock = saved?.dock ?? (local && api.value.toJSON());
 			if (dock) {
+				// Install pane minimums at the saved grid size before fitting the viewport.
+				api.value.layout(dock.grid.width || viewport.width, dock.grid.height || viewport.height);
 				clearPanels();
 				api.value.fromJSON(local ? withDockSizes(dock, local.sizes) : dock);
 				// Earlier layouts could hide panes or combine them behind a tab bar.
@@ -270,18 +276,20 @@ export function useWorkspaceLayout(props: {
 			}
 		} catch (cause) {
 			report(cause);
+			layoutViewport();
 			defaults();
 		}
 		for (const panel of api.value.panels) panel.api.setTitle(props.i18n.t(panel.id));
 		api.value.updateOptions({ locked: false, disableDnd: locked.value });
 		visible();
 		syncConstraints();
+		const preferredSizes = dockSizes(api.value.toJSON());
+		layoutViewport();
 		const snapshot = api.value.toJSON();
 		currentStructure = dockStructure(snapshot, rememberedTools(target));
 		currentSizes = dockSizes(snapshot);
 		lastGridBounds = { width: snapshot.grid.width, height: snapshot.grid.height };
-		// 首次恢复后记录本终端独立的初始分屏比例，避免后续其他终端仅调整大小时覆盖当前终端。
-		presentation[target] ??= { sizes: { ...currentSizes }, scales: { ...scales } };
+		presentation[target] ??= { sizes: preferredSizes, scales: { ...scales } };
 		restoring = false;
 		loaded.value = true;
 	}
@@ -338,7 +346,15 @@ export function useWorkspaceLayout(props: {
 			return;
 		Object.assign(viewport, next);
 		syncConstraints();
-		if (!loaded.value && !restoring) void restore();
+		if (!api.value || restoring) return;
+		if (!loaded.value) {
+			void restore();
+			return;
+		}
+		layoutViewport();
+		const dock = api.value.toJSON();
+		lastGridBounds = { width: dock.grid.width, height: dock.grid.height };
+		currentSizes = dockSizes(dock);
 	}
 
 	watch(profile, () => void restore());

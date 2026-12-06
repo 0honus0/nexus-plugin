@@ -32,10 +32,12 @@
 		active: boolean;
 		input: TerminalInput;
 		profile: LayoutProfile;
+		searchTrigger?: HTMLElement;
 		ctx: PluginContextApi;
 		view: PluginWindowApi;
 		i18n: WorkspaceI18n;
 	}>();
+	const emit = defineEmits<{ predictionChange: [enabled: boolean] }>();
 	const root = ref<HTMLElement>();
 	const inputId = useId();
 	const container = ref<HTMLElement>();
@@ -189,7 +191,11 @@
 		terminal.onScroll(updateHistoryBoundary);
 		if (terminal.textarea) terminal.textarea.id = inputId;
 		applyTheme();
-		echo = new TerminalEchoLayer(terminal, () => catalog.state.value.preferences.localEcho);
+		echo = new TerminalEchoLayer(
+			terminal,
+			() => catalog.state.value.preferences.localEcho,
+			(enabled) => emit('predictionChange', enabled),
+		);
 		unbindEcho = props.input.onSent((data, predict) => echo?.input(data, predict && ready));
 		unsubscribe = props.transport.subscribe((message) => {
 			if (message.type === 'snapshot') {
@@ -289,6 +295,8 @@
 			ref="search"
 			:addon="searchAddon"
 			:active="active"
+			:compact="profile === 'compact'"
+			:trigger-target="searchTrigger"
 			:highlight-limit="searchHighlightLimit"
 			:i18n="i18n"
 			@open="interactions.close()"

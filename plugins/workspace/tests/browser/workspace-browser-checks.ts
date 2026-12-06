@@ -5,7 +5,7 @@ import { expect, type Locator, type Page } from '@playwright/test';
 import type { startHost } from '../../../test/tests/host.js';
 import { BackgroundSnapshotSchema } from '../../src/shared/workspace-background-types.js';
 import { WorkspaceLayoutResponseSchema } from '../../src/shared/workspace-layout-types.js';
-import { dockStructure } from '../../src/browser/presentation/dock-layout.js';
+import { dockSizes, dockStructure } from '../../src/browser/presentation/dock-layout.js';
 import { WorkspacePathHistorySchema } from '../../../file-manager/src/shared/workspace-path-history-types.js';
 import { TransferTaskSchema } from '../../../file-manager/src/shared/workspace-transfer-types.js';
 import { SessionListResponseSchema } from '../../src/shared/workspace-types.js';
@@ -66,10 +66,19 @@ async function exported(page: Page, trigger: Locator, filename: string) {
 }
 
 export async function verifyWorkspaceAppearance(page: Page, workspace: Locator, host: Host): Promise<void> {
-	await workspace.getByRole('button', { name: 'Session options', exact: true }).click();
+	const connectionStatus = workspace.getByRole('button', { name: 'Terminal connection status', exact: true });
+	const sessionOptions = workspace.getByRole('button', { name: 'Session options', exact: true });
+	await connectionStatus.click();
+	const status = page.getByRole('dialog', { name: 'Terminal connection status', exact: true });
+	await expect(status.locator('dd').filter({ hasText: /^\d[\d,]* ms$/u })).toHaveCount(2);
+	await expect(status.getByText('Predictive echo', { exact: true })).toBeVisible();
+	await status.getByRole('button', { name: /^Close$/u }).click();
+	await sessionOptions.click();
 	await page.getByRole('menuitem', { name: 'Terminal settings', exact: true }).click();
 	const settings = page.getByRole('dialog', { name: 'Terminal settings', exact: true });
 	const terminal = workspace.locator('.workspace-terminal-frame');
+	await settings.getByRole('tab', { name: 'General', exact: true }).click();
+	await expect(settings.getByRole('combobox', { name: 'Predictive echo', exact: true })).toHaveCSS('width', '88px');
 	const colorsTab = settings.getByRole('tab', { name: 'Colors', exact: true });
 	await expect(colorsTab).toHaveCSS('font-size', '13px');
 	await settings.evaluate((element) => element.style.setProperty('--ui-dialog-width', '360px'));
@@ -84,6 +93,9 @@ export async function verifyWorkspaceAppearance(page: Page, workspace: Locator, 
 	await settings.evaluate((element) => element.style.removeProperty('--ui-dialog-width'));
 	await expect(colorsTab).toHaveCSS('font-size', '13px');
 	const colors = settings.locator('.workspace-theme-panel');
+	await expect(colors.getByRole('textbox', { name: 'Search themes', exact: true })).not.toHaveAttribute(
+		'placeholder',
+	);
 	await expect(colors.locator('.workspace-theme-card')).toHaveCount(403);
 	await colors.getByRole('button', { name: 'Apply theme · Dracula', exact: true }).click();
 	await expect(terminal).toHaveCSS('background-color', 'rgb(40, 42, 54)');
@@ -121,8 +133,17 @@ export async function verifyWorkspaceAppearance(page: Page, workspace: Locator, 
 
 	await settings.getByRole('tab', { name: 'Background', exact: true }).click();
 	await expect(settings.getByRole('button', { name: /Apply background · /u })).toHaveCount(20);
+	const stopPreset = settings.getByRole('button', { name: 'Stop using preset', exact: true });
+	await expect(stopPreset).toHaveCount(0);
 	await settings.getByRole('button', { name: 'Apply background · Ribbons', exact: true }).click();
 	await expect(terminal.locator('iframe.workspace-background-frame')).toHaveAttribute('sandbox', 'allow-scripts');
+	await stopPreset.click();
+	await expect(stopPreset).toHaveCount(0);
+	await expect(terminal.locator('iframe.workspace-background-frame')).toHaveCount(0);
+	await expect(terminal.locator('.workspace-background-image')).toBeVisible();
+	await expect
+		.poll(async () => BackgroundSnapshotSchema.parse(await host.json(base + '/appearance')).settings.preset)
+		.toBeNull();
 	const html = '<div>Browser audit background</div>';
 	await settings.locator('input[type=file][accept*=".html"]').setInputFiles({
 		name: 'Browser audit.html',
@@ -153,17 +174,63 @@ export async function verifyWorkspaceAppearance(page: Page, workspace: Locator, 
 	await expect
 		.poll(async () => BackgroundSnapshotSchema.parse(await host.json(base + '/appearance')))
 		.toMatchObject({ presets: [], settings: { preset: null } });
-	await settings.locator('input[type=file][accept*="image/png"]').setInputFiles({
-		name: 'qa.png',
-		mimeType: 'image/png',
-		buffer: Buffer.from(
-			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
-			'base64',
-		),
-	});
+	const releaseUpload = Promise.withResolvers<void>();
+	await page.route(
+		'**/appearance/image',
+		async (route) => {
+			await releaseUpload.promise;
+			await route.continue();
+		},
+		{ times: 1 },
+	);
+	const uploadImage = settings.getByRole('button', { name: 'Upload image', exact: true });
+	try {
+		await settings.locator('input[type=file][accept*="image/png"]').setInputFiles({
+			name: 'qa.png',
+			mimeType: 'image/png',
+			buffer: Buffer.from(
+				'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+				'base64',
+			),
+		});
+		await expect(uploadImage).toHaveAttribute('data-loading-animation', 'spinner');
+		await expect(uploadImage.locator('.ui-button__spinner')).toBeVisible();
+	} finally {
+		releaseUpload.resolve();
+	}
 	await expect
 		.poll(async () => BackgroundSnapshotSchema.parse(await host.json(base + '/appearance')).image)
 		.not.toBeNull();
+	await expect(uploadImage).toBeEnabled();
+	const slider = settings.getByRole('slider', { name: 'Overlay', exact: true });
+	await slider.scrollIntoViewIfNeeded();
+	const thumb = (await slider.boundingBox())!;
+	const track = (await settings.locator('.workspace-background-opacity-track').boundingBox())!;
+	const preview = page.locator('.workspace-background-opacity[data-previewing]');
+	const modalOverlay = page.locator('.ui-dialog-overlay:has(+ .workspace-tool-sheet)');
+
+	const readOverlay = async () =>
+		BackgroundSnapshotSchema.parse(await host.json(base + '/appearance')).settings.overlay;
+
+	const before = await readOverlay();
+	await page.mouse.move(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2);
+	await page.mouse.down();
+	try {
+		await expect(preview).toBeVisible();
+		await expect(modalOverlay).toHaveCSS('backdrop-filter', 'none');
+		await page.mouse.move(track.x + track.width * 0.8, thumb.y + thumb.height / 2, { steps: 8 });
+		await expect
+			.poll(() =>
+				terminal.locator('.workspace-background-overlay').evaluate((element) => Number(element.style.opacity)),
+			)
+			.not.toBe(before);
+		expect(await readOverlay()).toBe(before);
+	} finally {
+		await page.mouse.up();
+	}
+	await expect(preview).toHaveCount(0);
+	await expect(settings.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+	await expect.poll(readOverlay).not.toBe(before);
 	await settings.getByRole('button', { name: 'Remove image', exact: true }).click();
 	await expect
 		.poll(async () => BackgroundSnapshotSchema.parse(await host.json(base + '/appearance')).image)
@@ -618,8 +685,8 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 	await files.evaluate((element) => {
 		element.style.maxWidth = '250px';
 	});
-	await expect(entry.locator('.workspace-file-size')).toBeHidden();
-	await expect(modified).toBeVisible();
+	await expect(modified).toBeHidden();
+	await expect(entry.locator('.workspace-file-size')).toBeVisible();
 	await expect(entry).toBeVisible();
 	await files.evaluate((element) => element.style.removeProperty('max-width'));
 	await entry.click();
@@ -662,13 +729,31 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 		.locator('.dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash:visible')
 		.first();
 	const pane = workspace.locator('.workspace-terminal-slot');
-	const before = (await pane.boundingBox())!.width;
+
+	const width = async () => (await pane.boundingBox())!.width;
+
+	const normalWidth = await width();
+	await workspace.getByRole('button', { name: 'Maximize', exact: true }).click();
+	await expect.poll(width).toBeGreaterThan(normalWidth);
+	const before = await width();
 	const bounds = (await divider.boundingBox())!;
 	await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
 	await page.mouse.down();
 	await page.mouse.move(bounds.x + bounds.width / 2 + 38, bounds.y + bounds.height / 2, { steps: 8 });
 	await page.mouse.up();
-	await expect.poll(async () => Math.abs((await pane.boundingBox())!.width - before)).toBeGreaterThan(5);
+	await expect.poll(async () => Math.abs((await width()) - before)).toBeGreaterThan(5);
+	const splitRatio = await pane.evaluate(
+		(element) =>
+			element.getBoundingClientRect().width / element.closest('.workspace-dock')!.getBoundingClientRect().width,
+	);
+	await expect
+		.poll(async () => {
+			const { layout } = WorkspaceLayoutResponseSchema.parse(await host.json(base + '/layouts/wide'));
+			return layout && dockSizes(layout.dock)['HORIZONTAL:files,terminal'];
+		})
+		.toBeCloseTo(splitRatio, 2);
+	await workspace.getByRole('button', { name: 'Restore window', exact: true }).click();
+	await expect.poll(width).toBeLessThan(before);
 	for (const width of [470, 1600]) {
 		await page.setViewportSize({ width, height: 1000 });
 		await expect(workspace.locator('.xterm')).toBeVisible();
@@ -681,13 +766,19 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 			await verifyFolderPicker(page, sheet);
 			await sheet.getByRole('button', { name: 'Close', exact: true }).click();
 			await workspace.getByRole('button', { name: 'Server status', exact: true }).click();
-			const status = page.getByRole('dialog', { name: 'Server status', exact: true });
+			const status = page.getByRole('dialog', { name: /^Server status\b/u });
 			await expect(status.locator('.workspace-status-panel')).toHaveAttribute('data-status-scale', '1.20');
 			await expect(status.locator('.metric-row')).toHaveCount(5);
 			await expect(status.locator('.monitor-header > strong')).toBeHidden();
-			await expect(
-				status.getByRole('button', { name: 'Copy server address: sdk-repository.test' }),
-			).toBeVisible();
+			const address = status
+				.locator('.workspace-status-title')
+				.getByRole('button', { name: 'Copy server address: sdk-repository.test' });
+			await expect(address).toBeVisible();
+			await expect
+				.poll(() =>
+					address.locator('.host-name').evaluate((element) => element.scrollWidth - element.clientWidth),
+				)
+				.toBeLessThanOrEqual(1);
 			await status.getByRole('button', { name: 'Close', exact: true }).click();
 		}
 		expect(

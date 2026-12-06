@@ -164,7 +164,8 @@ test(
 		await files.getByRole('button', { name: 'terminal-config', exact: true }).dblclick();
 		const extensionless = page.getByRole('region', { name: 'terminal-config', exact: true });
 		await expect(extensionless.locator('.view-lines')).toContainText('连接名称=Nexus');
-		await expect(extensionless.locator('.file-preview__metadata--encoding')).toHaveText('UTF-8 · LF');
+		await expect(extensionless.getByRole('combobox', { name: 'File encoding' })).toHaveText('UTF-8');
+		await expect(extensionless.getByRole('combobox', { name: 'Line endings' })).toHaveText('LF');
 		await page
 			.locator('.application-window')
 			.filter({ has: extensionless })
@@ -173,6 +174,16 @@ test(
 		await files.getByRole('button', { name: 'fixture.json', exact: true }).dblclick();
 		const json = page.getByRole('region', { name: 'fixture.json', exact: true }).last();
 		await expect(json.locator('.view-lines')).toContainText('"project"');
+		const footer = json.locator('.file-preview__footer');
+		await expect(footer.locator('.file-preview__info')).not.toContainText('UTF-8 · LF');
+		await expect(footer.getByRole('combobox', { name: 'File encoding' })).toHaveText('UTF-8');
+		await expect(footer.getByRole('combobox', { name: 'Line endings' })).toHaveText('LF');
+		const fileActions = footer.getByRole('button', { name: /^(Find in file|Download|Reload file|Save)$/u });
+		await expect(fileActions).toHaveCount(4);
+		assert.deepEqual(
+			await fileActions.evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label'))),
+			['Find in file', 'Download', 'Reload file', 'Save'],
+		);
 		const editor = json.locator('.monaco-editor');
 		await expect(editor).toHaveClass(/(?:^|\s)vs(?:\s|$)/u);
 		await page.emulateMedia({ colorScheme: 'dark' });
@@ -203,7 +214,6 @@ test(
 		await page.keyboard.insertText('read-only-check');
 		await expect(json.locator('.view-lines')).not.toContainText('read-only-check');
 		await page.setViewportSize({ width: 320, height: 800 });
-		const footer = json.locator('.file-preview__footer');
 		const more = footer.getByRole('button', { name: 'More file actions' });
 		await expect(more).toBeVisible();
 		await expect(footer.getByRole('combobox', { name: 'File encoding' })).toBeInViewport();
@@ -267,9 +277,10 @@ test(
 		await files.getByRole('button', { name: 'explicit.gbk', exact: true }).dblclick();
 		const explicit = page.getByRole('region', { name: 'explicit.gbk', exact: true }).last();
 		await expect(explicit.locator('.view-lines')).toContainText('中文');
-		await expect(explicit.getByRole('combobox', { name: 'File encoding' })).toHaveText('GBK');
-		const encodingInfo = explicit.locator('.file-preview__metadata--encoding');
-		await expect(encodingInfo).toHaveText('GBK · CRLF');
+		const encoding = explicit.getByRole('combobox', { name: 'File encoding' });
+		const lineEndings = explicit.getByRole('combobox', { name: 'Line endings', exact: true });
+		await expect(encoding).toHaveText('GBK');
+		await expect(lineEndings).toHaveText('CRLF');
 
 		const expectNotice = async (message: string) => {
 			const toast = page.locator('[data-ui="toast"]').filter({ hasText: message });
@@ -305,23 +316,25 @@ test(
 		const save = explicit.getByRole('button', { name: 'Save', exact: true });
 		await save.click();
 		await expectNotice('Saved');
-		await expect(encodingInfo).toHaveText('GBK · CRLF');
+		await expect(encoding).toHaveText('GBK');
+		await expect(lineEndings).toHaveText('CRLF');
 		const savedBytes = Buffer.from('d6d0cec40d0a41d6d0', 'hex');
 		assert.deepEqual(writes, [{ hash: createHash('sha256').update(gbkFixture).digest('hex'), body: savedBytes }]);
-		const lineEndings = explicit.getByRole('combobox', { name: 'Line endings', exact: true });
 		await lineEndings.click();
 		await page.getByRole('option', { name: 'LF', exact: true }).click();
 		await expect(save).toBeEnabled();
 		await save.click();
 		await expectNotice('Saved');
-		await expect(encodingInfo).toHaveText('GBK · LF');
+		await expect(encoding).toHaveText('GBK');
+		await expect(lineEndings).toHaveText('LF');
 		const savedLf = Buffer.from('d6d0cec40a41d6d0', 'hex');
 		assert.deepEqual(writes[1], { hash: createHash('sha256').update(savedBytes).digest('hex'), body: savedLf });
 		await lineEndings.click();
 		await page.getByRole('option', { name: 'CR', exact: true }).click();
 		await save.click();
 		await expectNotice('Saved');
-		await expect(encodingInfo).toHaveText('GBK · CR');
+		await expect(encoding).toHaveText('GBK');
+		await expect(lineEndings).toHaveText('CR');
 		assert.deepEqual(writes[2], {
 			hash: createHash('sha256').update(savedLf).digest('hex'),
 			body: Buffer.from('d6d0cec40d41d6d0', 'hex'),
@@ -331,11 +344,11 @@ test(
 		await page.keyboard.insertText('😀');
 		await save.click();
 		await expectNotice('Some characters cannot be saved');
-		await expect(encodingInfo).toHaveText('GBK · CR');
+		await expect(encoding).toHaveText('GBK');
+		await expect(lineEndings).toHaveText('CR');
 		await expect(explicit.locator('.view-lines')).toContainText('😀');
 		assert.equal(writes.length, 3);
 
-		const encoding = explicit.getByRole('combobox', { name: 'File encoding' });
 		await encoding.click();
 		await page.getByRole('option', { name: 'UTF-8', exact: true }).click();
 		const reopen = page.getByRole('dialog', { name: 'Reopen with encoding', exact: true });
@@ -373,9 +386,10 @@ test(
 		await expect(legacyRow).toBeFocused();
 		await page.keyboard.press('Enter');
 		const legacy = page.getByRole('region', { name: 'legacy.txt', exact: true }).last();
+		const legacyEncoding = legacy.getByRole('combobox', { name: 'File encoding' });
 		await expect(legacy.locator('.view-lines')).toHaveText('擁亳忦');
 		await expect(explicitWindow.getByRole('tab', { name: 'legacy.txt', exact: true })).toHaveCount(0);
-		await expect(legacy.locator('.file-preview__info')).toContainText('GB18030');
+		await expect(legacyEncoding).toHaveText('GB18030');
 		let repeatReads = 0;
 		page.on('request', (request) => {
 			const url = new URL(request.url());
@@ -386,7 +400,7 @@ test(
 			)
 				repeatReads++;
 		});
-		await legacy.getByRole('combobox', { name: 'File encoding' }).click();
+		await legacyEncoding.click();
 		await page.getByRole('option', { name: 'GB18030', exact: true }).click();
 		await expect(legacy.locator('.view-lines')).toHaveText('擁亳忦');
 		assert.equal(repeatReads, 0);
@@ -418,15 +432,15 @@ test(
 		await workspace.getByRole('button', { name: 'Test files', exact: true }).click();
 		await workspace.getByRole('button', { name: 'legacy.txt', exact: true }).press('Enter');
 		await expect(legacy.locator('.view-lines')).toHaveText('擁亳忦');
-		await expect(legacy.locator('.file-preview__info')).toContainText('GB18030');
+		await expect(legacyEncoding).toHaveText('GB18030');
 
 		assert.deepEqual(errors, []);
 	},
 );
 
 test(
-	'connects to an SFTP-only server and releases the file window without detaching a terminal',
-	{ timeout: 45_000 },
+	'connects to an SFTP-only server and prepares embedded files before opening the mobile panel',
+	{ timeout: 55_000 },
 	async () => {
 		await using resources = new AsyncDisposableStack();
 		const directory = await mkdtemp(join(tmpdir(), 'nexus-file-manager-sftp-'));
@@ -482,12 +496,18 @@ test(
 		const errors = collectBrowserErrors(page);
 		const sockets: URL[] = [];
 		const terminalModules = new Set<string>();
+		const fileSessionsPath = api('file-manager') + '/sessions';
+		const directoryRequests: URL[] = [];
+		let fileSessionRequests = 0;
 		let removeRequests = 0;
 		page.on('websocket', (socket) => sockets.push(new URL(socket.url())));
 		page.on('request', (request) => {
-			const path = new URL(request.url()).pathname;
+			const url = new URL(request.url());
+			const path = url.pathname;
 			const match = /\/(SessionPane|workspace-background|command-targets)-[^/]+\.js$/u.exec(path);
 			if (match) terminalModules.add(match[1]);
+			if (path === fileSessionsPath && request.method() === 'POST') fileSessionRequests++;
+			if (path.startsWith(fileSessionsPath + '/') && path.endsWith('/directory')) directoryRequests.push(url);
 			if (path.endsWith('/files/remove') && request.method() === 'POST') removeRequests++;
 		});
 		await page.goto(origin);
@@ -572,11 +592,73 @@ test(
 
 		await launcher('workspace').press('Enter');
 		const workspace = page.getByRole('region', { name: 'Workspace', exact: true });
+		await page.setViewportSize({ width: 390, height: 844 });
 		await workspace.getByRole('button', { name: 'Terminal SSH', exact: true }).click();
 		await expect(trust).toBeVisible();
 		await expect.poll(() => terminalModules.has('SessionPane')).toBe(true);
+		const beforeOpening = fileSessionRequests;
+		const allowFileSession = Promise.withResolvers<void>();
+		resources.defer(() => allowFileSession.resolve());
+		await page.route(
+			(url) => url.pathname === fileSessionsPath,
+			async (route) => {
+				if (route.request().method() === 'POST') await allowFileSession.promise;
+				await route.continue();
+			},
+		);
+		const openingFiles = page.waitForRequest(
+			(request) => new URL(request.url()).pathname === fileSessionsPath && request.method() === 'POST',
+		);
 		await trust.click();
+		await openingFiles;
 		await expect(workspace.locator('.xterm')).toBeVisible();
+		await expect(workspace.getByRole('tab', { name: 'Terminal SSH' })).toHaveAttribute(
+			'aria-description',
+			'Connected',
+		);
+		const openFiles = workspace
+			.locator('.workspace-navigation')
+			.getByRole('button', { name: 'Files', exact: true });
+		const sheet = page.locator('.workspace-tool-sheet');
+		await expect(sheet).toBeHidden();
+		await openFiles.click();
+		const loader = sheet.locator('.ui-loading-tiles');
+		await expect(loader).toBeVisible();
+		const offset = await loader.evaluate((element) => {
+			const body = element.closest('.ui-dialog__body')!.getBoundingClientRect();
+			const tiles = element.getBoundingClientRect();
+			return [
+				tiles.x + tiles.width / 2 - (body.x + body.width / 2),
+				tiles.y + tiles.height / 2 - (body.y + body.height / 2),
+			];
+		});
+		assert.ok(offset.every((distance) => Math.abs(distance) <= 2));
+		const closeFiles = sheet.getByRole('button', { name: 'Close', exact: true });
+		await closeFiles.click();
+		await expect(sheet).toBeHidden();
+		const initialDirectory = page.waitForResponse((response) => {
+			const path = new URL(response.url()).pathname;
+			return path.startsWith(fileSessionsPath + '/') && path.endsWith('/directory') && response.ok();
+		});
+		allowFileSession.resolve();
+		const loadedDirectory = new URL((await initialDirectory).url());
+		await openFiles.click();
+		await expect(sheet.getByRole('button', { name: 'folder-0', exact: true })).toBeVisible();
+		const mobileList = sheet.locator('.workspace-file-list');
+		const mobileFile = mobileList.getByRole('button', { name: 'proof.txt', exact: true });
+		await mobileList.press('End');
+		await expect(mobileFile).toBeFocused();
+		await mobileFile.press('Enter');
+		const editor = page.locator('.application-window').filter({ has: page.locator('.file-preview-window') });
+		await expect(editor.getByRole('tab', { name: 'proof.txt', exact: true })).toBeVisible();
+		await expect(sheet).toBeHidden();
+		await editor.getByRole('button', { name: 'Close application', exact: true }).click();
+		await expect(editor).toHaveCount(0);
+		await expect(mobileFile).toBeInViewport({ ratio: 0.9 });
+		await expect(mobileFile).toHaveAttribute('aria-pressed', 'true');
+		await mobileList.press('Home');
+		await closeFiles.click();
+		await page.setViewportSize({ width: 1440, height: 900 });
 		const embeddedList = workspace.locator('.workspace-file-list');
 		const embeddedFirst = embeddedList.getByRole('button', { name: 'folder-0', exact: true });
 		const embeddedLast = embeddedList.getByRole('button', { name: 'proof.txt', exact: true });
@@ -607,6 +689,15 @@ test(
 		);
 		assert.equal(terminalServer.peers.size, 2);
 		await expect(workspace.locator('.xterm')).toBeVisible();
+		assert.equal(fileSessionRequests, beforeOpening + 1);
+		const initialPath = loadedDirectory.searchParams.get('path');
+		const initialDirectoryRequests = directoryRequests.filter((url) => {
+			const path = url.searchParams.get('path');
+			return url.pathname === loadedDirectory.pathname && (path === initialPath || path === '/');
+		});
+		assert.equal(initialDirectoryRequests.length, 1);
+		await workspace.getByRole('button', { name: 'Close application', exact: true }).press('Enter');
+		await expect.poll(() => terminalServer.peers.size).toBe(0);
 		assert.deepEqual(errors, []);
 	},
 );

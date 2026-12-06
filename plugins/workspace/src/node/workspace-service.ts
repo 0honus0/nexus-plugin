@@ -749,6 +749,18 @@ export class WorkspaceService {
 				return;
 			}
 			const live = s.live;
+			if (value.type === 'latency') {
+				if (socket.readyState !== 1) return;
+				const state = live?.connection.getState();
+				socket.send(
+					JSON.stringify({
+						type: 'latency',
+						probe: value.probe,
+						sshMs: state?.state === 'connected' ? (state.latencyMs ?? null) : null,
+					}),
+				);
+				return;
+			}
 			const terminal = live?.terminal;
 			if (!terminal || s.info.terminal !== 'running' || value.generation !== s.generation) return;
 			if (value.type === 'input') {

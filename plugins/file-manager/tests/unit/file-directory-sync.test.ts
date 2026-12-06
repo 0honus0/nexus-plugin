@@ -8,7 +8,7 @@ const { shared } = vi.hoisted(() => ({ shared: { revision: undefined as unknown,
 vi.mock('../../src/browser/files/workspace-files-state', () => ({ useWorkspaceFilesState: () => shared }));
 vi.mock('../../src/browser/transfers/workspace-transfers', () => ({ useWorkspaceTransfers: () => undefined }));
 
-function fixture() {
+function fixture(directory = '.') {
 	const revision = ref(0);
 	shared.revision = revision;
 	const online = ref(false);
@@ -25,6 +25,7 @@ function fixture() {
 			} as unknown as PluginContextApi,
 			'test',
 			controller.signal,
+			ref(directory),
 			() => enabled.value,
 			() => online.value,
 			async () => {
@@ -35,6 +36,23 @@ function fixture() {
 	)!;
 	return { files, json, report, online, enabled, revision, scope };
 }
+
+it('uses the last directory when a replacement SFTP session starts', async () => {
+	const f = fixture('/retained');
+	try {
+		f.json.mockResolvedValueOnce({ path: '/retained', entries: [] });
+		f.online.value = true;
+		await vi.waitFor(() => expect(f.files.loaded.value).toBe(true));
+		expect(f.json).toHaveBeenCalledWith(
+			'sessions/test/directory?path=%2Fretained',
+			expect.anything(),
+			expect.anything(),
+		);
+		expect(f.files.path.value).toBe('/retained');
+	} finally {
+		f.scope.stop();
+	}
+});
 
 it('keeps the refresh indicator idle while following the terminal and preserves the current path until listing arrives', async () => {
 	const f = fixture();

@@ -5,7 +5,9 @@
 .connections-app .plugin-catalog__header {
 	grid-template-columns: minmax(0, 1fr) auto;
 	gap: 8px;
-	padding-block: 12px;
+	padding-block: 12px 0;
+	border-bottom: 0;
+	background: transparent;
 }
 
 .connections-app .plugin-catalog__tools {
@@ -29,7 +31,7 @@
 
 .connections-list.plugin-catalog__list {
 	grid-template-columns: minmax(0, 1fr);
-	scrollbar-gutter: stable;
+	padding-block-start: 14px;
 }
 
 .connections-group-cards {
@@ -131,7 +133,7 @@
 	border-block-start: 1px solid color-mix(in srgb, var(--ui-border) 79%, transparent);
 	background: color-mix(in srgb, var(--_protocol-tone) 5%, var(--ui-surface));
 	font-size: 12px;
-	font-weight: 500;
+	font-weight: 450;
 	line-height: 1.4;
 }
 
@@ -145,7 +147,6 @@
 .connections-card__meta dt {
 	flex: none;
 	color: var(--ui-muted);
-	font-weight: 450;
 	white-space: nowrap;
 }
 

@@ -171,6 +171,12 @@
 
 	let touchY: number | undefined;
 
+	function startSwipe(event: TouchEvent) {
+		if (props.narrow && event.target instanceof Element && event.target.closest('.ui-dialog__header')) {
+			touchY = event.touches[0]?.clientY;
+		}
+	}
+
 	function finishSwipe(event: TouchEvent) {
 		const end = event.changedTouches[0]?.clientY;
 		if (touchY !== undefined && end !== undefined && end - touchY > 60) props.transfers.open.value = false;
@@ -189,6 +195,9 @@
 		class="workspace-transfer-center"
 		:data-narrow="narrow"
 		@update:open="transfers.open.value = $event"
+		@touchstart.passive="startSwipe"
+		@touchend.passive="finishSwipe"
+		@touchcancel="touchY = undefined"
 	>
 		<template #title>
 			<LoaderCircle
@@ -207,16 +216,6 @@
 		</template>
 		<template #body>
 			<div ref="body" class="workspace-transfer-body">
-				<div
-					v-if="narrow"
-					class="workspace-transfer-handle"
-					aria-hidden="true"
-					@touchstart.passive="touchY = $event.touches[0]?.clientY"
-					@touchend.passive="finishSwipe"
-					@touchcancel="touchY = undefined"
-				>
-					<span />
-				</div>
 				<UiTabs
 					v-model="section"
 					:label="t('transferCenter.title')"
@@ -427,7 +426,6 @@
 	}
 	.workspace-transfer-center[data-narrow='true'] {
 		--transfer-gutter: clamp(10px, 4vw, 16px);
-		--transfer-handle-height: 17px;
 		inset: auto 0 0;
 		width: 100%;
 		height: min(78dvh, 710px);
@@ -436,10 +434,10 @@
 		border-radius: 22px 22px 0 0;
 	}
 	.workspace-transfer-center > .ui-dialog__surface > .ui-dialog__header {
-		padding: 7px var(--transfer-gutter);
+		padding-inline: var(--transfer-gutter);
 	}
 	.workspace-transfer-center[data-narrow='true'] > .ui-dialog__surface > .ui-dialog__header {
-		padding-block-start: var(--transfer-handle-height);
+		touch-action: none;
 	}
 	.workspace-transfer-center .ui-dialog__title {
 		display: flex;
@@ -447,19 +445,17 @@
 		gap: 9px;
 		font-size: 16px;
 	}
-	.workspace-transfer-handle {
+	.workspace-transfer-center[data-narrow='true']::before {
 		position: absolute;
-		inset: 0 0 auto;
-		display: grid;
-		place-items: center;
-		height: var(--transfer-handle-height);
-		touch-action: none;
-	}
-	.workspace-transfer-handle span {
+		inset: 3px auto auto 50%;
+		z-index: 1;
 		width: 32px;
-		height: 4px;
+		height: 3px;
 		border-radius: 999px;
 		background: color-mix(in srgb, var(--ui-muted) 45%, var(--ui-border));
+		pointer-events: none;
+		transform: translateX(-50%);
+		content: '';
 	}
 	.workspace-transfer-count {
 		padding: 1px 6px;

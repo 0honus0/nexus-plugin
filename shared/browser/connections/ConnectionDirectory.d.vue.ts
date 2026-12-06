@@ -13,6 +13,7 @@ declare const ConnectionDirectory: DefineComponent<{
 	filesOnly?: boolean;
 	i18n: ConnectionViewText;
 	onConnect?: (id: string) => void;
+	onCancel?: () => void;
 	onCreate?: () => void;
 	onManage?: () => void;
 	onRetry?: () => void;

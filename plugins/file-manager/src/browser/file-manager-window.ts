@@ -6,6 +6,7 @@ import {
 	markRaw,
 	onScopeDispose,
 	provide,
+	ref,
 	shallowReactive,
 	type PropType,
 	type Ref,
@@ -16,6 +17,7 @@ import { useI18n } from 'vue-i18n';
 import { z } from 'zod';
 import { FileManagerI18n } from './file-manager-i18n.js';
 import {
+	FileSessionListSchema,
 	OpenFileSessionResultSchema,
 	type FileHostConfirmation,
 	type FileHostTrust,
@@ -40,12 +42,13 @@ interface FileWindowSession {
 	readonly signal: AbortSignal;
 	readonly connectionId: string;
 	readonly purpose: 'tab' | 'destination';
+	readonly directory: Ref<string>;
 	panelBusy: boolean;
 	state: 'opening' | 'confirm-host' | 'connected' | 'disconnected';
 	trust: FileHostTrust;
 	host?: FileHostConfirmation;
 	session?: FileSessionInfo;
-	socket?: { close(): void };
+	socket?: ReturnType<PluginContextApi['app']['ws']['connect']>;
 	opening?: Promise<void>;
 }
 
@@ -57,6 +60,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 	readonly #transfers: WorkspaceTransfers;
 	readonly #files: WorkspaceFilesState;
 	#disposal?: Promise<void>;
+	#resumeRead?: AbortController;
 	readonly panel;
 	readonly transferCenter;
 	readonly activeTransfers;
@@ -84,6 +88,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			computed(() => connections.value?.catalog.value.connections ?? []),
 		);
 		this.#transfers = new WorkspaceTransfers(context, this.#signal, this.#files.changed);
+		context.app.lifecycle.onResume(this.#resume, this.#signal);
 		this.activeTransfers = computed(() => this.#transfers.active.value.length);
 		this.transfersOpen = computed(() => this.#transfers.open.value);
 		this.confirmDeletion = computed(() => preferences.confirmDeletion.value);
@@ -155,13 +160,19 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		this.#open(id, this.#registerSession(id, connectionId, purpose));
 	}
 
-	#registerSession(id: string, connectionId: string, purpose: FileWindowSession['purpose']): FileWindowSession {
+	#registerSession(
+		id: string,
+		connectionId: string,
+		purpose: FileWindowSession['purpose'],
+		directory = ref('.'),
+	): FileWindowSession {
 		const controller = new AbortController();
 		const entry = shallowReactive<FileWindowSession>({
 			controller,
 			signal: AbortSignal.any([this.#signal, controller.signal]),
 			connectionId,
 			purpose,
+			directory,
 			panelBusy: false,
 			state: 'opening',
 			trust: {},
@@ -189,10 +200,48 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		const previous = this.#entries.get(id);
 		if (previous?.state !== 'disconnected' || this.#signal.aborted) return;
 		// Publish the replacement before waiting so the tab can still cancel its owner.
-		const entry = this.#registerSession(id, previous.connectionId, previous.purpose);
+		const entry = this.#registerSession(id, previous.connectionId, previous.purpose, previous.directory);
 		await this.#closeEntry(previous);
 		if (this.#entries.get(id) === entry) this.#open(id, entry);
 	}
+
+	readonly #resume = async (): Promise<void> => {
+		if (this.#signal.aborted) return;
+		this.#resumeRead?.abort();
+		this.#resumeRead = undefined;
+		const candidates = [...this.#entries].flatMap(([id, entry]) =>
+			entry.purpose === 'tab' && entry.session && (entry.state === 'connected' || entry.state === 'disconnected')
+				? [{ id, entry, session: entry.session }]
+				: [],
+		);
+		if (!candidates.length) return;
+		const read = new AbortController();
+		this.#resumeRead = read;
+		const signal = AbortSignal.any([this.#signal, read.signal]);
+		const client = new WorkspaceClient(this.context, signal);
+		try {
+			const { items } = await client.request('sessions', 'GET', undefined, FileSessionListSchema);
+			const { foreground, online } = this.context.app.lifecycle.state.value;
+			if (signal.aborted || !foreground || !online) return;
+			const live = new Set(items.map(({ id }) => id));
+			let refresh = false;
+			const reopening: Promise<void>[] = [];
+			for (const { id, entry, session } of candidates) {
+				if (this.#entries.get(id) !== entry || entry.session !== session || entry.signal.aborted) continue;
+				if (!live.has(session.id)) {
+					entry.state = 'disconnected';
+					reopening.push(this.retry(id));
+				} else if (entry.state === 'disconnected') this.#attach(id, entry, session);
+				else if (entry.state === 'connected') refresh = true;
+			}
+			if (refresh) this.#files.changed();
+			await Promise.all(reopening);
+		} catch (cause) {
+			if (!signal.aborted) throw cause;
+		} finally {
+			if (this.#resumeRead === read) this.#resumeRead = undefined;
+		}
+	};
 
 	openFile(ownerId: string, sessionId: string, file: FileEntry, mode: 'reuse' | 'new'): boolean {
 		const entry = this.#entries.get(ownerId);
@@ -215,8 +264,6 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		entry.state = 'opening';
 		const { signal } = entry;
 
-		const key = (view: FileSessionInfo) => '/file-session?sessionId=' + encodeURIComponent(view.id);
-
 		const request = Promise.resolve().then(async () => {
 			signal.throwIfAborted();
 			const client = new WorkspaceClient(this.context, signal);
@@ -237,17 +284,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			}
 			entry.host = undefined;
 			entry.session = result.session;
-			entry.socket = this.context.app.ws.connect(key(result.session), {
-				signal,
-
-				onConnected() {
-					entry.state = 'connected';
-				},
-
-				onDisconnected() {
-					entry.state = 'disconnected';
-				},
-			});
+			this.#attach(id, entry, result.session);
 		});
 		entry.opening = request
 			.catch((cause) => {
@@ -260,6 +297,25 @@ export class FileManagerWindow implements FileManagerWindowApi {
 				if (session) return this.#release(session.id);
 			})
 			.finally(() => (entry.opening = undefined));
+	}
+
+	#attach(id: string, entry: FileWindowSession, session: FileSessionInfo): void {
+		entry.socket?.close(4000);
+		entry.state = 'opening';
+		const socket = this.context.app.ws.connect('/file-session?sessionId=' + encodeURIComponent(session.id), {
+			signal: entry.signal,
+
+			onConnected: () => {
+				if (current()) entry.state = 'connected';
+			},
+
+			onDisconnected: () => {
+				if (current()) entry.state = 'disconnected';
+			},
+		});
+		entry.socket = socket;
+
+		const current = () => !entry.signal.aborted && this.#entries.get(id) === entry && entry.socket === socket;
 	}
 
 	async #release(session: string): Promise<void> {

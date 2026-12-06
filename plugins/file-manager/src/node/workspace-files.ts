@@ -12,7 +12,7 @@ import { searchRemoteFiles, type DirectorySearchOptions, type DirectorySearchRes
 import { WorkspaceError } from './workspace-error';
 import { transferWorkspaceFiles, removeWorkspaceTree } from './workspace-file-transfer';
 import type { FileTransfer } from '../shared/workspace-file-operation-types';
-import { isDirectoryChild, visitSftpDirectory } from './workspace-sftp-directory';
+import { isDirectoryChild, isSftpClosed, visitSftpDirectory } from './workspace-sftp-directory';
 
 const editorWrites = new Map<string, Promise<void>>();
 
@@ -205,6 +205,7 @@ export class WorkspaceFiles {
 		signal?.throwIfAborted();
 		const sftp = await this.#client();
 		signal?.throwIfAborted();
+		if (isSftpClosed(sftp)) throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
 		const canonical = promisify(sftp.realpath.bind(sftp))(path);
 		if (posix.isAbsolute(path) && posix.normalize(path) === path) {
 			const [resolved, directory] = await Promise.allSettled([canonical, read(sftp, path, canonical)]);

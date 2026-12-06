@@ -769,8 +769,8 @@ test(
 			const method = window.getByRole('group', { name: 'Connection method', exact: true });
 			const rdpCard = connectionCard(window, 'RDP fixture');
 			const vncCard = connectionCard(window, 'VNC fixture');
-			await expect(rdpCard.locator('.remote-desktop-target__address')).toHaveText(target + ':3389');
-			await expect(vncCard.locator('.remote-desktop-target__address')).toHaveText(target + ':5907');
+			await expect(rdpCard.locator('.connection-endpoint__address')).toHaveText(target + ':3389');
+			await expect(vncCard.locator('.connection-endpoint__address')).toHaveText(target + ':5907');
 			try {
 				for (const width of [320, 390]) {
 					await phone.setViewportSize({ ...portrait, width });

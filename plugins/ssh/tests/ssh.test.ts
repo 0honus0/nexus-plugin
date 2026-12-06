@@ -3,6 +3,7 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, Socket, type AddressInfo } from 'node:net';
 import { afterEach, beforeEach, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { PluginContextApi, PluginLogInput, PluginModuleApi } from 'nexus-terminal/node';
 import ssh2, { type ClientChannel, type Connection, type Server, type ServerChannel } from 'ssh2';
 import type { SshApi, SshConnectOptions } from '../src/node/ssh-contract.js';
@@ -197,6 +198,33 @@ it('supports independent simultaneous commands, PTY, resize and streams', { time
 
 	const noPty = await connection.shell({ pty: false });
 	noPty.close();
+});
+
+it('measures SSH round trip after the initial keepalive reply', { timeout: 4000 }, async () => {
+	onSession = () => assert.fail('Unexpected SSH channel during the keepalive');
+	let probes = 0;
+	const connection = await ssh.connect({
+		...options(),
+		keepaliveInterval: 15000,
+		keepaliveCountMax: 3,
+
+		debug(message) {
+			if (message.includes('Sending ping (GLOBAL_REQUEST: keepalive@openssh.com)')) probes++;
+		},
+	});
+	const deadline = AbortSignal.timeout(2000);
+	try {
+		let state = connection.getState();
+		while (state.state === 'connected' && state.latencyMs === undefined) {
+			await delay(10, undefined, { signal: deadline });
+			state = connection.getState();
+		}
+		assert.equal(state.state, 'connected');
+		assert.ok(state.latencyMs !== undefined && state.latencyMs >= 0 && Number.isInteger(state.latencyMs));
+		assert.equal(probes, 2);
+	} finally {
+		await connection.close();
+	}
 });
 
 it('supports SFTP and direct TCP forwarding', { timeout: 8000 }, async () => {

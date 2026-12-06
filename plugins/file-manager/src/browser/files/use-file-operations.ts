@@ -1,7 +1,7 @@
 import { TransferTaskSchema, type SendMethod } from '../../shared/workspace-transfer-types';
 import { z } from 'zod';
 import { useWorkspaceTransfers } from '../transfers/workspace-transfers';
-import { computed, reactive, onScopeDispose, shallowRef, watch } from 'vue';
+import { computed, reactive, onScopeDispose, ref, shallowRef, watch } from 'vue';
 import type { FileManagerWindow } from '../file-manager-window.js';
 import type { FileEntry } from '../../shared/workspace-file-types';
 import { RemoteNameSchema, RemotePathSchema, DirectorySchema } from '../../shared/workspace-file-types';
@@ -71,6 +71,7 @@ export function useFileOperations(
 		directories: shallowRef<FileEntry[]>([]),
 		reading: false,
 	});
+	const submittingMove = ref(false);
 	let retry: ((overwrite: boolean) => Promise<void>) | undefined;
 	let sendBatchId = workspaceUuid();
 	const sessions = computed(() => shared.sessions.value.filter((session) => session.id !== sessionId));
@@ -262,7 +263,12 @@ export function useFileOperations(
 	function move(paths: readonly string[], directory: string) {
 		if (!paths.length || !allowsBatch(paths.length)) return;
 		return perform(async (overwrite) => {
-			await transfer(sessionId, paths, directory, true, overwrite);
+			submittingMove.value = true;
+			try {
+				await transfer(sessionId, paths, directory, true, overwrite);
+			} finally {
+				submittingMove.value = false;
+			}
 		});
 	}
 
@@ -397,6 +403,7 @@ export function useFileOperations(
 		copy,
 		paste,
 		move,
+		submittingMove,
 		browse,
 		destinationHost,
 		connectingDestination,

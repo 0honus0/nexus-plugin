@@ -1,5 +1,5 @@
 import { useWorkspaceTransfers } from './transfers/workspace-transfers';
-import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
+import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue';
 import { PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
 import { DirectorySchema, FileEntrySchema, type FileEntry } from '../shared/workspace-file-types';
 import { DirectoryCache } from './files/directory-cache';
@@ -13,6 +13,7 @@ export function useFiles(
 	ctx: PluginContextApi,
 	sessionId: string,
 	viewSignal: AbortSignal,
+	path: Ref<string>,
 	enabled: () => boolean,
 	connected: () => boolean,
 	readTerminalDirectory?: () => Promise<string> | undefined,
@@ -22,8 +23,7 @@ export function useFiles(
 	const signal = AbortSignal.any([viewSignal, ctx.signal, lifetime.signal]);
 	const client = new WorkspaceClient(ctx, signal);
 	const root = 'sessions/' + sessionId;
-	const path = ref('.'),
-		entries = shallowRef<FileEntry[]>([]),
+	const entries = shallowRef<FileEntry[]>([]),
 		loaded = ref(false),
 		loading = ref(false),
 		loadingOrigin = ref<'navigation' | 'terminal' | 'background'>(),
@@ -147,7 +147,7 @@ export function useFiles(
 		} catch (cause) {
 			if (current !== revision || signal.aborted) return;
 			requestedPath.value = path.value;
-			client.report(cause);
+			if (origin !== 'background' || enabled()) client.report(cause);
 		} finally {
 			if (current === revision) {
 				loading.value = false;
@@ -234,8 +234,9 @@ export function useFiles(
 		([active, online, current], [, wasOnline, previous]) => {
 			if ((wasOnline && !online) || (previous !== undefined && current !== previous)) invalidate();
 			if (!active) cancelPrefetch();
-			if (active && online && !signal.aborted && appliedRevision !== current && !loading.value)
-				void navigate(requestedPath.value, 'background', loaded.value);
+			// The first directory read opens the SFTP channel, even while the panel is hidden.
+			if (online && (active || !wasOnline) && !signal.aborted && appliedRevision !== current && !loading.value)
+				void navigate(requestedPath.value, 'background', true);
 		},
 		{ immediate: true, flush: 'sync' },
 	);

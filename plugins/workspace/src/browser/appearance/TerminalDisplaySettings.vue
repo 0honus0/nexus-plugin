@@ -1,8 +1,8 @@
 <script setup lang="ts">
 	import { onScopeDispose, ref, useId, watch } from 'vue';
-	import { Type } from '@lucide/vue';
+	import { Layers2, ScanText, Type } from '@lucide/vue';
 	import { LayoutProfileSchema, type LayoutProfile } from '../../shared/layout-types.js';
-	import { UiField, UiInput, UiSlider, UiSwitch } from 'nexus-terminal/browser/ui';
+	import { UiFormRow, UiInput, UiSection, UiSlider, UiSwitch } from 'nexus-terminal/browser/ui';
 	import { TerminalDisplaySchema } from '../../shared/workspace-terminal-types';
 	import { useWorkspaceCatalog, useWorkspaceDisplay } from '../catalog/workspace-catalog';
 	import type { WorkspaceI18n } from '../workspace-i18n';
@@ -49,13 +49,6 @@
 </script>
 <template>
 	<section class="workspace-tool-panel workspace-display-panel">
-		<header class="workspace-tool-heading">
-			<span class="workspace-library-symbol"><Type :size="20" /></span>
-			<div>
-				<h3>{{ i18n.t('display.title') }}</h3>
-				<p>{{ i18n.t('display.hint') }}</p>
-			</div>
-		</header>
 		<div
 			class="workspace-display-preview"
 			:style="{
@@ -68,19 +61,27 @@
 		>
 			<code>nexus ~/workspace</code><code>$ printf 'Hello, 世界!'</code>
 		</div>
-		<UiField :label="i18n.t('display.fontFamily')" v-slot="field">
-			<UiInput
-				v-model="font"
-				:id="field.id"
-				:disabled="!loaded"
-				maxlength="500"
-				@change="update({ fontFamily: font })"
-			/>
-		</UiField>
-		<p class="workspace-background-hint">{{ i18n.t('display.fontHint') }}</p>
-		<div class="workspace-display-section">
-			<h4>{{ i18n.t('display.fontSizes') }}</h4>
-			<div v-for="profile in LayoutProfileSchema.options" :key="profile" class="workspace-display-slider">
+		<UiSection class="workspace-display-section" :title="i18n.t('display.typography')" :icon="Type">
+			<UiFormRow
+				class="workspace-display-row workspace-display-font"
+				:label="i18n.t('display.fontFamily')"
+				v-slot="field"
+			>
+				<UiInput
+					v-model="font"
+					:id="field.id"
+					density="compact"
+					:disabled="!loaded"
+					maxlength="500"
+					placeholder="Consolas, monospace"
+					@change="update({ fontFamily: font })"
+				/>
+			</UiFormRow>
+			<div
+				v-for="profile in LayoutProfileSchema.options"
+				:key="profile"
+				class="workspace-display-row workspace-display-slider"
+			>
 				<span :id="controlsId + '-' + profile">{{ i18n.t('display.' + profile) }}</span>
 				<UiSlider
 					:model-value="display.fontSizes[profile]"
@@ -95,18 +96,17 @@
 				/>
 				<output>{{ i18n.n(display.fontSizes[profile]) }} px</output>
 			</div>
-			<p class="workspace-background-hint">{{ i18n.t('display.sizeHint') }}</p>
-		</div>
-		<div class="workspace-display-section">
-			<label class="workspace-display-toggle"
-				><span>{{ i18n.t('display.stroke') }}</span
-				><UiSwitch
+		</UiSection>
+		<UiSection class="workspace-display-section" :title="i18n.t('display.stroke')" :icon="ScanText">
+			<template #actions>
+				<UiSwitch
 					:model-value="display.stroke.enabled"
 					:disabled="!loaded"
 					:aria-label="i18n.t('display.stroke')"
 					@update:model-value="update({ stroke: { enabled: $event } })"
-			/></label>
-			<div class="workspace-display-slider">
+				/>
+			</template>
+			<div class="workspace-display-row workspace-display-slider">
 				<span :id="controlsId + '-stroke-width'">{{ i18n.t('display.strokeWidth') }}</span>
 				<UiSlider
 					:model-value="display.stroke.width"
@@ -121,7 +121,7 @@
 				/>
 				<output>{{ i18n.n(display.stroke.width) }} px</output>
 			</div>
-			<label class="workspace-display-toggle"
+			<label class="workspace-display-row workspace-display-color"
 				><span>{{ i18n.t('display.strokeColor') }}</span
 				><input
 					type="color"
@@ -131,17 +131,17 @@
 					:aria-label="i18n.t('display.strokeColor')"
 					@change="update({ stroke: { color: ($event.target as HTMLInputElement).value } })"
 			/></label>
-		</div>
-		<div class="workspace-display-section">
-			<label class="workspace-display-toggle"
-				><span>{{ i18n.t('display.shadow') }}</span
-				><UiSwitch
+		</UiSection>
+		<UiSection class="workspace-display-section" :title="i18n.t('display.shadow')" :icon="Layers2">
+			<template #actions>
+				<UiSwitch
 					:model-value="display.shadow.enabled"
 					:disabled="!loaded"
 					:aria-label="i18n.t('display.shadow')"
 					@update:model-value="update({ shadow: { enabled: $event } })"
-			/></label>
-			<div v-for="field in shadowFields" :key="field.key" class="workspace-display-slider">
+				/>
+			</template>
+			<div v-for="field in shadowFields" :key="field.key" class="workspace-display-row workspace-display-slider">
 				<span :id="controlsId + '-' + field.key">{{ i18n.t('display.' + field.key) }}</span>
 				<UiSlider
 					:model-value="display.shadow[field.key]"
@@ -156,7 +156,7 @@
 				/>
 				<output>{{ i18n.n(display.shadow[field.key]) }} px</output>
 			</div>
-			<label class="workspace-display-toggle"
+			<label class="workspace-display-row workspace-display-color"
 				><span>{{ i18n.t('display.shadowColor') }}</span
 				><input
 					type="color"
@@ -166,6 +166,6 @@
 					:aria-label="i18n.t('display.shadowColor')"
 					@change="update({ shadow: { color: ($event.target as HTMLInputElement).value } })"
 			/></label>
-		</div>
+		</UiSection>
 	</section>
 </template>

@@ -106,7 +106,7 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 	const group = send.getByRole('checkbox', { name: 'Select servers in Batch', exact: true });
 	await send.getByRole('textbox', { name: 'Find a server or tag' }).fill('Batch');
 	await send.getByRole('checkbox', { name: 'First saved host' }).check();
-	await browserExpect(group).toHaveJSProperty('indeterminate', true);
+	await browserExpect(group).toHaveAttribute('aria-checked', 'mixed');
 	await group.click();
 	await browserExpect(group).toBeChecked();
 	await send.getByRole('textbox', { name: 'Destination directory' }).fill('/out');

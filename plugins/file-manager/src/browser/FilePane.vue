@@ -1,5 +1,6 @@
 <script setup lang="ts">
 	import { computed, onBeforeUnmount, onScopeDispose, ref, shallowRef, watch, nextTick, useTemplateRef } from 'vue';
+	import type { Ref } from 'vue';
 	import { useDropZone, useClipboard, useMediaQuery, useStorage } from '@vueuse/core';
 	import {
 		Search,
@@ -63,6 +64,7 @@
 		ownerId: string;
 		sessionId: string;
 		sessionSignal: AbortSignal;
+		directory: Ref<string>;
 		enabled: boolean;
 		connected: boolean;
 		manager: FileManagerWindow;
@@ -85,6 +87,7 @@
 		ctx,
 		props.sessionId,
 		signal,
+		props.directory,
 		() => props.enabled,
 		() => props.connected,
 		() => props.terminalDirectory?.read(signal),
@@ -130,9 +133,11 @@
 
 	const uploadInput = ref<HTMLInputElement>();
 	const directoryInput = ref<HTMLInputElement>();
-	const canUpload = computed(() => props.enabled && loaded.value && !directoryChanging.value && !busy.value);
+	const directoryReady = computed(() => props.enabled && loaded.value && !directoryChanging.value);
+	const canWriteDirectory = computed(() => directoryReady.value && !busy.value);
 	const directoryScroll = new Map<string, number>();
 	const pendingScroll = ref<number>();
+	let hiddenScroll: { path: string; top: number } | undefined;
 	let touchClick = false;
 	let opening: AbortController | undefined;
 
@@ -140,14 +145,14 @@
 		const input = event.currentTarget as HTMLInputElement;
 		const chosen = Array.from(input.files ?? []);
 		input.value = '';
-		if (canUpload.value && chosen.length) files.upload(chosen);
+		if (canWriteDirectory.value && chosen.length) files.upload(chosen);
 	}
 
 	function uploadDirectoryInput(event: Event) {
 		const input = event.currentTarget as HTMLInputElement;
 		const chosen = Array.from(input.files ?? []);
 		input.value = '';
-		if (!canUpload.value || !chosen.length) return;
+		if (!canWriteDirectory.value || !chosen.length) return;
 		try {
 			void files.uploadTree(treeFromDirectoryInput(chosen), path.value);
 		} catch (cause) {
@@ -156,7 +161,7 @@
 	}
 
 	async function chooseUploadDirectory() {
-		if (!canUpload.value) return;
+		if (!canWriteDirectory.value) return;
 		const pick = (window as Window & { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker;
 		if (!pick) {
 			directoryInput.value?.click();
@@ -287,6 +292,19 @@
 		if (active && !ordered.value.length && pendingScroll.value === undefined)
 			pendingScroll.value = listNavigation.value?.viewport?.scrollTop;
 	});
+	watch(
+		() => props.enabled,
+		(enabled) => {
+			if (!enabled) {
+				const list = listNavigation.value?.viewport;
+				if (list) hiddenScroll = { path: path.value, top: list.scrollTop };
+				return;
+			}
+			if (hiddenScroll?.path === path.value) pendingScroll.value = hiddenScroll.top;
+			hiddenScroll = undefined;
+		},
+		{ flush: 'sync' },
+	);
 	watch(
 		[pendingScroll, sorting],
 		([offset, active]) => {
@@ -638,7 +656,7 @@
 		checkValidity: (items) => Array.from(items).some((item) => item.kind === 'file'),
 
 		async onDrop(dropped, event) {
-			if (!canUpload.value) return;
+			if (!canWriteDirectory.value) return;
 			const items = event.dataTransfer?.items;
 			const roots = items ? droppedEntries(items) : [];
 			if (!roots.some((entry) => !(entry instanceof File) && entry.isDirectory)) {
@@ -682,11 +700,10 @@
 		menuItems: entryItems(context.value),
 		emptyTitle:
 			loaded.value &&
-			!rows.value.length &&
-			!sorting.value &&
-			!searching.value &&
-			(!browserSearch.active.value || browserSearch.entries.value !== undefined)
-				? t(browserSearch.active.value ? 'noFilesMatch' : 'emptyDirectory')
+			browserSearch.active.value &&
+			browserSearch.entries.value !== undefined &&
+			!rows.value.length
+				? t('noFilesMatch')
 				: undefined,
 		fileScaleStyle: fileScaleStyle.value,
 		locale: props.i18n.language.value,
@@ -737,20 +754,25 @@
 		<input ref="uploadInput" type="file" multiple hidden @change="uploadSelected" />
 		<input ref="directoryInput" type="file" webkitdirectory hidden @change="uploadDirectoryInput" />
 		<div class="workspace-file-header workspace-panel-bar">
-			<div class="workspace-file-tools">
+			<div
+				class="workspace-file-tools"
+				:data-submitting-move="(directoryReady && operations.submittingMove.value) || undefined"
+			>
 				<UiButton
+					class="workspace-file-write"
 					appearance="ghost"
 					icon-only
 					:aria-label="t('upload')"
 					:title="t('upload')"
-					:disabled="!canUpload"
+					:disabled="!canWriteDirectory"
 					@click="uploadInput?.click()"
 					><Upload :size="16" aria-hidden="true"
 				/></UiButton>
 				<UiButton
+					class="workspace-file-write"
 					appearance="ghost"
 					icon-only
-					:disabled="!canUpload"
+					:disabled="!canWriteDirectory"
 					:aria-label="t('uploadDirectory')"
 					:title="t('uploadDirectory')"
 					@click="chooseUploadDirectory"
@@ -803,20 +825,22 @@
 				</div>
 				<div class="workspace-tool-group">
 					<UiButton
+						class="workspace-file-write"
 						appearance="ghost"
 						icon-only
 						:aria-label="t('mkdir')"
 						:title="t('mkdir')"
-						:disabled="!enabled || !loaded || directoryChanging || busy"
+						:disabled="!canWriteDirectory"
 						@click="operations.open('mkdir', [])"
 						><FolderPlus :size="16"
 					/></UiButton>
 					<UiButton
+						class="workspace-file-write"
 						appearance="ghost"
 						icon-only
 						:aria-label="t('file')"
 						:title="t('file')"
-						:disabled="!enabled || !loaded || directoryChanging || busy"
+						:disabled="!canWriteDirectory"
 						@click="operations.open('file', [])"
 						><FilePlus :size="16"
 					/></UiButton>
@@ -868,50 +892,50 @@
 						"
 					/>
 				</div>
-				<Teleport v-if="searchExpanded && (!filesOnly || searchDock)" :to="searchDock" :disabled="!filesOnly">
-					<form
-						class="workspace-file-search"
-						role="search"
-						:aria-label="t('searchFiles')"
-						@submit.prevent="browserSearch.search()"
-						@keydown.esc.stop.prevent="closeSearch"
-					>
-						<UiInput
-							v-model="search"
-							type="search"
-							:aria-label="t('searchFiles')"
-							:placeholder="t('searchFiles')"
-							autocomplete="off"
-							@keydown.enter="submitSearch"
-						>
-							<template #leading>
-								<UiButton
-									class="workspace-file-search-action workspace-file-search-submit"
-									type="submit"
-									appearance="ghost"
-									icon-only
-									:aria-label="t('searchFiles')"
-									:title="t('searchFiles')"
-									:disabled="!search.trim()"
-									:loading="searching"
-									><Search :size="15"
-								/></UiButton>
-							</template>
-							<template #trailing>
-								<UiButton
-									class="workspace-file-search-action"
-									appearance="ghost"
-									icon-only
-									:aria-label="t(search ? 'clearSearch' : 'closeSearch')"
-									:title="t(search ? 'clearSearch' : 'closeSearch')"
-									@click="clearSearch"
-									><X :size="15"
-								/></UiButton>
-							</template>
-						</UiInput>
-					</form>
-				</Teleport>
 			</div>
+			<Teleport v-if="searchExpanded && (!filesOnly || searchDock)" :to="searchDock" :disabled="!filesOnly">
+				<form
+					class="workspace-file-search"
+					role="search"
+					:aria-label="t('searchFiles')"
+					@submit.prevent="browserSearch.search()"
+					@keydown.esc.stop.prevent="closeSearch"
+				>
+					<UiInput
+						v-model="search"
+						type="search"
+						:aria-label="t('searchFiles')"
+						:placeholder="t('searchFiles')"
+						autocomplete="off"
+						@keydown.enter="submitSearch"
+					>
+						<template #leading>
+							<UiButton
+								class="workspace-file-search-action workspace-file-search-submit"
+								type="submit"
+								appearance="ghost"
+								icon-only
+								:aria-label="t('searchFiles')"
+								:title="t('searchFiles')"
+								:disabled="!search.trim()"
+								:loading="searching"
+								><Search :size="15"
+							/></UiButton>
+						</template>
+						<template #trailing>
+							<UiButton
+								class="workspace-file-search-action"
+								appearance="ghost"
+								icon-only
+								:aria-label="t(search ? 'clearSearch' : 'closeSearch')"
+								:title="t(search ? 'clearSearch' : 'closeSearch')"
+								@click="clearSearch"
+								><X :size="15"
+							/></UiButton>
+						</template>
+					</UiInput>
+				</form>
+			</Teleport>
 			<WorkspacePathBar
 				:ctx="ctx"
 				:signal="signal"
@@ -962,6 +986,12 @@
 		gap: 6px;
 		min-width: 0;
 	}
+	.workspace-file-tools[data-submitting-move] :deep(.workspace-file-write:disabled) {
+		--ui-button-disabled-background: var(--ui-button-background, transparent);
+		--ui-button-disabled-border: var(--ui-button-border, transparent);
+		--ui-button-disabled-text: var(--ui-button-text, var(--ui-text));
+		--ui-button-disabled-backdrop-filter: none;
+	}
 	.workspace-file-search {
 		flex: 1;
 		min-width: 0;
@@ -994,27 +1024,26 @@
 	}
 	.workspace-files:not([data-files-only]) .workspace-file-tools {
 		--workspace-file-action-size: 28px;
+		flex-wrap: nowrap;
 		gap: 4px;
+		margin: -4px;
+		padding: 4px;
+		overflow: auto hidden;
+		overscroll-behavior-x: contain;
+		scroll-padding-inline: 4px;
+		scrollbar-width: none;
 	}
 	.workspace-files:not([data-files-only]) .workspace-tool-group {
 		display: contents;
 	}
-	.workspace-files:not([data-files-only]) .workspace-file-tools :deep(.ui-button:not(.workspace-file-search-action)) {
+	.workspace-files:not([data-files-only]) .workspace-file-tools :deep(.ui-button) {
 		--ui-button-height: var(--workspace-file-action-size);
 		--ui-button-radius: 6px;
 		--ui-button-padding-inline: 0px;
 		--ui-button-border: var(--workspace-panel-edge);
 		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 25%, var(--ui-border));
-		flex: none;
-	}
-	.workspace-file-search {
-		flex-basis: 100%;
-	}
-	@container file-pane (max-width: 320px) {
-		.workspace-files:not([data-files-only]) .workspace-file-tools {
-			--workspace-file-action-size: 26px;
-			gap: 3px;
-		}
+		flex: 0 1 var(--workspace-file-action-size);
+		min-inline-size: 24px;
 	}
 	@container file-pane (max-width: 345px) {
 		[data-files-only] .workspace-file-tools {

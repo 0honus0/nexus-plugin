@@ -1,13 +1,10 @@
 export const displayMessages = {
 	'zh-CN': {
 		title: '显示',
-		hint: '仅影响 Workspace 终端，修改即时生效并保存到后端。',
+		typography: '字体与字号',
 		fontFamily: '终端字体',
-		fontHint: '填写本机已安装的等宽字体名称，可用逗号分隔多个回退字体。',
-		fontSizes: '默认字号',
 		compact: '小窗口字号',
 		wide: '大窗口字号',
-		sizeHint: '按 Workspace 可用宽度分别保存；滚轮和双指缩放仅调整当前连接，不覆盖默认字号。',
 		stroke: '文字描边',
 		strokeWidth: '描边宽度',
 		strokeColor: '描边颜色',
@@ -19,14 +16,10 @@ export const displayMessages = {
 	},
 	en: {
 		title: 'Display',
-		hint: 'Applies only to Workspace terminals. Changes take effect immediately and are saved on the server.',
+		typography: 'Typography',
 		fontFamily: 'Terminal font',
-		fontHint: 'Enter installed monospace fonts, separated by commas for fallbacks.',
-		fontSizes: 'Default font sizes',
 		compact: 'Small window font size',
 		wide: 'Large window font size',
-		sizeHint:
-			'Saved by available Workspace width. Wheel and pinch zoom affect only the current connection, keeping these defaults.',
 		stroke: 'Text stroke',
 		strokeWidth: 'Stroke width',
 		strokeColor: 'Stroke color',

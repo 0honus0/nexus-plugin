@@ -273,6 +273,7 @@ it('reconnects routed SSH in place, preserves scrollback and supports cancellati
 	await touch
 		.locator('[data-tile="@nexus-terminal/workspace:applications:main"]')
 		.getByRole('button', { name: 'Workspace', exact: true })
+		.and(touch.locator('button:not([aria-busy="true"])'))
 		.tap();
 	const landscape = touch.getByRole('region', { name: 'Workspace', exact: true }).first();
 	await landscape.getByRole('button', { name: 'Recoverable SSH', exact: true }).tap();

@@ -97,6 +97,10 @@ it.skipIf(!process.env.NEXUS_TEST_NATIVE_IMAGE)(
 		const setHidden = (value: boolean) =>
 			page.evaluate((hidden) => {
 				Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+				Object.defineProperty(document, 'visibilityState', {
+					configurable: true,
+					value: hidden ? 'hidden' : 'visible',
+				});
 				document.dispatchEvent(new Event('visibilitychange'));
 			}, value);
 

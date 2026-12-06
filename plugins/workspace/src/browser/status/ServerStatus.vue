@@ -40,6 +40,7 @@
 		enabled: boolean;
 		connecting: boolean;
 		host?: string;
+		titleTarget?: HTMLElement;
 		i18n: WorkspaceI18n;
 	}>();
 	const { t } = props.i18n;
@@ -278,23 +279,29 @@
 			:class="{ 'has-history': Boolean(selectedMetric), 'status-has-data': hasVisibleData }"
 		>
 			<section class="monitor-panel">
-				<header class="monitor-header workspace-panel-bar">
+				<header v-show="!titleTarget" class="monitor-header workspace-panel-bar">
 					<strong>{{ t('monitor.title') }}</strong>
-					<button
-						v-if="host"
-						type="button"
-						class="live-state host-button status-touch-target"
-						:data-ui-tooltip="t('monitor.copyHost')"
-						:aria-label="t('monitor.copyHost') + ': ' + host"
-						@click="copyHost"
-					>
-						<i class="status-dot" :class="{ 'is-live': monitor.available.value }" aria-hidden="true"></i>
-						<span class="host-name">{{ host }}</span>
-					</button>
-					<span v-else-if="monitor.available.value" class="live-state"
-						><i class="status-dot is-live" aria-hidden="true"></i
-						><span class="live-label">{{ t('monitor.live') }}</span></span
-					>
+					<Teleport :to="titleTarget" :disabled="!titleTarget">
+						<button
+							v-if="host"
+							type="button"
+							class="live-state host-button status-touch-target"
+							:data-ui-tooltip="t('monitor.copyHost')"
+							:aria-label="t('monitor.copyHost') + ': ' + host"
+							@click="copyHost"
+						>
+							<i
+								class="status-dot"
+								:class="{ 'is-live': monitor.available.value }"
+								aria-hidden="true"
+							></i>
+							<span class="host-name">{{ host }}</span>
+						</button>
+						<span v-else-if="monitor.available.value" class="live-state"
+							><i class="status-dot is-live" aria-hidden="true"></i
+							><span class="live-label">{{ t('monitor.live') }}</span></span
+						>
+					</Teleport>
 				</header>
 				<div
 					v-if="awaitingSample"

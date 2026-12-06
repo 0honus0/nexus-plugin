@@ -35,6 +35,7 @@
 	} from 'nexus-terminal/browser/ui';
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
+	import ConnectionEndpoint from '../../../../shared/browser/connections/ConnectionEndpoint.vue';
 	import ConnectionGroups from '../../../../shared/browser/connections/ConnectionGroups.vue';
 	import FingerprintRows from '../../../../shared/browser/connections/FingerprintRows.vue';
 	import { groupConnections } from '../../../../shared/browser/connections/group-connections.mjs';
@@ -869,19 +870,11 @@
 									</span>
 									<span class="remote-desktop-target__body">
 										<strong :title="connection.name">{{ connection.name }}</strong>
-										<span class="remote-desktop-target__metadata">
-											<span class="remote-desktop-target__protocol">{{
-												connection.type.toUpperCase()
-											}}</span>
-											<span
-												class="remote-desktop-target__address"
-												:title="displayHost(connection.host) + ':' + connection.port"
-											>
-												<span>{{ displayHost(connection.host) }}</span><span
-													>:{{ connection.port }}</span
-												>
-											</span>
-										</span>
+										<ConnectionEndpoint
+											:host="displayHost(connection.host)"
+											:port="connection.port"
+											:protocol="connection.type.toUpperCase()"
+										/>
 									</span>
 									<span class="remote-desktop-target__action" aria-hidden="true">
 										<LoaderCircle

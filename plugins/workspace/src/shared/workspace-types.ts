@@ -61,6 +61,7 @@ export const TerminalInputSchema = z.discriminatedUnion('type', [
 		generation: z.uint32(),
 	}),
 	z.strictObject({ type: z.literal('close') }),
+	z.strictObject({ type: z.literal('latency'), probe: z.uint32() }),
 ]);
 
 /** Server text frames contain control messages; continuous output is UTF-8 binary. */
@@ -76,6 +77,7 @@ export const TerminalControlSchema = z.discriminatedUnion('type', [
 	}),
 	z.object({ type: z.literal('closed') }),
 	z.object({ type: z.literal('ssh-lost') }),
+	z.object({ type: z.literal('latency'), probe: z.uint32(), sshMs: z.number().int().nonnegative().nullable() }),
 ]);
 
 const confirmHost = HostConfirmationSchema.extend({ state: z.literal('confirm-host') });

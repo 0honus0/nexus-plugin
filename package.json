@@ -69,7 +69,7 @@
   "scripts": {
     "format": "nexus-format .",
     "format:check": "nexus-format --check .",
-    "typecheck": "pnpm --dir plugins/test typecheck && pnpm --dir plugins/ssh typecheck && pnpm --dir plugins/credentials typecheck && pnpm --dir plugins/connections typecheck && pnpm --dir plugins/remote-tools typecheck && pnpm --dir plugins/workspace typecheck && pnpm --dir plugins/passkey typecheck && pnpm --dir plugins/oidc typecheck && pnpm --dir plugins/file-manager typecheck && pnpm --dir plugins/remote-desktop typecheck",
+    "typecheck": "pnpm --dir plugins/test typecheck && pnpm --dir plugins/ssh typecheck && pnpm --dir plugins/credentials typecheck && pnpm --dir plugins/connections typecheck && pnpm --dir plugins/remote-tools typecheck && pnpm --dir plugins/workspace typecheck && pnpm --dir plugins/passkey typecheck && pnpm --dir plugins/oidc typecheck && pnpm --dir plugins/file-manager typecheck && pnpm --dir plugins/remote-desktop typecheck && pnpm --dir plugins/theme typecheck",
     "build:test-plugin": "pnpm --dir plugins/test build",
     "check": "pnpm typecheck && pnpm format:check",
     "test:sdk": "pnpm test:plugin test",

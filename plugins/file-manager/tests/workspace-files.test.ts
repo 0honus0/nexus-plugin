@@ -90,8 +90,9 @@ test(
 
 		const phone = await browser({ viewport: { width: 390, height: 780 }, isMobile: true, hasTouch: true });
 		const alpha = phone.row('alpha.txt');
-		await expect(alpha.locator('.workspace-file-modified')).toBeVisible();
-		await expect(alpha.locator('.workspace-file-size')).toBeHidden();
+		await expect(alpha.locator('.workspace-file-modified')).toBeHidden();
+		await expect(alpha.locator('.workspace-file-size')).toBeVisible();
+		await expect(alpha.locator('.workspace-file-permissions')).toBeVisible();
 		const bounds = (await alpha.boundingBox())!;
 		const touch = await phone.page.context().newCDPSession(phone.page);
 		await touch.send('Input.dispatchTouchEvent', {
@@ -123,6 +124,7 @@ test(
 
 		const desktop = await browser({ viewport: { width: 1440, height: 900 } });
 		await expect(desktop.row('alpha.txt')).toBeVisible();
+		await expect(desktop.row('alpha.txt').locator('.workspace-file-modified')).toBeVisible();
 		const heading = desktop.files.locator('.workspace-file-columns');
 		const fileNames = desktop.list.locator('[data-file-path]').filter({ hasText: /^alpha|^zulu/u });
 		await expect(fileNames).toHaveCount(2);

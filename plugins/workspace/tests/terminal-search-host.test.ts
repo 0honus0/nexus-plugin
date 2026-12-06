@@ -125,6 +125,13 @@ it('searches live SSH scrollback with keyboard and touch without sending search 
 	await page.setViewportSize({ width: 320, height: 800 });
 	await browserExpect(workspace.locator('.workspace-surface:visible')).toHaveAttribute('data-profile', 'compact');
 	await browserExpect.poll(() => screen.evaluate((element) => element.clientWidth)).toBeLessThan(wideWidth);
+	const toolbar = workspace.locator('.workspace-navigation:visible');
+	await browserExpect(toolbar.getByRole('button', { name: 'Find in terminal', exact: true })).toBeVisible();
+	await browserExpect(toolbar.getByRole('button', { name: 'Keyboard', exact: true })).toHaveAttribute(
+		'aria-pressed',
+		'false',
+	);
+	await browserExpect(searchPanel).toBeHidden();
 	const terminalRows = rows.locator(':scope > div');
 	const closedRows = await terminalRows.count();
 	const closedHeight = (await terminal.boundingBox())!.height;

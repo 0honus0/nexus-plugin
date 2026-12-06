@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { computed, ref, shallowReactive, type ComponentPublicInstance } from 'vue';
+	import { computed, ref, shallowReactive, watch, type ComponentPublicInstance } from 'vue';
 	import { useResizeObserver } from '@vueuse/core';
 	import { DockviewVue, type DockviewOptions } from 'dockview-vue';
 	import { Check, GripHorizontal } from '@lucide/vue';
@@ -13,6 +13,7 @@
 	import QuickCommands from '../commands/QuickCommands.vue';
 	import ServerStatus from '../status/ServerStatus.vue';
 	import TerminalAppearance from '../appearance/TerminalAppearance.vue';
+	import TerminalConnectionStatus from '../terminal/TerminalConnectionStatus.vue';
 	import TerminalKeyboard from '../terminal/TerminalKeyboard.vue';
 	const props = defineProps<{ context: PresentationContext }>();
 	const presentation = usePresentation(() => props.context);
@@ -31,10 +32,22 @@
 		minimumSize,
 		keyboardAvailable,
 		notePointer,
+		connectionStatusOpen,
 	} = presentation;
+	const focused = computed(() => props.context.active && props.context.view.state.value.focused);
+	const searchTrigger = ref<HTMLElement>();
+	const statusTitle = ref<HTMLElement>();
+	const predictionEnabled = ref(false);
+	watch(focused, (value) => {
+		if (!value) connectionStatusOpen.value = false;
+	});
 
-	function fileOpened() {
-		if (config.value.tools.files?.presentation === 'sheet') toolOpen.files = false;
+	function bindStatusTitle(node: Element | ComponentPublicInstance | null) {
+		statusTitle.value = node instanceof HTMLElement ? node : undefined;
+	}
+
+	function updatePrediction(enabled: boolean) {
+		predictionEnabled.value = enabled;
 	}
 
 	const definitions: PresentationItem[] = [
@@ -55,7 +68,9 @@
 					recovery,
 					input,
 					profile: profile.value,
+					searchTrigger: searchTrigger.value,
 					active: active && visible('terminal'),
+					onPredictionChange: updatePrediction,
 				};
 			},
 		},
@@ -70,9 +85,12 @@
 				return {
 					ctx,
 					session,
-					active: active && visible('files') && view.state.value.mode !== 'minimized',
+					active:
+						active &&
+						visible('files') &&
+						view.state.value.mode !== 'minimized' &&
+						(panelVisibility.files || focused.value),
 					terminalAvailable: transport.connected.value && !transport.terminalClosed.value,
-					onFileOpened: fileOpened,
 				};
 			},
 		},
@@ -100,6 +118,7 @@
 					key: transport.generation.value,
 					sessionId: session.id,
 					host,
+					titleTarget: statusTitle.value,
 					connecting: shown && transport.connecting.value,
 					enabled: shown && transport.connected.value && !transport.terminalClosed.value,
 				};
@@ -112,7 +131,7 @@
 
 			props: () => ({
 				i18n: props.context.i18n,
-				active: props.context.active && visible('themes'),
+				active: focused.value && visible('themes'),
 				profile: profile.value,
 			}),
 		},
@@ -179,7 +198,9 @@
 			:items="navigation"
 			:config="config.navigation"
 			:label="context.i18n.t('workspaceTools')"
-		/>
+		>
+			<span v-if="profile === 'compact'" ref="searchTrigger" class="workspace-navigation-search" />
+		</WorkspaceNavigation>
 		<div class="workspace-stage">
 			<div v-if="!locked" class="workspace-layout-edit-bar">
 				<p>{{ context.i18n.t('layoutEditing') }}</p>
@@ -199,6 +220,7 @@
 					:style="{ minWidth: minimumSize.width + 'px', minHeight: minimumSize.height + 'px' }"
 					:theme="theme"
 					:locked="false"
+					proportional-layout
 					:disable-dnd="locked"
 					:disable-floating-groups="true"
 					single-tab-mode="fullwidth"
@@ -228,13 +250,20 @@
 			<template v-for="item in tools" :key="item.id">
 				<UiDialog
 					v-if="config.tools[item.id]?.presentation === 'sheet'"
-					:open="context.active && !!toolOpen[item.id]"
+					:open="focused && !!toolOpen[item.id]"
 					:title="context.i18n.t(item.id)"
 					:close-label="context.i18n.t('close')"
 					class="workspace-tool-sheet"
 					@update:open="toolOpen[item.id] = $event"
-					><div :ref="(node) => bind(item.id, node, true)" class="workspace-sheet-anchor"
-				/></UiDialog>
+				>
+					<template v-if="item.id === 'status'" #title="{ title }">
+						<span class="workspace-status-title">
+							<span>{{ title }}</span>
+							<span :ref="bindStatusTitle" class="workspace-status-title__address" />
+						</span>
+					</template>
+					<div :ref="(node) => bind(item.id, node, true)" class="workspace-sheet-anchor" />
+				</UiDialog>
 			</template>
 			<div ref="parking" class="workspace-pane-parking" aria-hidden="true" />
 			<!-- Each Teleport needs its own render block so Vue unmounts its pane once. -->
@@ -257,5 +286,12 @@
 				class="workspace-bottom-tool"
 			/>
 		</template>
+		<TerminalConnectionStatus
+			:open="focused && connectionStatusOpen"
+			:transport="context.transport"
+			:i18n="context.i18n"
+			:prediction-enabled="predictionEnabled"
+			@update:open="connectionStatusOpen = $event"
+		/>
 	</section>
 </template>

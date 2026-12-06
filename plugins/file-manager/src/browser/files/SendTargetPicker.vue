@@ -1,7 +1,8 @@
 <script setup lang="ts">
-	import { computed, ref } from 'vue';
-	import { Search } from '@lucide/vue';
-	import { UiButton, UiInput } from 'nexus-terminal/browser/ui';
+	import { computed, ref, useId } from 'vue';
+	import { Check, ListX, Minus, Search, SearchX, Server, Tag, X } from '@lucide/vue';
+	import { CheckboxIndicator, CheckboxRoot } from 'reka-ui';
+	import { UiButton, UiEmptyState, UiInput, UiScrollArea } from 'nexus-terminal/browser/ui';
 	import type { FileManagerI18n } from '../file-manager-i18n';
 
 	interface Target {
@@ -13,6 +14,9 @@
 	const props = defineProps<{ targets: readonly Target[]; busy: boolean; i18n: FileManagerI18n }>();
 	const selected = defineModel<string[]>({ required: true });
 	const { t, n } = props.i18n;
+	const labelId = useId();
+	const searchId = labelId + '-search';
+	const targetLimit = 128;
 	const search = ref('');
 	const selectedIds = computed(() => new Set(selected.value));
 	const groups = computed(() => {
@@ -52,98 +56,242 @@
 	function toggle(ids: string[], checked: boolean) {
 		const values = new Set(selected.value);
 		for (const id of ids) {
-			if (checked && values.size < 128) values.add(id);
+			if (checked && values.size < targetLimit) values.add(id);
 			else if (!checked) values.delete(id);
 		}
 		selected.value = [...values];
 	}
+
+	function clearSearch() {
+		search.value = '';
+		document.getElementById(searchId)?.focus({ preventScroll: true });
+	}
+
+	function preventSearchSubmit(event: KeyboardEvent) {
+		if (!event.isComposing) event.preventDefault();
+	}
 </script>
 
 <template>
-	<fieldset class="workspace-send-targets" :disabled="busy">
-		<legend>{{ t('filesMenu.targetServers') }}</legend>
-		<UiInput v-model="search" :aria-label="t('filesMenu.findTargets')" :placeholder="t('filesMenu.findTargets')">
-			<template #leading><Search :size="14" aria-hidden="true" /></template>
-		</UiInput>
-		<div v-if="groups.length" class="workspace-send-groups">
-			<div v-for="group in groups" :key="group.tag">
-				<label class="workspace-send-group">
-					<input
-						type="checkbox"
-						:checked="group.checked"
-						:indeterminate="group.partial"
-						:aria-label="t('filesMenu.selectTargetGroup', { name: group.name })"
-						@change="
-							toggle(
-								group.targets.map(({ id }) => id),
-								($event.target as HTMLInputElement).checked,
-							)
-						"
-					/>
-					<span>{{ group.name }}</span>
-				</label>
-				<label v-for="target in group.targets" :key="target.id" class="workspace-send-target">
-					<input
-						type="checkbox"
-						:checked="selectedIds.has(target.id)"
-						:disabled="selected.length >= 128 && !selectedIds.has(target.id)"
-						@change="toggle([target.id], ($event.target as HTMLInputElement).checked)"
-					/>
-					<span>{{ target.name }}</span>
-				</label>
+	<section class="workspace-send-targets" :aria-labelledby="labelId">
+		<header class="workspace-send-header">
+			<h3 :id="labelId">{{ t('filesMenu.targetServers') }}</h3>
+			<div class="workspace-send-summary">
+				<span role="status">{{ t('filesMenu.selectedTargets', { count: n(selected.length) }) }}</span>
+				<UiButton
+					class="workspace-send-clear"
+					appearance="ghost"
+					icon-only
+					:aria-label="t('filesMenu.clearTargets')"
+					:disabled="busy || !selected.length"
+					@click="selected = []"
+					><ListX :size="16" aria-hidden="true"
+				/></UiButton>
 			</div>
-		</div>
-		<p v-else>{{ t('filesMenu.noTargets') }}</p>
-		<div class="workspace-send-summary">
-			<span role="status">{{ t('filesMenu.selected', { count: n(selected.length) }) }}</span>
-			<UiButton appearance="ghost" density="compact" :disabled="!selected.length" @click="selected = []">
-				{{ t('filesMenu.clearTargets') }}
-			</UiButton>
-		</div>
-	</fieldset>
+		</header>
+		<UiInput
+			:id="searchId"
+			v-model="search"
+			:aria-label="t('filesMenu.findTargets')"
+			:placeholder="t('filesMenu.findTargets')"
+			:disabled="busy"
+			autocomplete="off"
+			@keydown.enter="preventSearchSubmit"
+		>
+			<template #leading><Search :size="16" aria-hidden="true" /></template>
+			<template v-if="search" #trailing>
+				<UiButton
+					class="workspace-send-clear"
+					appearance="ghost"
+					icon-only
+					:aria-label="t('clearSearch')"
+					:disabled="busy"
+					@pointerdown.prevent
+					@click="clearSearch"
+					><X :size="14" aria-hidden="true"
+				/></UiButton>
+			</template>
+		</UiInput>
+		<UiScrollArea class="workspace-send-groups">
+			<div v-for="group in groups" :key="group.tag" class="workspace-send-section">
+				<CheckboxRoot
+					class="workspace-send-choice workspace-send-group"
+					:model-value="group.partial ? 'indeterminate' : group.checked"
+					:disabled="busy || (selected.length >= targetLimit && !group.checked)"
+					:aria-label="t('filesMenu.selectTargetGroup', { name: group.name })"
+					@update:model-value="
+						toggle(
+							group.targets.map(({ id }) => id),
+							$event === true,
+						)
+					"
+				>
+					<Tag :size="14" class="workspace-send-group-icon" aria-hidden="true" />
+					<span dir="auto">{{ group.name }}</span>
+					<CheckboxIndicator class="workspace-send-check" force-mount aria-hidden="true">
+						<Minus v-if="group.partial" :size="12" :stroke-width="2.5" />
+						<Check v-else :size="12" :stroke-width="2.5" />
+					</CheckboxIndicator>
+				</CheckboxRoot>
+				<div class="workspace-send-options">
+					<CheckboxRoot
+						v-for="target in group.targets"
+						:key="target.id"
+						class="workspace-send-choice workspace-send-target"
+						:model-value="selectedIds.has(target.id)"
+						:disabled="busy || (selected.length >= targetLimit && !selectedIds.has(target.id))"
+						@update:model-value="toggle([target.id], $event === true)"
+					>
+						<span class="workspace-send-server-icon"><Server :size="15" aria-hidden="true" /></span>
+						<span dir="auto">{{ target.name }}</span>
+						<CheckboxIndicator class="workspace-send-check" force-mount aria-hidden="true">
+							<Check :size="12" :stroke-width="2.5" />
+						</CheckboxIndicator>
+					</CheckboxRoot>
+				</div>
+			</div>
+			<UiEmptyState v-if="!groups.length" class="workspace-send-empty" :title="t('filesMenu.noTargets')">
+				<template #icon><SearchX :size="17" aria-hidden="true" /></template>
+			</UiEmptyState>
+		</UiScrollArea>
+	</section>
 </template>
 
 <style scoped>
 	.workspace-send-targets {
 		display: grid;
 		min-inline-size: 0;
-		margin: 0;
-		border: 0;
-		padding: 0;
+		grid-template-columns: minmax(0, 1fr);
 		gap: 8px;
 	}
-	.workspace-send-targets legend {
-		margin-block-end: 5px;
-		padding: 0;
-		font-size: 13px;
-		font-weight: 600;
+	.workspace-send-targets > :deep(.ui-input) {
+		padding-inline-end: 4px;
 	}
-	.workspace-send-groups {
-		display: grid;
-		max-block-size: min(16rem, 32dvh);
-		overflow: auto;
-		border: 1px solid var(--ui-border);
-		border-radius: 8px;
-	}
-	.workspace-send-group,
-	.workspace-send-target {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		min-block-size: 35px;
-		padding: 4px 9px;
-	}
-	.workspace-send-group {
-		background: color-mix(in srgb, var(--ui-surface) 70%, var(--ui-border));
-		font-weight: 600;
-	}
-	.workspace-send-target {
-		padding-inline-start: 22px;
-	}
+	.workspace-send-header,
 	.workspace-send-summary {
 		display: flex;
 		align-items: center;
+		gap: 6px;
+	}
+	.workspace-send-header {
 		justify-content: space-between;
+	}
+	.workspace-send-header h3 {
+		min-width: 0;
+		margin: 0;
+		font-size: 14px;
+		font-weight: 600;
+		line-height: 1.3;
+	}
+	.workspace-send-summary {
+		flex: none;
 		color: var(--ui-muted);
+		font-size: 12px;
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+	}
+	.workspace-send-clear {
+		--ui-button-height: 28px;
+		--ui-button-radius: 7px;
+	}
+	.workspace-send-groups {
+		--send-choice-border: color-mix(in srgb, var(--ui-border) 68%, transparent);
+		max-block-size: min(270px, 36dvh);
+		padding: 7px;
+		border: 1px solid var(--send-choice-border);
+		border-radius: 12px;
+		background: color-mix(in srgb, var(--ui-text) 3%, var(--ui-surface));
+		overscroll-behavior: contain;
+	}
+	.workspace-send-section + .workspace-send-section {
+		margin-block-start: 9px;
+	}
+	.workspace-send-options {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
+		gap: 6px;
+	}
+	.workspace-send-choice {
+		display: grid;
+		width: 100%;
+		min-inline-size: 0;
+		grid-template-columns: 27px minmax(0, 1fr) 16px;
+		align-items: center;
+		gap: 8px;
+		padding: 5px 9px;
+		border: 1px solid transparent;
+		border-radius: 9px;
+		background: transparent;
+		color: var(--ui-text);
+		font: inherit;
+		line-height: 1.4;
+		text-align: start;
+		overflow-wrap: anywhere;
+		cursor: pointer;
+	}
+	.workspace-send-choice:focus-visible {
+		outline: 2px solid var(--ui-primary);
+		outline-offset: -2px;
+	}
+	.workspace-send-choice:disabled {
+		opacity: 0.58;
+		cursor: default;
+	}
+	.workspace-send-group {
+		min-block-size: 32px;
+		margin-block-end: 3px;
+		color: var(--ui-muted);
+		font-size: 12px;
+		font-weight: 600;
+	}
+	.workspace-send-group-icon {
+		justify-self: center;
+	}
+	.workspace-send-target {
+		min-block-size: 44px;
+		border-color: var(--send-choice-border);
+		background: var(--ui-surface);
+		font-size: 13px;
+		font-weight: 540;
+	}
+	.workspace-send-choice:not(:disabled):hover,
+	.workspace-send-target[data-state='checked'] {
+		border-color: color-mix(in srgb, var(--ui-primary) 35%, var(--ui-border));
+		background: color-mix(in srgb, var(--ui-primary) 8%, var(--ui-surface));
+	}
+	.workspace-send-server-icon,
+	.workspace-send-check {
+		display: grid;
+		place-items: center;
+	}
+	.workspace-send-server-icon {
+		block-size: 27px;
+		border-radius: 8px;
+		background: color-mix(in srgb, var(--ui-primary) 9%, var(--ui-surface));
+		color: var(--ui-primary);
+	}
+	.workspace-send-check {
+		box-sizing: border-box;
+		inline-size: 16px;
+		block-size: 16px;
+		border: 1px solid var(--ui-border);
+		border-radius: 5px;
+		background: var(--ui-surface);
+		color: transparent;
+	}
+	.workspace-send-check:is([data-state='checked'], [data-state='indeterminate']) {
+		border-color: var(--ui-primary);
+		background: var(--ui-primary);
+		color: var(--ui-primary-text);
+	}
+	.workspace-send-empty {
+		gap: 7px;
+		padding: 14px 8px;
+		color: var(--ui-muted);
+	}
+	.workspace-send-empty :deep(.ui-empty-state__icon) {
+		width: 32px;
+		height: 32px;
+		border-radius: 9px;
 	}
 </style>

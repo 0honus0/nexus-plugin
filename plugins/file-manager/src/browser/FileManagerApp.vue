@@ -59,10 +59,7 @@
 	}
 
 	function connect(connectionId: string): void {
-		if (pending.value) {
-			if (pending.value.connectionId === connectionId) cancelOpening();
-			return;
-		}
+		if (pending.value) return;
 		const profile = saved.value.find(({ id }) => id === connectionId);
 		if (!profile) return;
 		if (!profile.credentialId) {
@@ -190,6 +187,7 @@
 			:i18n="i18n"
 			files-only
 			@connect="connect($event)"
+			@cancel="cancelOpening"
 			@create="createOpen = true"
 			@manage="connections?.openManager()"
 			@retry="refresh"

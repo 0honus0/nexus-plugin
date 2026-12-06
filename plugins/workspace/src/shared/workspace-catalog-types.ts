@@ -52,7 +52,7 @@ export const ThemeFileSchema = z
 	.union([ThemeInputSchema, z.array(ThemeInputSchema).min(1).max(50)])
 	.transform((value) => (Array.isArray(value) ? value : [value]));
 
-export const LocalEchoModeSchema = z.enum(['off', 'auto', 'on']);
+export const LocalEchoModeSchema = z.enum(['auto', 'off', 'on']);
 
 export type LocalEchoMode = z.infer<typeof LocalEchoModeSchema>;
 

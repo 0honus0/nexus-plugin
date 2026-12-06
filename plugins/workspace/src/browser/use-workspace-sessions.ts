@@ -28,7 +28,7 @@ export function useWorkspaceSessions(props: {
 		tabs = ref<SessionInfo[]>([]),
 		active = ref('home'),
 		selected = ref(''),
-		connecting = ref(false),
+		opening = shallowRef<AbortController>(),
 		suspending = ref<string>(),
 		marking = ref<string>(),
 		closingWindow = ref(false),
@@ -39,6 +39,7 @@ export function useWorkspaceSessions(props: {
 	const client = new WorkspaceClient(props.ctx, signal);
 	const { request, report } = client;
 
+	const connecting = computed(() => !!opening.value);
 	const tabIds = computed(() => new Set(tabs.value.map(({ id }) => id)));
 	const sessionsById = computed(() => new Map(sessions.value.map((session) => [session.id, session])));
 	const connectionsLoaded = computed(() => connections.value?.loaded.value ?? false);
@@ -74,21 +75,16 @@ export function useWorkspaceSessions(props: {
 			tabIds.value.has(active.value) && !suspending.value && !closingWindow.value ? active.value : undefined;
 	}
 
-	function visibilityChanged() {
-		if (document.hidden) rememberForeground();
-	}
-
-	if (typeof document !== 'undefined') {
-		document.addEventListener('visibilitychange', visibilityChanged);
-		window.addEventListener('pagehide', rememberForeground);
-		onScopeDispose(() => {
-			document.removeEventListener('visibilitychange', visibilityChanged);
-			window.removeEventListener('pagehide', rememberForeground);
-		});
-		watch(active, (id) => {
-			if (id !== foregroundId) foregroundId = undefined;
-		});
-	}
+	watch(
+		() => props.ctx.app.lifecycle.state.value.foreground,
+		(foreground) => {
+			if (!foreground) rememberForeground();
+		},
+		{ flush: 'sync' },
+	);
+	watch(active, (id) => {
+		if (id !== foregroundId) foregroundId = undefined;
+	});
 	const stopCloseCheck = props.view.onBeforeClose(async (event) => {
 		if (
 			suspending.value ||
@@ -237,11 +233,7 @@ export function useWorkspaceSessions(props: {
 		markedSessions.value.filter((s) => s.state === 'suspended' && !tabIds.value.has(s.id)),
 	);
 	watch(savedConnections, (items) => {
-		if (selected.value && !items.some((c) => c.id === selected.value)) {
-			selected.value = '';
-			host.value = undefined;
-			trust = {};
-		}
+		if (selected.value && !items.some((c) => c.id === selected.value)) cancelConnect();
 	});
 
 	async function manage() {
@@ -285,19 +277,28 @@ export function useWorkspaceSessions(props: {
 	}
 
 	async function connect() {
-		if (!selected.value || connecting.value || closingWindow.value || suspending.value) return;
-		connecting.value = true;
+		const connectionId = selected.value;
+		if (!connectionId || opening.value || closingWindow.value || suspending.value) return;
+		const attempt = new AbortController();
+		const requestSignal = AbortSignal.any([signal, attempt.signal]);
+		opening.value = attempt;
 		try {
-			const { result: value } = await request(
+			const { result: value } = await new WorkspaceClient(props.ctx, requestSignal).request(
 				'sessions',
 				'POST',
 				{
-					connectionId: selected.value,
+					connectionId,
 					...trust,
 				},
 				SessionCreateResultSchema,
 			);
-			signal.throwIfAborted();
+			if (requestSignal.aborted) {
+				if (!signal.aborted && value.state === 'created')
+					await request('sessions/' + value.session.id + '/release', 'POST', {
+						attachmentId: value.session.attachmentId,
+					});
+				return;
+			}
 			if (value.state === 'confirm-host') {
 				host.value = value;
 				return;
@@ -306,17 +307,22 @@ export function useWorkspaceSessions(props: {
 			trust = {};
 			add(value.session);
 		} catch (cause) {
+			if (requestSignal.aborted) return;
 			if (cause instanceof PluginHttpError && cause.code === 'WORKSPACE_CREDENTIAL_REQUIRED')
-				await editCredential(selected.value);
+				await editCredential(connectionId);
 			else report(cause);
 		} finally {
-			connecting.value = false;
+			if (opening.value === attempt) opening.value = undefined;
 		}
 	}
 
-	function cancelHost() {
+	function cancelConnect() {
+		const attempt = opening.value;
+		opening.value = undefined;
+		selected.value = '';
 		host.value = undefined;
 		trust = {};
+		attempt?.abort();
 	}
 
 	function confirmHost() {
@@ -500,7 +506,7 @@ export function useWorkspaceSessions(props: {
 		start,
 		add,
 		confirmHost,
-		cancelHost,
+		cancelConnect,
 		close,
 		toggleSuspend,
 	};

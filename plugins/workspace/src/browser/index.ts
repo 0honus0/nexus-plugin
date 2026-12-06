@@ -109,7 +109,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 				label: workspaceTitle,
 				component: WorkspaceView,
 				scrollMode: 'content',
-				tile: { component: WorkspaceTile, showAtIconSize: true },
+				tile: { component: WorkspaceTile },
 				icon: SquareTerminal,
 				preload,
 				defaultWindowSize: { width: 1080, height: 700 },

@@ -16,6 +16,7 @@
 	import { UiButton, UiCard, UiInput, UiLoadingTiles, UiSelect } from 'nexus-terminal/browser/ui';
 	import { type Connection } from '@nexus-terminal/connections/connections-client-api';
 	import type { ConnectionViewText } from './connection-view-types.js';
+	import ConnectionEndpoint from './ConnectionEndpoint.vue';
 	import ConnectionGroups from './ConnectionGroups.vue';
 	import { groupConnections } from './group-connections.mjs';
 	const props = defineProps<{
@@ -31,6 +32,7 @@
 	}>();
 	const emit = defineEmits<{
 		connect: [id: string];
+		cancel: [];
 		create: [];
 		manage: [];
 		retry: [];
@@ -56,8 +58,29 @@
 		})),
 	]);
 
-	const address = (connection: Connection) =>
-		`${connection.host.includes(':') ? '[' + connection.host + ']' : connection.host}:${connection.port}`;
+	const displayHost = (host: string) => (host.includes(':') && !host.startsWith('[') ? `[${host}]` : host);
+
+	const address = (connection: Connection) => `${displayHost(connection.host)}:${connection.port}`;
+
+	function cardDescription(connection: Connection): string {
+		const endpoint = address(connection);
+		return props.filesOnly ? endpoint : `${t('connectionTypes.' + connection.type)} ${endpoint}`;
+	}
+
+	function connectionWarning({ type, credentialId }: Connection): string | undefined {
+		if (type !== 'ssh' && !props.desktopAvailable) return t('unsupportedConnection');
+		if (type !== 'vnc' && !credentialId) return t('noCredential');
+	}
+
+	function isOpening(connection: Connection): boolean {
+		return props.connecting && props.selected === connection.id;
+	}
+
+	function cardLabel(connection: Connection): string {
+		if (isOpening(connection)) return `${t('cancel')} · ${connection.name}`;
+		const warning = connectionWarning(connection);
+		return warning ? `${connection.name} · ${warning}` : connection.name;
+	}
 
 	const groups = computed(() => {
 		const visible = props.connections.filter(
@@ -82,49 +105,43 @@
 <template>
 	<div class="workspace-home">
 		<div class="workspace-home-content">
-			<header
-				v-if="!filesOnly || connections.length"
-				class="workspace-home-toolbar"
-				:data-files-only="filesOnly || undefined"
-			>
-				<h2 v-if="!filesOnly">{{ t('connectionDirectory') }}</h2>
-				<div v-if="connections.length" class="workspace-home-filters">
-					<div ref="searchField" class="workspace-home-search">
-						<UiInput
-							v-model="search"
-							:placeholder="t('searchConnections')"
-							:aria-label="t('searchConnections')"
-						>
-							<template #leading><Search :size="16" /></template>
-							<template v-if="search" #trailing>
-								<UiButton
-									class="workspace-home-clear-search"
-									appearance="ghost"
-									icon-only
-									:aria-label="t('tools.clearSearch')"
-									:title="t('tools.clearSearch')"
-									@pointerdown.prevent
-									@click="clearSearch"
-									><X :size="14" />
-								</UiButton>
-							</template>
-						</UiInput>
-					</div>
-					<UiSelect v-if="!filesOnly" v-model="type" :options="typeOptions" :aria-label="t('filterType')" />
+			<header v-if="connections.length" class="connection-directory-toolbar">
+				<div ref="searchField" class="connection-directory-search">
+					<UiInput
+						v-model="search"
+						:placeholder="t('searchConnections')"
+						:aria-label="t('searchConnections')"
+					>
+						<template #leading><Search :size="16" /></template>
+						<template v-if="search" #trailing>
+							<UiButton
+								class="connection-directory-clear-search"
+								appearance="ghost"
+								icon-only
+								:aria-label="t('tools.clearSearch')"
+								:title="t('tools.clearSearch')"
+								@pointerdown.prevent
+								@click="clearSearch"
+								><X :size="14" />
+							</UiButton>
+						</template>
+					</UiInput>
 				</div>
-				<UiButton
-					v-if="connections.length"
-					class="workspace-home-add"
-					tone="primary"
-					appearance="soft"
-					icon-only
-					:disabled="!connectionsAvailable || connecting"
-					:aria-label="createLabel"
-					:title="createLabel"
-					@click="emit('create')"
-				>
-					<Plus :size="18" aria-hidden="true" />
-				</UiButton>
+				<div class="connection-directory-actions">
+					<UiSelect v-if="!filesOnly" v-model="type" :options="typeOptions" :aria-label="t('filterType')" />
+					<UiButton
+						class="connection-directory-add"
+						tone="primary"
+						appearance="soft"
+						icon-only
+						:disabled="!connectionsAvailable || connecting"
+						:aria-label="createLabel"
+						:title="createLabel"
+						@click="emit('create')"
+					>
+						<Plus :size="18" aria-hidden="true" />
+					</UiButton>
+				</div>
 			</header>
 			<slot name="suspended" />
 			<div
@@ -148,29 +165,21 @@
 					:keep-open="openingGroups"
 					v-slot="{ tag }"
 				>
-					<div :class="filesOnly ? 'workspace-file-connections' : 'workspace-connections'">
+					<div class="workspace-connections">
 						<UiCard
 							v-for="connection in groups.get(tag)"
 							:key="connection.id"
 							class="workspace-connection-card"
-							:class="{ 'workspace-file-connection-card': filesOnly }"
 							:data-protocol="connection.type"
 							:title="connection.name"
-							:description="address(connection)"
-							:action-label="
-								filesOnly && connecting && selected === connection.id
-									? `${t('cancel')} · ${connection.name}`
-									: filesOnly && !connection.credentialId
-										? `${connection.name} · ${t('noCredential')}`
-										: connection.name
-							"
+							:description="cardDescription(connection)"
+							:action-label="cardLabel(connection)"
+							:data-ui-tooltip="isOpening(connection) ? t('cancel') : connectionWarning(connection)"
 							:disabled="
-								connection.type === 'ssh'
-									? connecting && !(filesOnly && selected === connection.id)
-									: !desktopAvailable
+								connection.type === 'ssh' ? connecting && !isOpening(connection) : !desktopAvailable
 							"
-							:aria-busy="connecting && selected === connection.id"
-							@select="emit('connect', connection.id)"
+							:aria-busy="isOpening(connection)"
+							@select="isOpening(connection) ? emit('cancel') : emit('connect', connection.id)"
 						>
 							<template #icon>
 								<component
@@ -179,51 +188,27 @@
 									aria-hidden="true"
 								/>
 							</template>
-							<template
-								v-if="
-									!filesOnly &&
-									((connection.type !== 'ssh' && !desktopAvailable) ||
-										(connection.type !== 'vnc' && !connection.credentialId))
-								"
-								#tags
-							>
-								<span
-									v-if="connection.type !== 'ssh' && !desktopAvailable"
-									class="workspace-connection-hint"
-									>{{ t('unsupportedConnection') }}</span
-								>
-								<span v-else class="workspace-connection-hint">{{ t('noCredential') }}</span>
+							<template #description>
+								<ConnectionEndpoint
+									:host="displayHost(connection.host)"
+									:port="connection.port"
+									:protocol="filesOnly ? undefined : t('connectionTypes.' + connection.type)"
+								/>
 							</template>
 							<template #title-end>
 								<LoaderCircle
-									v-if="filesOnly && connecting && selected === connection.id"
+									v-if="isOpening(connection)"
 									class="workspace-connection-spinner"
 									:size="18"
 									aria-hidden="true"
 								/>
-								<component
-									v-else-if="filesOnly"
-									:is="connection.credentialId ? Zap : CircleAlert"
-									class="workspace-file-connection-status"
-									:data-ready="!!connection.credentialId"
+								<CircleAlert
+									v-else-if="connectionWarning(connection)"
+									class="workspace-connection-warning"
 									:size="18"
 									aria-hidden="true"
 								/>
-								<span v-else class="workspace-protocol">
-									<span
-										:class="{
-											'workspace-protocol__label--hidden':
-												connecting && selected === connection.id,
-										}"
-										>{{ t('connectionTypes.' + connection.type) }}</span
-									>
-									<LoaderCircle
-										v-if="connecting && selected === connection.id"
-										class="workspace-connection-spinner"
-										:size="16"
-										aria-hidden="true"
-									/>
-								</span>
+								<Zap v-else class="workspace-connection-ready" :size="18" aria-hidden="true" />
 							</template>
 						</UiCard>
 					</div>
@@ -250,3 +235,43 @@
 		</div>
 	</div>
 </template>
+
+<style scoped>
+	.connection-directory-toolbar {
+		--ui-control-height: 36px;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 8px;
+		margin-bottom: 20px;
+	}
+	.connection-directory-search {
+		min-width: 0;
+	}
+	.connection-directory-clear-search {
+		--ui-button-height: 26px;
+		--ui-button-padding-inline: 0px;
+	}
+	.connection-directory-actions {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+	.connection-directory-actions > :deep([data-ui='select']) {
+		max-width: 180px;
+	}
+	.connection-directory-add {
+		--ui-button-radius: 10px;
+		--ui-button-background: color-mix(in srgb, var(--ui-primary) 10%, var(--ui-surface));
+		--ui-button-background-image: none;
+		--ui-button-border: color-mix(in srgb, var(--ui-primary) 22%, var(--ui-border-subtle, var(--ui-border)));
+		--ui-button-hover-background: color-mix(in srgb, var(--ui-primary) 17%, var(--ui-surface));
+		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 37%, var(--ui-border));
+		color: var(--ui-primary);
+	}
+	@container (max-width: 480px) {
+		.connection-directory-actions > :deep([data-ui='select']) {
+			max-width: 108px;
+		}
+	}
+</style>

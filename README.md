@@ -17,6 +17,7 @@
 | [通行密钥](plugins/passkey/README.md)          | 应用     |
 | [SSH](plugins/ssh/README.md)                   | 扩展     |
 | [Remote Tools](plugins/remote-tools/README.md) | 扩展     |
+| [主题](plugins/theme/README.md)                | 应用     |
 | [SDK 测试插件](plugins/test/README.md)         | 私有测试 |
 
 [开发、测试与发布](DEVELOPMENT.md)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { computed, onScopeDispose, shallowRef, watch } from 'vue';
+	import { computed, onScopeDispose, shallowRef } from 'vue';
 	import { Pause, Terminal, Unplug } from '@lucide/vue';
 	import { UiActionCard } from 'nexus-terminal/browser/ui';
 	import type { PluginApplicationTileProps } from 'nexus-terminal/browser';
@@ -13,15 +13,7 @@
 	const i18n = new WorkspaceI18n(locale);
 	onScopeDispose(i18n.dispose);
 
-	const shape = computed(() =>
-		props.size.columns === 1 && props.size.rows === 1
-			? 'compact'
-			: props.size.rows === 1
-				? 'wide'
-				: props.size.columns === 1
-					? 'tall'
-					: 'large',
-	);
+	const shape = computed(() => (props.size.rows === 1 ? 'wide' : props.size.columns === 1 ? 'tall' : 'large'));
 	const counts = shallowRef<ReturnType<typeof summarizeWorkspaceSessions>>();
 	const metrics = [
 		{ id: 'suspended', icon: Pause },
@@ -36,12 +28,9 @@
 		return i18n.t(total === 1 ? 'tile.session' : 'tile.sessions', { count: i18n.n(total) });
 	});
 
-	watch(
-		() => shape.value !== 'compact',
-		(expanded, _, onCleanup) => {
-			counts.value = undefined;
-			if (!expanded || props.view.signal.aborted) return;
-			const stop = props.context.app.state.subscribe(
+	if (!props.view.signal.aborted) {
+		onScopeDispose(
+			props.context.app.state.subscribe(
 				WorkspaceSessionsTopic,
 				SessionListResponseSchema,
 				{
@@ -54,11 +43,9 @@
 					},
 				},
 				props.view.signal,
-			);
-			onCleanup(stop);
-		},
-		{ immediate: true },
-	);
+			),
+		);
+	}
 </script>
 
 <template>
@@ -66,12 +53,12 @@
 		<span class="workspace-tile" :data-shape="shape">
 			<span class="workspace-tile__heading">
 				<strong aria-hidden="true">{{ i18n.title.value }}</strong>
-				<span v-if="shape !== 'compact'" class="workspace-tile__summary">{{ summary }}</span>
+				<span class="workspace-tile__summary">{{ summary }}</span>
 			</span>
 
 			<span class="workspace-tile__screen">
 				<Terminal class="workspace-tile__glyph" :stroke-width="1.55" aria-hidden="true" />
-				<span v-if="shape !== 'compact'" class="workspace-tile__connected">
+				<span class="workspace-tile__connected">
 					<span class="workspace-tile__connected-label">
 						<span
 							class="workspace-tile__dot"
@@ -88,7 +75,7 @@
 				</span>
 			</span>
 
-			<span v-if="shape !== 'compact'" class="workspace-tile__metrics">
+			<span class="workspace-tile__metrics">
 				<span
 					v-for="metric in metrics"
 					:key="metric.id"
@@ -291,28 +278,6 @@
 		font-size: clamp(14px, 7cqmin, 25px);
 	}
 
-	.workspace-tile[data-shape='compact'] {
-		grid-template: 'screen' minmax(0, 1fr) 'heading' auto / minmax(0, 1fr);
-		gap: 0;
-		padding: 0;
-	}
-	.workspace-tile[data-shape='compact'] .workspace-tile__heading {
-		padding: clamp(4px, 8cqmin, 8px) clamp(5px, 10cqi, 12px);
-	}
-	.workspace-tile[data-shape='compact'] .workspace-tile__heading strong {
-		font-size: clamp(9px, 13cqi, 13px);
-	}
-	.workspace-tile[data-shape='compact'] .workspace-tile__screen {
-		border-end-start-radius: 0;
-		border-end-end-radius: 0;
-	}
-	.workspace-tile[data-shape='compact'] .workspace-tile__glyph {
-		inset-inline: clamp(8px, 12cqi, 16px) auto;
-		inset-block: auto clamp(5px, 8cqh, 12px);
-		inline-size: clamp(24px, 43cqmin, 44px);
-		opacity: 1;
-	}
-
 	.workspace-tile[data-shape='wide'] {
 		--_space: clamp(5px, 7cqh, 10px);
 		grid-template: 'heading screen' 1fr 'metrics screen' 1fr / minmax(0, 2fr) minmax(0, 1fr);
@@ -512,11 +477,6 @@
 		}
 	}
 	@container (max-width: 61px) {
-		.workspace-tile[data-shape='compact'] {
-			grid-template: 'screen' minmax(0, 1fr) / minmax(0, 1fr);
-			padding: 3px;
-		}
-		.workspace-tile[data-shape='compact'] .workspace-tile__heading,
 		.workspace-tile[data-shape='tall'] .workspace-tile__heading,
 		.workspace-tile[data-shape='tall'] .workspace-tile__connected-label > span:last-child {
 			position: absolute;
@@ -524,13 +484,6 @@
 			block-size: 1px;
 			overflow: hidden;
 			clip-path: inset(50%);
-		}
-		.workspace-tile[data-shape='compact'] .workspace-tile__screen {
-			border-radius: clamp(6px, 19cqmin, 10px);
-		}
-		.workspace-tile[data-shape='compact'] .workspace-tile__glyph {
-			inset: 50% auto auto 50%;
-			translate: -50% -50%;
 		}
 		.workspace-tile[data-shape='tall'] {
 			grid-template-rows: 0 minmax(0, 1fr) auto;

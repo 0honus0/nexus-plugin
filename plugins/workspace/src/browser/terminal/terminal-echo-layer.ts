@@ -20,11 +20,13 @@ export class TerminalEchoLayer {
 	#disposed = false;
 	#epoch = 0;
 	#restoration = 0;
+	#predictionEnabled = false;
 	#expiry: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(
 		private readonly terminal: Terminal,
 		private readonly mode: () => LocalEchoMode,
+		private readonly onPredictionChange: (enabled: boolean) => void,
 	) {
 		this.#echo = new TerminalLocalEcho(mode);
 		this.#element = terminal.element!;
@@ -67,17 +69,26 @@ export class TerminalEchoLayer {
 		this.terminal.element?.classList.remove('workspace-terminal-echo-active');
 	}
 
+	#publishPrediction(enabled: boolean) {
+		if (enabled === this.#predictionEnabled) return;
+		this.#predictionEnabled = enabled;
+		this.onPredictionChange(enabled);
+	}
+
 	readonly #render = () => {
 		this.#frame = 0;
 		if (this.#disposed) return;
 		const text = this.#echo.text(),
 			buffer = this.terminal.buffer.active;
+		const predicting = this.#echo.predictionEnabled;
+		const eligible = (predicting || !!text) && this.#eligible();
+		this.#publishPrediction(predicting && eligible);
 		const width = terminalTextWidth(text);
 		if (
 			!text ||
 			this.#writes ||
 			this.mode() === 'off' ||
-			!this.#eligible() ||
+			!eligible ||
 			buffer.cursorX + width >= this.terminal.cols
 		) {
 			this.#hide();
@@ -116,12 +127,22 @@ export class TerminalEchoLayer {
 		if (!this.#disposed && !this.#frame) this.#frame = requestAnimationFrame(this.#render);
 	};
 
-	readonly reset = () => {
+	#clearPreview() {
 		this.#epoch++;
-		this.#echo.reset();
 		this.#decoder.decode();
 		clearTimeout(this.#expiry);
 		this.#hide();
+		this.#publishPrediction(this.#echo.predictionEnabled && this.#eligible());
+	}
+
+	readonly reset = () => {
+		this.#echo.reset();
+		this.#clearPreview();
+	};
+
+	readonly #expire = () => {
+		this.#echo.expire();
+		this.#clearPreview();
 	};
 
 	readonly ignoreInput = () => {
@@ -157,7 +178,7 @@ export class TerminalEchoLayer {
 		this.#echo.input(data, predict && !this.#skipInput && !this.#writes && this.#eligible());
 		this.#skipInput = false;
 		clearTimeout(this.#expiry);
-		this.#expiry = setTimeout(this.reset, 2000);
+		this.#expiry = setTimeout(this.#expire, 2000);
 		this.#schedule();
 	}
 

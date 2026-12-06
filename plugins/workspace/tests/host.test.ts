@@ -281,10 +281,15 @@ async function runWorkspace() {
 	await browserExpect(groupHeading).toHaveAttribute('aria-expanded', 'false');
 	await groupHeading.click();
 
-	const filters = workspace.locator('.workspace-home-filters');
-	const inputBounds = await filters.locator('[data-ui="input"]').boundingBox();
-	const selectBounds = await filters.locator('[data-ui="select"]').boundingBox();
+	const toolbar = workspace.locator('.connection-directory-toolbar');
+	const actions = toolbar.locator('.connection-directory-actions');
+	const inputBounds = await toolbar.locator('[data-ui="input"]').boundingBox();
+	const selectBounds = await actions.locator('[data-ui="select"]').boundingBox();
+	const addBounds = await actions.getByRole('button', { name: 'Add connection', exact: true }).boundingBox();
 	expect(inputBounds!.height).toBe(selectBounds!.height);
+	expect(addBounds!.height).toBe(inputBounds!.height);
+	expect(addBounds!.y).toBe(inputBounds!.y);
+	expect(addBounds!.x).toBeGreaterThanOrEqual(selectBounds!.x + selectBounds!.width);
 
 	const refused = page.waitForResponse(
 		(response) => new URL(response.url()).pathname === base + '/sessions' && response.status() === 502,
@@ -489,13 +494,16 @@ async function runWorkspace() {
 		return items.some((item) => item.id === sessionId && item.state === 'disconnected') || undefined;
 	});
 	await page.reload();
-	await tile.getByRole('button', { name: 'Workspace', exact: true }).click();
-	const appearanceReload = page.waitForResponse(
-		(response) => new URL(response.url()).pathname === base + '/appearance',
-	);
-	await workspace.getByRole('button', { name: 'Workspace test SSH', exact: true }).click();
+	await tile
+		.getByRole('button', { name: 'Workspace', exact: true })
+		.and(page.locator('button:not([aria-busy="true"])'))
+		.click();
+	const [appearanceReload] = await Promise.all([
+		page.waitForResponse((response) => new URL(response.url()).pathname === base + '/appearance'),
+		workspace.getByRole('button', { name: 'Workspace test SSH', exact: true }).click(),
+	]);
 	await browserExpect(workspace.locator('.xterm')).toBeVisible();
-	expect((await appearanceReload).status()).toBe(200);
+	expect(appearanceReload.status()).toBe(200);
 	await browserExpect(workspace.locator('.workspace-file-list')).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, 0)');
 	const reconnectedSurface = workspace.locator('.workspace-surface');
 	const reconnectedRows = reconnectedSurface.locator('.xterm-rows');
@@ -519,12 +527,10 @@ async function runWorkspace() {
 	await setEnabled(host, '@nexus-terminal/connections', false);
 	await browserExpect(workspace).toBeVisible();
 	await browserExpect(workspace.locator('.xterm')).toHaveCount(0);
-	await browserExpect(
-		workspace.getByText('Connection service is not ready. Check dependencies in the marketplace.', {
-			exact: true,
-		}),
-	).toBeVisible();
+	await browserExpect(workspace.getByText('Connections is disabled', { exact: true })).toBeVisible();
+	await browserExpect(workspace.getByRole('button', { name: 'Enable', exact: true })).toBeVisible();
 	await browserExpect(catalogLoading).toHaveCount(0);
+	await until(async () => (peers.size === 0 && target.peers.size === 0) || undefined);
 	await setEnabled(host, '@nexus-terminal/connections', true);
 	await browserExpect(workspace.getByRole('button', { name: 'Workspace test SSH', exact: true })).toBeVisible();
 	await setEnabled(host, id, false);

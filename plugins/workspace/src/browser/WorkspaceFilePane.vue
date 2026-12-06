@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { computed, inject, watch } from 'vue';
+	import { computed, inject } from 'vue';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
 	import type { FileTerminalDirectoryApi } from '@nexus-terminal/file-manager/file-manager-api';
 	import type { SessionInfo } from '../shared/workspace-types.js';
@@ -13,18 +13,10 @@
 		ctx: PluginContextApi;
 		terminalAvailable: boolean;
 	}>();
-	const emit = defineEmits<{ fileOpened: [] }>();
 	const files = useWorkspaceFileWindow();
 	const presentation = inject(panePresentationKey);
 	const scale = computed(() => presentation?.scales.files ?? presentation?.defaultScale('files'));
 	const route = computed(() => 'sessions/' + props.session.id + '/terminal-directory');
-	watch(
-		[files, () => props.active],
-		([window, active]) => {
-			if (active) window?.openSession(props.session.id, props.session.connectionId);
-		},
-		{ immediate: true },
-	);
 	const terminalDirectory: FileTerminalDirectoryApi = {
 		async read(signal) {
 			const { path } = await props.ctx.app.http.json(route.value, TerminalDirectorySchema, { signal });
@@ -57,6 +49,5 @@
 		:scale="scale"
 		:terminal-directory="terminalAvailable ? terminalDirectory : undefined"
 		@scale="setScale"
-		@file-opened="emit('fileOpened')"
 	/>
 </template>

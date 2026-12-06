@@ -14,9 +14,6 @@
 	html[data-layout-profile='compact'] .fingerprint-dialog.ui-dialog {
 		--ui-dialog-padding: 16px;
 	}
-	.fingerprint-dialog .ui-dialog__header {
-		padding-block: 10px;
-	}
 	.fingerprint-dialog .ui-dialog__close {
 		display: none;
 	}

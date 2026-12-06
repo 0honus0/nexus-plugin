@@ -2,7 +2,11 @@ import { computed, onScopeDispose, ref } from 'vue';
 import type { z } from 'zod';
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import { TerminalControlSchema } from '../shared/workspace-types';
-type Output = z.infer<typeof TerminalControlSchema> | { type: 'output'; data: Uint8Array };
+type Control = z.infer<typeof TerminalControlSchema>;
+
+type LatencyReply = Extract<Control, { type: 'latency' }>;
+
+type Output = Exclude<Control, LatencyReply> | { type: 'output'; data: Uint8Array };
 
 /** The connection tab owns its attachment. Switching terminal/files never detaches SSH. */
 export function useSessionTransport(
@@ -21,6 +25,7 @@ export function useSessionTransport(
 		rendered = ref(false);
 	const connected = computed(() => attached.value && !sshLost.value);
 	const canInput = computed(() => connected.value && !terminalClosed.value && rendered.value);
+	const latency = ref<{ clientMs: number; sshMs: number | null }>();
 	let snapshot: Output | undefined;
 	let remoteGeneration = 0;
 	const listeners = new Set<(message: Output) => void>();
@@ -28,13 +33,36 @@ export function useSessionTransport(
 	let revision = 0;
 	let resuming = false;
 	let exhausted = false;
+	let probeSequence = 0;
+	let latencyProbe: { id: number; sentAt: number; timeout: ReturnType<typeof setTimeout> } | undefined;
 
 	const close = () => stream?.close();
 
+	function clearLatency() {
+		clearTimeout(latencyProbe?.timeout);
+		latencyProbe = undefined;
+		latency.value = undefined;
+	}
+
+	function measureLatency() {
+		if (signal.aborted || !attached.value || latencyProbe) return;
+		const id = ++probeSequence;
+		const sentAt = performance.now();
+		if (!stream?.send(JSON.stringify({ type: 'latency', probe: id }), false)) return;
+		latencyProbe = { id, sentAt, timeout: setTimeout(clearLatency, 5000) };
+	}
+
+	function acceptLatency(message: LatencyReply) {
+		if (!latencyProbe || message.probe !== latencyProbe.id) return;
+		const clientMs = Math.round(performance.now() - latencyProbe.sentAt);
+		clearTimeout(latencyProbe.timeout);
+		latencyProbe = undefined;
+		latency.value = { clientMs, sshMs: message.sshMs };
+	}
+
 	function connect() {
-		if (signal.aborted || stream) return;
+		if (signal.aborted || stream || (options && !options.canReconnect())) return;
 		resuming = options?.suspended() ?? false;
-		if (resuming && !options?.canReconnect()) return;
 		exhausted = false;
 		connecting.value = true;
 		const attempt = ++revision;
@@ -68,6 +96,7 @@ export function useSessionTransport(
 
 			onDisconnected() {
 				if (!isCurrent()) return;
+				clearLatency();
 				attached.value = false;
 				rendered.value = false;
 				snapshot = undefined;
@@ -76,7 +105,7 @@ export function useSessionTransport(
 
 			onMessage(_socket, event) {
 				if (!isCurrent()) return;
-				let message: Output;
+				let message: Output | LatencyReply;
 				try {
 					message =
 						event.data instanceof ArrayBuffer
@@ -85,7 +114,12 @@ export function useSessionTransport(
 				} catch {
 					return;
 				}
+				if (message.type === 'latency') {
+					acceptLatency(message);
+					return;
+				}
 				if (message.type === 'snapshot') {
+					clearLatency();
 					failures = 0;
 					snapshot = message;
 					rendered.value = false;
@@ -99,6 +133,7 @@ export function useSessionTransport(
 				}
 				if (message.type === 'closed') terminalClosed.value = true;
 				if (message.type === 'ssh-lost') {
+					clearLatency();
 					if (!sshLost.value) generation.value++;
 					snapshot = undefined;
 					rendered.value = false;
@@ -127,6 +162,7 @@ export function useSessionTransport(
 	}
 
 	function reset() {
+		clearLatency();
 		attached.value = false;
 		rendered.value = false;
 		snapshot = undefined;
@@ -147,6 +183,8 @@ export function useSessionTransport(
 		sshLost,
 		generation,
 		canInput,
+		latency,
+		measureLatency,
 		connect,
 		recover,
 

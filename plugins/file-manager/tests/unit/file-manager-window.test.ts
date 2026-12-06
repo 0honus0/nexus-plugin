@@ -12,20 +12,37 @@ function fixture() {
 	const opened = { result: { state: 'opened', session } };
 	const dial = vi.fn(async () => opened);
 	const release = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+	const list = vi.fn(async (_signal: AbortSignal | null | undefined) => ({ items: [session] }));
 	const report = vi.fn();
 	const pending = new AbortController();
 	const sockets: PluginWsClientOptions[] = [];
 
-	const json = async (_path: string, schema: z.ZodType, options: RequestInit) =>
-		schema.parse(options.method === 'DELETE' ? await release() : await dial());
+	const json = async (_path: string, schema: z.ZodType, options: RequestInit) => {
+		if (options.method === 'GET') return schema.parse(await list(options.signal));
+		return schema.parse(options.method === 'DELETE' ? await release() : await dial());
+	};
 
 	const request = vi.fn(
 		async (_path: string, _options: RequestInit) => new Response('hello', { headers: { 'content-length': '5' } }),
 	);
+	let resume: (() => void | Promise<void>) | undefined;
+	const lifecycle: PluginContextApi['app']['lifecycle'] = {
+		state: shallowRef({ foreground: true, online: true }),
+
+		onResume(listener, signal) {
+			resume = listener;
+
+			const stop = () => (resume = undefined);
+
+			signal?.addEventListener('abort', stop, { once: true });
+			return stop;
+		},
+	};
 	const ctx = {
 		signal: new AbortController().signal,
 		app: {
 			http: { json, request },
+			lifecycle,
 			log: { report },
 			ws: {
 				connect(path: string, options: PluginWsClientOptions) {
@@ -48,8 +65,84 @@ function fixture() {
 		sockets[0].onConnected?.(peer);
 	}
 
-	return { window, session, opened, dial, release, report, pending, sockets, request, preview, peer, connect };
+	return {
+		window,
+		session,
+		opened,
+		dial,
+		list,
+		release,
+		report,
+		pending,
+		sockets,
+		request,
+		preview,
+		peer,
+		connect,
+
+		resume: () => resume?.(),
+	};
 }
+
+it('reattaches a live SFTP session after a background disconnect', async () => {
+	const f = fixture();
+	try {
+		await f.connect();
+		f.sockets[0].onDisconnected?.(f.peer, new CloseEvent('close', { code: 1006 }));
+		await f.resume();
+		expect(f.sockets).toHaveLength(2);
+		f.sockets[1].onConnected?.(f.peer);
+		f.sockets[0].onDisconnected?.(f.peer, new CloseEvent('close', { code: 1006 }));
+		expect(f.window.get('tab')).toMatchObject({ state: 'connected', session: f.session });
+		expect(f.dial).toHaveBeenCalledOnce();
+		expect(f.release).not.toHaveBeenCalled();
+	} finally {
+		await f.window.dispose();
+	}
+});
+
+it('uses the latest SFTP session check when the browser returns twice', async () => {
+	const f = fixture();
+	const delayed = Promise.withResolvers<{ items: (typeof f.session)[] }>();
+	try {
+		await f.connect();
+		f.sockets[0].onDisconnected?.(f.peer, new CloseEvent('close', { code: 1006 }));
+		f.list.mockReturnValueOnce(delayed.promise);
+		const earlier = f.resume();
+		await f.resume();
+		expect(f.list).toHaveBeenCalledTimes(2);
+		expect(f.list.mock.calls[0][0]?.aborted).toBe(true);
+		expect(f.sockets).toHaveLength(2);
+		f.sockets[1].onConnected?.(f.peer);
+		delayed.resolve({ items: [] });
+		await earlier;
+		expect(f.window.get('tab')).toMatchObject({ state: 'connected', session: f.session });
+		expect(f.dial).toHaveBeenCalledOnce();
+		expect(f.release).not.toHaveBeenCalled();
+	} finally {
+		delayed.resolve({ items: [] });
+		await f.window.dispose();
+	}
+});
+
+it('reopens an expired SFTP session and preserves the tab directory', async () => {
+	const f = fixture();
+	try {
+		await f.connect();
+		f.window.get('tab')!.directory.value = '/last';
+		const replacement = { ...f.session, id: randomUUID() };
+		f.list.mockResolvedValueOnce({ items: [] });
+		f.dial.mockResolvedValueOnce({ result: { ...f.opened.result, session: replacement } });
+		await f.resume();
+		await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+		f.sockets[1].onConnected?.(f.peer);
+		expect(f.window.get('tab')).toMatchObject({ state: 'connected', session: replacement });
+		expect(f.window.get('tab')!.directory.value).toBe('/last');
+		expect(f.release).toHaveBeenCalledOnce();
+	} finally {
+		await f.window.dispose();
+	}
+});
 
 it('does not reopen a closed owner when the old session finishes releasing', async () => {
 	const f = fixture();

@@ -20,35 +20,26 @@
 		i18n: WorkspaceI18n;
 	}>();
 	const emit = defineEmits<{ attachment: [value: AttachmentStatus] }>();
+	const { lifecycle } = props.ctx.app;
+
+	const available = () => lifecycle.state.value.foreground && lifecycle.state.value.online;
+
+	const selected = () => props.active && props.view.state.value.mode !== 'minimized';
+
 	const transport = useSessionTransport(props.ctx, props.session.id, props.view.signal, {
 		suspended: () => props.session.state === 'suspended',
 
-		canReconnect: () => !props.session.markedForSuspend || !document.hidden,
+		canReconnect: () =>
+			lifecycle.state.value.online && (!props.session.markedForSuspend || lifecycle.state.value.foreground),
 	});
 
 	const recoverAttachment = () => {
-		if (props.active && !document.hidden && props.view.state.value.mode !== 'minimized') transport.recover();
+		if (selected() && available()) transport.recover();
 	};
 
-	document.addEventListener('visibilitychange', recoverAttachment);
-	window.addEventListener('pageshow', recoverAttachment);
-	window.addEventListener('online', recoverAttachment);
-	onScopeDispose(() => {
-		document.removeEventListener('visibilitychange', recoverAttachment);
-		window.removeEventListener('pageshow', recoverAttachment);
-		window.removeEventListener('online', recoverAttachment);
-	});
-	watch(
-		[() => props.active, () => props.session.state, () => props.view.state.value.mode, transport.attached],
-		recoverAttachment,
-	);
-	const recovery = useSshRecovery(
-		props.ctx,
-		props.session.id,
-		props.view.signal,
-		() => props.active && props.view.state.value.mode !== 'minimized',
-		transport,
-	);
+	onScopeDispose(lifecycle.onResume(recoverAttachment, props.view.signal));
+	watch([selected, () => props.session.state, transport.attached], recoverAttachment);
+	const recovery = useSshRecovery(props.ctx, props.session.id, props.view.signal, selected, transport, available);
 	const input = new TerminalInput(transport);
 	onScopeDispose(() => input.dispose());
 	let attached = false;

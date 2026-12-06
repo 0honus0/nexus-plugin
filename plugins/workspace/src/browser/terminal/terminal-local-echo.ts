@@ -7,6 +7,7 @@ const printable =
 	/^[\x20-\x7e\u3000\u3001-\u303f\u3041-\u3096\u30a0-\u30fa\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3\uff01-\uff60]+$/u;
 const secretPrompt =
 	/(?:password|passphrase|verification\s*code|one[- ]time|otp|token|密码|口令|验证码)[^\r\n]{0,120}[:：]\s*$/iu;
+const requiredSlowEchoes = 2;
 
 export function terminalTextWidth(text: string) {
 	return [...text].reduce(
@@ -31,6 +32,14 @@ export class TerminalLocalEcho {
 		private readonly now = () => performance.now(),
 	) {}
 
+	get automaticEnabled() {
+		return this.#slowSamples >= requiredSlowEchoes && !this.#secret && this.mode() === 'auto';
+	}
+
+	get predictionEnabled() {
+		return !this.#secret && (this.mode() === 'on' || this.automaticEnabled);
+	}
+
 	#clear() {
 		this.#pending = [];
 		this.#observed = false;
@@ -49,10 +58,7 @@ export class TerminalLocalEcho {
 			this.#clear();
 			return;
 		}
-		const predicted =
-			this.#observed &&
-			(this.mode() === 'on' || this.#slowSamples >= 2) &&
-			this.#pending.every((item) => item.predicted);
+		const predicted = this.#observed && this.predictionEnabled && this.#pending.every((item) => item.predicted);
 		this.#pending.push({ text, sentAt: this.now(), predicted });
 	}
 
@@ -77,14 +83,21 @@ export class TerminalLocalEcho {
 			if (!first.text) {
 				this.#pending.shift();
 				this.#observed = true;
-				this.#slowSamples = this.now() - first.sentAt >= 120 ? Math.min(2, this.#slowSamples + 1) : 0;
+				this.#slowSamples =
+					this.now() - first.sentAt >= 120 ? Math.min(requiredSlowEchoes, this.#slowSamples + 1) : 0;
 			}
 		}
 	}
 
 	text() {
-		if (this.#pending.some((item) => this.now() - item.sentAt > 2000)) this.#clear();
+		if (this.#pending.some((item) => this.now() - item.sentAt > 2000)) this.expire();
 		return this.#pending.every((item) => item.predicted) ? this.#pending.map((item) => item.text).join('') : '';
+	}
+
+	expire() {
+		// An idle prompt keeps its measured latency. The next keystroke still needs a confirmed echo.
+		if (this.#pending.length) this.#slowSamples = 0;
+		this.#clear();
 	}
 
 	reset() {

@@ -35,16 +35,40 @@ describe('predictive echo', () => {
 	it('automatically enables after two slow echoes and stops again on a fast connection', () => {
 		const { echo, advance } = fixture('auto');
 		for (const char of ['a', 'b']) {
+			expect(echo.automaticEnabled).toBe(false);
 			echo.input(char);
 			expect(echo.text()).toBe('');
 			advance(150);
 			echo.output(char);
 		}
+		expect(echo.automaticEnabled).toBe(true);
 		echo.input('c');
 		expect(echo.text()).toBe('c');
 		echo.output('c');
+		expect(echo.automaticEnabled).toBe(false);
 		echo.input('d');
 		expect(echo.text()).toBe('');
+	});
+
+	it('keeps the automatic decision while idle and clears it when an expected echo expires', () => {
+		const { echo, advance } = fixture('auto');
+		for (const char of ['a', 'b']) {
+			echo.input(char);
+			advance(150);
+			echo.output(char);
+		}
+		advance(2001);
+		echo.expire();
+		expect(echo.automaticEnabled).toBe(true);
+		echo.input('c');
+		expect(echo.text()).toBe('');
+		advance(150);
+		echo.output('c');
+		echo.input('d');
+		expect(echo.text()).toBe('d');
+		advance(2001);
+		expect(echo.text()).toBe('');
+		expect(echo.automaticEnabled).toBe(false);
 	});
 
 	it('does not draw newer predictions ahead of input still awaiting its first remote echo', () => {

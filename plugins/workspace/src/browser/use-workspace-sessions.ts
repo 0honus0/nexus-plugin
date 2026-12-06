@@ -43,9 +43,9 @@ export function useWorkspaceSessions(props: {
 	const tabIds = computed(() => new Set(tabs.value.map(({ id }) => id)));
 	const sessionsById = computed(() => new Map(sessions.value.map((session) => [session.id, session])));
 	const connectionsLoaded = computed(() => connections.value?.loaded.value ?? false);
-	const desktopAvailable = computed(() => connections.value?.desktopAvailable.value ?? false);
 	const connectionsReadFailed = ref(false);
 	let readConnections: (() => Promise<void>) | undefined;
+	let connectionsSignal: AbortSignal | undefined;
 	const confirmOpen = ref(false);
 	const suspendedClose = ref<SessionInfo>();
 	const removingSuspended = ref(false);
@@ -131,6 +131,7 @@ export function useWorkspaceSessions(props: {
 		function forgetConnection() {
 			if (connections.value !== client) return;
 			readConnections = undefined;
+			connectionsSignal = undefined;
 			connectionsReadFailed.value = false;
 			connections.value = undefined;
 		}
@@ -142,6 +143,7 @@ export function useWorkspaceSessions(props: {
 			readSignal.removeEventListener('abort', forgetConnection);
 			forgetConnection();
 		});
+		connectionsSignal = readSignal;
 		connections.value = client;
 		readConnections = async () => {
 			if (readSignal.aborted) return;
@@ -223,10 +225,9 @@ export function useWorkspaceSessions(props: {
 	});
 	const savedConnections = computed<Connection[]>(
 		() =>
-			connections.value?.catalog.value.connections.map((connection) => ({
-				...connection,
-				tags: [...connection.tags],
-			})) ?? [],
+			connections.value?.catalog.value.connections
+				.filter(({ type }) => type === 'ssh')
+				.map((connection) => ({ ...connection, tags: [...connection.tags] })) ?? [],
 	);
 	const markedSessions = computed(() => sessions.value.filter((s) => s.markedForSuspend));
 	const suspended = computed(() =>
@@ -236,18 +237,10 @@ export function useWorkspaceSessions(props: {
 		if (selected.value && !items.some((c) => c.id === selected.value)) cancelConnect();
 	});
 
-	async function manage() {
-		try {
-			await connections.value?.openManager();
-		} catch (e) {
-			report(e);
-		}
-	}
-
 	function start(id: string) {
 		if (connecting.value || closingWindow.value || suspending.value) return;
 		const connection = savedConnections.value.find((c) => c.id === id);
-		if (!connection || connection.type !== 'ssh') return;
+		if (!connection) return;
 		if (!connection.credentialId) {
 			void editCredential(id);
 			return;
@@ -258,15 +251,18 @@ export function useWorkspaceSessions(props: {
 	}
 
 	async function editCredential(connectionId: string) {
+		const connectionApi = connections.value;
+		const active = connectionsSignal;
+		if (!connectionApi || !active || active.aborted) return;
 		props.ctx.app.log.report({
 			level: 'warn',
 			code: 'WORKSPACE_CREDENTIAL_REQUIRED',
 			params: { connectionId },
 		});
 		try {
-			await connections.value?.openEditor({ connectionId, reason: 'credential-required' });
+			await connectionApi.openEditor(connectionId, active);
 		} catch (cause) {
-			report(cause);
+			if (!active.aborted) report(cause);
 		}
 	}
 
@@ -477,7 +473,6 @@ export function useWorkspaceSessions(props: {
 		connections,
 		credentials,
 		connectionsLoaded,
-		desktopAvailable,
 		connectionsReadFailed,
 		retryConnections,
 		savedConnections,
@@ -501,7 +496,6 @@ export function useWorkspaceSessions(props: {
 		host,
 		confirmOpen,
 		answer,
-		manage,
 		report,
 		start,
 		add,

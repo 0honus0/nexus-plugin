@@ -301,7 +301,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 
 	#attach(id: string, entry: FileWindowSession, session: FileSessionInfo): void {
 		entry.socket?.close(4000);
-		entry.state = 'opening';
+		entry.socket = undefined;
 		const socket = this.context.app.ws.connect('/file-session?sessionId=' + encodeURIComponent(session.id), {
 			signal: entry.signal,
 
@@ -314,6 +314,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			},
 		});
 		entry.socket = socket;
+		entry.state = 'opening';
 
 		const current = () => !entry.signal.aborted && this.#entries.get(id) === entry && entry.socket === socket;
 	}
@@ -343,6 +344,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			this.#files.dropClipboard(entry.session.id);
 			await this.#release(entry.session.id);
 		}
+		await entry.opening;
 	}
 
 	readonly dispose = (): Promise<void> => (this.#disposal ??= this.#dispose());

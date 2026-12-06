@@ -41,20 +41,11 @@
 	--ui-card-border: var(--ui-border-subtle, var(--ui-border));
 	min-height: 58px;
 }
-.workspace-connection-card[data-protocol='rdp'] {
-	--connection-tone: var(--ui-success);
-}
-.workspace-connection-card[data-protocol='vnc'] {
-	--connection-tone: var(--ui-app-cyan);
-	--connection-endpoint-accent: var(--ui-app-cyan, var(--ui-primary));
-}
 .workspace-home .workspace-connection-card:has(.ui-card__main:not(:disabled)):hover {
 	border-color: color-mix(in srgb, var(--connection-tone) 35%, var(--ui-border));
 	--ui-card-background: color-mix(in srgb, var(--connection-tone) 6%, var(--ui-surface));
 }
-.workspace-home:has(.workspace-connection-card[aria-busy='true'])
-	.workspace-connection-card[data-protocol='ssh']
-	> .ui-card__main:disabled {
+.workspace-home:has(.workspace-connection-card[aria-busy='true']) .workspace-connection-card > .ui-card__main:disabled {
 	opacity: 1;
 }
 .workspace-home .workspace-connection-card .ui-card__main {
@@ -223,7 +214,6 @@
 	outline-offset: -1px;
 }
 .workspace-inline-cred {
-	--ui-input-background: var(--ui-surface-elevated, var(--ui-surface));
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: 10px;

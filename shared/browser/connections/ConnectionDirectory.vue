@@ -1,19 +1,8 @@
 <script setup lang="ts">
 	import './connection-catalog.css';
 	import { computed, ref } from 'vue';
-	import {
-		CircleAlert,
-		FolderOpen,
-		LoaderCircle,
-		Monitor,
-		Plus,
-		ScreenShare,
-		Search,
-		Server,
-		X,
-		Zap,
-	} from '@lucide/vue';
-	import { UiButton, UiCard, UiInput, UiLoadingTiles, UiSelect } from 'nexus-terminal/browser/ui';
+	import { CircleAlert, FolderOpen, LoaderCircle, Plus, Search, Server, X, Zap } from '@lucide/vue';
+	import { UiButton, UiCard, UiInput, UiLoadingTiles } from 'nexus-terminal/browser/ui';
 	import { type Connection } from '@nexus-terminal/connections/connections-client-api';
 	import type { ConnectionViewText } from './connection-view-types.js';
 	import ConnectionEndpoint from './ConnectionEndpoint.vue';
@@ -22,7 +11,6 @@
 	const props = defineProps<{
 		connections: Connection[];
 		connectionsAvailable: boolean;
-		desktopAvailable: boolean;
 		connectionsLoaded: boolean;
 		connectionsReadFailed: boolean;
 		connecting: boolean;
@@ -34,13 +22,11 @@
 		connect: [id: string];
 		cancel: [];
 		create: [];
-		manage: [];
 		retry: [];
 	}>();
 	const { t, n } = props.i18n;
 	const createLabel = computed(() => t(props.filesOnly ? 'quickConnect.title' : 'addConnection'));
-	const search = ref(''),
-		type = ref('all');
+	const search = ref('');
 	const searchField = ref<HTMLElement>();
 	const query = computed(() => search.value.trim().toLocaleLowerCase());
 
@@ -49,27 +35,12 @@
 		searchField.value?.querySelector('input')?.focus();
 	}
 
-	const icons = { ssh: Server, rdp: Monitor, vnc: ScreenShare };
-	const typeOptions = computed(() => [
-		{ value: 'all', label: t('allTypes') },
-		...(['ssh', 'rdp', 'vnc'] as const).map((value) => ({
-			value,
-			label: t('connectionTypes.' + value),
-		})),
-	]);
-
 	const displayHost = (host: string) => (host.includes(':') && !host.startsWith('[') ? `[${host}]` : host);
 
 	const address = (connection: Connection) => `${displayHost(connection.host)}:${connection.port}`;
 
-	function cardDescription(connection: Connection): string {
-		const endpoint = address(connection);
-		return props.filesOnly ? endpoint : `${t('connectionTypes.' + connection.type)} ${endpoint}`;
-	}
-
-	function connectionWarning({ type, credentialId }: Connection): string | undefined {
-		if (type !== 'ssh' && !props.desktopAvailable) return t('unsupportedConnection');
-		if (type !== 'vnc' && !credentialId) return t('noCredential');
+	function connectionWarning({ credentialId }: Connection): string | undefined {
+		if (!credentialId) return t('noCredential');
 	}
 
 	function isOpening(connection: Connection): boolean {
@@ -85,11 +56,10 @@
 	const groups = computed(() => {
 		const visible = props.connections.filter(
 			(connection) =>
-				(type.value === 'all' || connection.type === type.value) &&
-				(!query.value ||
-					[connection.name, address(connection), ...connection.tags].some((value) =>
-						value.toLocaleLowerCase().includes(query.value),
-					)),
+				!query.value ||
+				[connection.name, address(connection), ...connection.tags].some((value) =>
+					value.toLocaleLowerCase().includes(query.value),
+				),
 		);
 		return groupConnections(
 			visible.sort((a, b) => a.name.localeCompare(b.name)),
@@ -127,21 +97,18 @@
 						</template>
 					</UiInput>
 				</div>
-				<div class="connection-directory-actions">
-					<UiSelect v-if="!filesOnly" v-model="type" :options="typeOptions" :aria-label="t('filterType')" />
-					<UiButton
-						class="connection-directory-add"
-						tone="primary"
-						appearance="soft"
-						icon-only
-						:disabled="!connectionsAvailable || connecting"
-						:aria-label="createLabel"
-						:title="createLabel"
-						@click="emit('create')"
-					>
-						<Plus :size="18" aria-hidden="true" />
-					</UiButton>
-				</div>
+				<UiButton
+					class="connection-directory-add"
+					tone="primary"
+					appearance="soft"
+					icon-only
+					:disabled="!connectionsAvailable || connecting"
+					:aria-label="createLabel"
+					:title="createLabel"
+					@click="emit('create')"
+				>
+					<Plus :size="18" aria-hidden="true" />
+				</UiButton>
 			</header>
 			<slot name="suspended" />
 			<div
@@ -170,30 +137,19 @@
 							v-for="connection in groups.get(tag)"
 							:key="connection.id"
 							class="workspace-connection-card"
-							:data-protocol="connection.type"
 							:title="connection.name"
-							:description="cardDescription(connection)"
+							:description="address(connection)"
 							:action-label="cardLabel(connection)"
 							:data-ui-tooltip="isOpening(connection) ? t('cancel') : connectionWarning(connection)"
-							:disabled="
-								connection.type === 'ssh' ? connecting && !isOpening(connection) : !desktopAvailable
-							"
+							:disabled="connecting && !isOpening(connection)"
 							:aria-busy="isOpening(connection)"
 							@select="isOpening(connection) ? emit('cancel') : emit('connect', connection.id)"
 						>
 							<template #icon>
-								<component
-									:is="filesOnly ? FolderOpen : icons[connection.type]"
-									:size="23"
-									aria-hidden="true"
-								/>
+								<component :is="filesOnly ? FolderOpen : Server" :size="23" aria-hidden="true" />
 							</template>
 							<template #description>
-								<ConnectionEndpoint
-									:host="displayHost(connection.host)"
-									:port="connection.port"
-									:protocol="filesOnly ? undefined : t('connectionTypes.' + connection.type)"
-								/>
+								<ConnectionEndpoint :host="displayHost(connection.host)" :port="connection.port" />
 							</template>
 							<template #title-end>
 								<LoaderCircle
@@ -252,14 +208,6 @@
 		--ui-button-height: 26px;
 		--ui-button-padding-inline: 0px;
 	}
-	.connection-directory-actions {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-	.connection-directory-actions > :deep([data-ui='select']) {
-		max-width: 180px;
-	}
 	.connection-directory-add {
 		--ui-button-radius: 10px;
 		--ui-button-background: color-mix(in srgb, var(--ui-primary) 10%, var(--ui-surface));
@@ -268,10 +216,5 @@
 		--ui-button-hover-background: color-mix(in srgb, var(--ui-primary) 17%, var(--ui-surface));
 		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 37%, var(--ui-border));
 		color: var(--ui-primary);
-	}
-	@container (max-width: 480px) {
-		.connection-directory-actions > :deep([data-ui='select']) {
-			max-width: 108px;
-		}
 	}
 </style>

@@ -7,11 +7,13 @@ import { useWorkspaceSessions } from '../src/browser/use-workspace-sessions';
 
 const lifecycle = { state: ref({ foreground: true, online: true }) };
 
-it('clears the Connections binding on abort before dependency cleanup', () => {
+it.each(['dependency', 'view'] as const)('cancels connection navigation on %s abort', (owner) => {
 	const dependency = new AbortController();
-	const connection = { id: 'fixture-connection', tags: ['fixture'] };
+	const view = new AbortController();
+	const connection = { id: randomUUID(), type: 'ssh', tags: ['fixture'] };
 	const loaded = ref(true);
 	const catalog = ref({ connections: [connection] });
+	const openEditor = vi.fn(async (_id: string, _signal: AbortSignal) => {});
 
 	function assertLive() {
 		dependency.signal.throwIfAborted();
@@ -29,6 +31,8 @@ it('clears the Connections binding on abort before dependency cleanup', () => {
 		},
 
 		async refresh() {},
+
+		openEditor,
 	};
 	const dispose = new Set<() => void>();
 	const scope = effectScope();
@@ -36,7 +40,7 @@ it('clears the Connections binding on abort before dependency cleanup', () => {
 		useWorkspaceSessions({
 			ctx: {
 				signal: new AbortController().signal,
-				app: { lifecycle, state: { subscribe: () => () => {} } },
+				app: { lifecycle, state: { subscribe: () => () => {} }, log: { report: vi.fn() } },
 
 				use(_selection: unknown, bind: (context: object) => void) {
 					bind({
@@ -48,7 +52,7 @@ it('clears the Connections binding on abort before dependency cleanup', () => {
 				},
 			} as unknown as PluginContextApi,
 			view: {
-				signal: new AbortController().signal,
+				signal: view.signal,
 
 				onBeforeClose: () => () => {},
 
@@ -60,7 +64,13 @@ it('clears the Connections binding on abort before dependency cleanup', () => {
 	try {
 		expect(model.connectionsLoaded.value).toBe(true);
 		expect(model.savedConnections.value).toEqual([connection]);
-		dependency.abort();
+		model.start(connection.id);
+		expect(openEditor).toHaveBeenCalledOnce();
+		const [id, signal] = openEditor.mock.calls[0]!;
+		expect(id).toBe(connection.id);
+		expect(signal.aborted).toBe(false);
+		(owner === 'dependency' ? dependency : view).abort();
+		expect(signal.aborted).toBe(true);
 		expect(model.connections.value).toBeUndefined();
 		expect(model.connectionsLoaded.value).toBe(false);
 		expect(model.savedConnections.value).toEqual([]);

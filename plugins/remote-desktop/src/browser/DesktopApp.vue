@@ -63,14 +63,8 @@
 		PluginWindowProps & {
 			connections: ConnectionsClientApi;
 			credentials: CredentialsClientApi;
-			request?: { id: string };
 		}
 	>();
-	const emit = defineEmits<{
-		requestHandled: [request: { id: string }];
-		targetChanged: [id: string | undefined];
-		creationChanged: [open: boolean];
-	}>();
 	const { t, n } = useI18n({ useScope: 'local', messages });
 	const viewport = ref<HTMLElement>();
 	const app = ref<HTMLElement>();
@@ -90,7 +84,6 @@
 	}
 	const connectionId = ref('');
 	const createOpen = ref(false);
-	watch(createOpen, (open) => emit('creationChanged', open), { flush: 'sync' });
 	const mode = ref<DesktopMode>('native');
 	const search = ref('');
 	const query = computed(() => search.value.trim().toLocaleLowerCase());
@@ -306,7 +299,6 @@
 		toolbarShown.value = false;
 		certificate.value = undefined;
 		state.value = next;
-		emit('targetChanged', undefined);
 		if (document.fullscreenElement === app.value) void document.exitFullscreen().catch(() => undefined);
 	}
 
@@ -332,7 +324,6 @@
 		const signal = AbortSignal.any([props.view.signal, controller.signal]);
 		const requested = initialDisplay(id);
 		sessionDisplay.value = requested;
-		emit('targetChanged', chosen.id);
 		try {
 			const { result } = await props.context.app.http.json('/sessions', DesktopSessionResponseSchema, {
 				method: 'POST',
@@ -551,23 +542,6 @@
 	function typeClipboardText(text: string): void {
 		peer?.sendText(text);
 	}
-
-	watch(
-		[() => props.request, catalog, modesReady, viewport],
-		([request, catalog, ready, surface]) => {
-			if (!request || !ready || !surface || props.view.signal.aborted) return;
-			if (!catalog.items.some(({ id }) => id === request.id)) {
-				if (!catalog.loaded) return;
-				emit('requestHandled', request);
-				showFailure('DESKTOP_CONNECTION_NOT_FOUND');
-				return;
-			}
-			emit('requestHandled', request);
-			if (request.id === connectionId.value && (attempt || certificate.value)) return;
-			void start(request.id);
-		},
-		{ immediate: true, flush: 'post' },
-	);
 
 	watch(connections, (items) => {
 		if (connectionId.value && catalog.value.loaded && !items.some(({ id }) => id === connectionId.value)) {
@@ -873,7 +847,6 @@
 										<ConnectionEndpoint
 											:host="displayHost(connection.host)"
 											:port="connection.port"
-											:protocol="connection.type.toUpperCase()"
 										/>
 									</span>
 									<span class="remote-desktop-target__action" aria-hidden="true">

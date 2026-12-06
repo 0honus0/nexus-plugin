@@ -5,7 +5,6 @@ import type { ConnectionViewText } from './connection-view-types.js';
 declare const ConnectionDirectory: DefineComponent<{
 	connections: Connection[];
 	connectionsAvailable: boolean;
-	desktopAvailable: boolean;
 	connectionsLoaded: boolean;
 	connectionsReadFailed: boolean;
 	connecting: boolean;
@@ -15,7 +14,6 @@ declare const ConnectionDirectory: DefineComponent<{
 	onConnect?: (id: string) => void;
 	onCancel?: () => void;
 	onCreate?: () => void;
-	onManage?: () => void;
 	onRetry?: () => void;
 }>;
 

@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { expect } from '@playwright/test';
-import { extendPluginActivation } from '../../test/tests/browser-checks.js';
 import { startBrowser } from '../../test/tests/browser-session.js';
-import { manager as packageManager, pluginFixture, startHost } from '../../test/tests/host.js';
+import { pluginFixture, reload, startHost } from '../../test/tests/host.js';
 import { ConnectionCatalogSchema } from '../../connections/src/shared/connection-types.js';
 import { CredentialSchema } from '../../credentials/src/shared/credentials-types.js';
 import { DesktopSessionInputSchema } from '../src/shared/desktop-session.js';
@@ -12,7 +11,7 @@ const pluginId = '@nexus-terminal/remote-desktop';
 const base = '/api/plugins/' + encodeURIComponent(pluginId);
 const connections = '/api/plugins/' + encodeURIComponent('@nexus-terminal/connections');
 
-test('packaged desktop registers a launcher and opens the saved VNC profile', { timeout: 45_000 }, async () => {
+test('packaged Remote Desktop opens a saved VNC profile from its connection list', { timeout: 45_000 }, async () => {
 	await using resources = new AsyncDisposableStack();
 	const host = await startHost(resources, pluginId, [
 		pluginFixture(new URL('../../ssh/', import.meta.url), '@nexus-terminal/ssh'),
@@ -24,28 +23,6 @@ test('packaged desktop registers a launcher and opens the saved VNC profile', { 
 
 	const browser = await startBrowser(resources, host.origin, { locale: 'en-US', reducedMotion: 'reduce' });
 	const { page, origin: url } = browser;
-	await extendPluginActivation(
-		page,
-		pluginId,
-		`
-			context.use({ connections: ['@nexus-terminal/connections', 'connections'] }, ({ plugin, signal }) => {
-				window.addEventListener('open-fixture-desktop', (event) => plugin.connections.openDesktop(event.detail), { signal });
-			});
-			const cancel = context.use({ connections: ['@nexus-terminal/connections', 'connections'] }, ({ plugin, onDispose }) => {
-				const probe = (id) => { document.documentElement.dataset.desktopProbe = id; };
-				const first = plugin.connections.registerDesktopOpener(probe);
-				const last = plugin.connections.registerDesktopOpener(probe);
-				first();
-				first();
-				document.documentElement.dataset.desktopProbe = 'ready';
-				onDispose(() => {
-					last();
-					delete document.documentElement.dataset.desktopProbe;
-				});
-			});
-			window.addEventListener('cancel-desktop-probe', cancel, { once: true, signal: context.signal });
-		`,
-	);
 	const viewFailures: string[] = [];
 	page.on('console', (message) => {
 		if (message.text().includes('PLUGIN_VIEW_FAILED')) viewFailures.push(message.text());
@@ -54,7 +31,10 @@ test('packaged desktop registers a launcher and opens the saved VNC profile', { 
 	await page.getByRole('textbox', { name: 'Username' }).fill('owner');
 	await page.locator('input[type=password]').fill('sdk-fixture-password');
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-	await page.getByRole('button', { name: 'Remote Desktop', exact: true }).click();
+	const launcher = page
+		.getByRole('button', { name: 'Remote Desktop', exact: true })
+		.and(page.locator('button:not([aria-busy="true"])'));
+	await launcher.click();
 	const desktop = page.getByRole('region', { name: 'Remote Desktop', exact: true });
 	const add = desktop.getByRole('button', { name: 'Add connection', exact: true });
 	await add.click();
@@ -98,25 +78,13 @@ test('packaged desktop registers a launcher and opens the saved VNC profile', { 
 	await host.json(connections + '/connections/' + id, { connection: { ...input, tags: ['Review'] } }, 'PUT');
 	await expect(add).toHaveCount(0);
 
-	async function launch() {
-		await page.evaluate(
-			(id) => window.dispatchEvent(new CustomEvent('open-fixture-desktop', { detail: id })),
-			profile.id,
-		);
-	}
-
-	const html = page.locator('html');
-	await expect(html).toHaveAttribute('data-desktop-probe', 'ready');
-	await launch();
-	await expect(html).toHaveAttribute('data-desktop-probe', profile.id);
-	await page.evaluate(() => window.dispatchEvent(new Event('cancel-desktop-probe')));
-	await expect(html).not.toHaveAttribute('data-desktop-probe');
 	await page.clock.install();
 	const requested: unknown[] = [];
 	await page.route('**' + base + '/sessions', (route) => {
 		requested.push(route.request().postDataJSON());
 	});
-	await launch();
+	const connect = desktop.getByRole('button', { name: 'Connect to ' + profile.name, exact: true });
+	await connect.click();
 	const card = desktop.locator('.remote-desktop-target');
 	const cancel = desktop.getByRole('button', { name: 'Cancel connection to ' + profile.name, exact: true });
 	await expect(cancel).toHaveAttribute('aria-busy', 'true');
@@ -129,7 +97,6 @@ test('packaged desktop registers a launcher and opens the saved VNC profile', { 
 	await page.clock.fastForward(25_001);
 	const toast = page.locator('[data-ui="toast"]').filter({ hasText: 'did not respond in time' });
 	await expect(toast).toBeVisible();
-	const connect = desktop.getByRole('button', { name: 'Connect to ' + profile.name, exact: true });
 	await expect(connect).toBeEnabled();
 	assert.deepEqual(await card.boundingBox(), pendingBounds);
 	await toast.locator('.ui-toast__close').click();
@@ -189,15 +156,12 @@ test('packaged desktop registers a launcher and opens the saved VNC profile', { 
 	assert.deepEqual(DesktopSessionInputSchema.parse(requested[1]).display, savedDisplay);
 	await cancel.click();
 	await expect(connect).toBeEnabled();
-	const impact = (await host.json(
-		packageManager + '/plugins/' + encodeURIComponent(pluginId) + '/runtime-impact',
-	)) as {
-		revision: string;
-	};
-	await host.operation(packageManager + '/reload', { pluginId, impactRevision: impact.revision });
+	await reload(host, pluginId);
 	await expect(desktop).toHaveCount(0);
-	await expect(html).toHaveAttribute('data-desktop-probe', 'ready');
-	await launch();
-	await expect(html).toHaveAttribute('data-desktop-probe', profile.id);
+	await launcher.click();
+	await connect.click();
+	await expect.poll(() => requested.length).toBe(3);
+	assert.equal(DesktopSessionInputSchema.parse(requested[2]).connectionId, profile.id);
+	await cancel.click();
 	assert.deepEqual(viewFailures, []);
 });

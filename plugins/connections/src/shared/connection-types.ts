@@ -71,10 +71,3 @@ export const ConnectionCatalogSchema = z.object({
 export type ConnectionCatalog = z.infer<typeof ConnectionCatalogSchema>;
 
 export const ConnectionsRevisionSchema = z.strictObject({ revision: z.int().nonnegative() });
-
-export const ConnectionEditorRequestSchema = z.strictObject({
-	connectionId: z.uuid(),
-	reason: z.enum(['credential-required']).optional(),
-});
-
-export type ConnectionEditorRequest = z.infer<typeof ConnectionEditorRequestSchema>;

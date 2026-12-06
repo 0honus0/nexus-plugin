@@ -179,7 +179,6 @@
 			v-show="active === 'home'"
 			:connections="saved"
 			:connections-available="!!connections"
-			:desktop-available="false"
 			:connections-loaded="connections?.loaded.value ?? false"
 			:connections-read-failed="failed"
 			:connecting="opening?.state === 'opening'"
@@ -189,7 +188,6 @@
 			@connect="connect($event)"
 			@cancel="cancelOpening"
 			@create="createOpen = true"
-			@manage="connections?.openManager()"
 			@retry="refresh"
 		/>
 		<UiTransition preset="fade" :appear="false">

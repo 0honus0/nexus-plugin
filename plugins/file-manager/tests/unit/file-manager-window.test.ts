@@ -16,6 +16,10 @@ function fixture() {
 	const report = vi.fn();
 	const pending = new AbortController();
 	const sockets: PluginWsClientOptions[] = [];
+	const connectSocket = vi.fn((path: string, options: PluginWsClientOptions) => {
+		if (path.startsWith('/file-session?')) sockets.push(options);
+		return { close: vi.fn() };
+	});
 
 	const json = async (_path: string, schema: z.ZodType, options: RequestInit) => {
 		if (options.method === 'GET') return schema.parse(await list(options.signal));
@@ -44,12 +48,7 @@ function fixture() {
 			http: { json, request },
 			lifecycle,
 			log: { report },
-			ws: {
-				connect(path: string, options: PluginWsClientOptions) {
-					if (path.startsWith('/file-session?')) sockets.push(options);
-					return { close: vi.fn() };
-				},
-			},
+			ws: { connect: connectSocket },
 		},
 	} as unknown as PluginContextApi;
 	const view = { signal: new AbortController().signal } as PluginWindowApi;
@@ -79,6 +78,7 @@ function fixture() {
 		preview,
 		peer,
 		connect,
+		connectSocket,
 
 		resume: () => resume?.(),
 	};
@@ -121,6 +121,47 @@ it('uses the latest SFTP session check when the browser returns twice', async ()
 		expect(f.release).not.toHaveBeenCalled();
 	} finally {
 		delayed.resolve({ items: [] });
+		await f.window.dispose();
+	}
+});
+
+it('keeps a session retryable if attaching its socket on resume throws', async () => {
+	const f = fixture();
+	try {
+		await f.connect();
+		f.sockets[0].onDisconnected?.(f.peer, new CloseEvent('close', { code: 1006 }));
+		f.connectSocket.mockImplementationOnce(() => {
+			throw new Error('socket unavailable');
+		});
+		await expect(f.resume()).rejects.toThrow('socket unavailable');
+		expect(f.window.get('tab')).toMatchObject({ state: 'disconnected', session: f.session });
+		await f.resume();
+		f.sockets[1].onConnected?.(f.peer);
+		expect(f.window.get('tab')).toMatchObject({ state: 'connected', session: f.session });
+		expect(f.dial).toHaveBeenCalledOnce();
+	} finally {
+		await f.window.dispose();
+	}
+});
+
+it('waits for the failed attachment to release its session before retrying', async () => {
+	const f = fixture();
+	const releasing = Promise.withResolvers<void>();
+	try {
+		f.release.mockReturnValueOnce(releasing.promise);
+		f.connectSocket.mockImplementationOnce(() => {
+			throw new Error('socket unavailable');
+		});
+		f.window.openSession('tab', f.session.connectionId);
+		await vi.waitFor(() => expect(f.release).toHaveBeenCalledOnce());
+		const retry = f.window.retry('tab');
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(f.dial).toHaveBeenCalledOnce();
+		releasing.resolve();
+		await retry;
+		expect(f.dial).toHaveBeenCalledTimes(2);
+	} finally {
+		releasing.resolve();
 		await f.window.dispose();
 	}
 });

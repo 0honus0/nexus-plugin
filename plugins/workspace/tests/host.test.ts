@@ -112,6 +112,17 @@ async function runWorkspace() {
 		'POST',
 		201,
 	);
+	for (const [type, port] of [
+		['rdp', 3389],
+		['vnc', 5900],
+	] as const) {
+		await host.json(
+			resource('connections') + '/connections',
+			{ connection: { name: `${type.toUpperCase()} fixture`, host: 'desktop.test', port, type } },
+			'POST',
+			201,
+		);
+	}
 
 	expect(await host.json(base + '/layouts/compact')).toEqual({ layout: null });
 	expect(await host.json(base + '/catalog')).toMatchObject({ commands: [], themes: [] });
@@ -245,6 +256,8 @@ async function runWorkspace() {
 	catalogAvailable = true;
 	await workspace.getByRole('button', { name: 'Retry', exact: true }).click();
 	await browserExpect(workspace.getByText('Workspace test SSH', { exact: true })).toBeVisible();
+	await browserExpect(workspace.getByText('RDP fixture', { exact: true })).toHaveCount(0);
+	await browserExpect(workspace.getByText('VNC fixture', { exact: true })).toHaveCount(0);
 	await workspace.getByRole('button', { name: 'Add connection', exact: true }).click();
 	const connectionDialog = page.getByRole('dialog', { name: 'Add SSH connection' });
 	const commandInput = connectionDialog.getByRole('textbox', { name: 'Auto parse' });
@@ -282,14 +295,12 @@ async function runWorkspace() {
 	await groupHeading.click();
 
 	const toolbar = workspace.locator('.connection-directory-toolbar');
-	const actions = toolbar.locator('.connection-directory-actions');
+	await browserExpect(toolbar.getByRole('combobox')).toHaveCount(0);
 	const inputBounds = await toolbar.locator('[data-ui="input"]').boundingBox();
-	const selectBounds = await actions.locator('[data-ui="select"]').boundingBox();
-	const addBounds = await actions.getByRole('button', { name: 'Add connection', exact: true }).boundingBox();
-	expect(inputBounds!.height).toBe(selectBounds!.height);
+	const addBounds = await addConnection.boundingBox();
 	expect(addBounds!.height).toBe(inputBounds!.height);
 	expect(addBounds!.y).toBe(inputBounds!.y);
-	expect(addBounds!.x).toBeGreaterThanOrEqual(selectBounds!.x + selectBounds!.width);
+	expect(addBounds!.x).toBeGreaterThanOrEqual(inputBounds!.x + inputBounds!.width);
 
 	const refused = page.waitForResponse(
 		(response) => new URL(response.url()).pathname === base + '/sessions' && response.status() === 502,

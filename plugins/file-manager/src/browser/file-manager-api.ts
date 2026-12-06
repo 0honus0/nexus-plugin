@@ -23,8 +23,8 @@ export interface FileManagerWindowApi {
 }
 
 export interface FileManagerApi {
-	/** A consumer passes the scope of its service binding. A standalone window owns its own binding. */
-	bindWindow(view: PluginWindowApi, owner?: PluginScopeApi): FileManagerWindowApi;
+	/** Bind to the consumer's service scope. A standalone window passes its own view as the owner. */
+	bindWindow(view: PluginWindowApi, owner: PluginScopeApi): FileManagerWindowApi;
 }
 
 declare module 'nexus-terminal/browser' {

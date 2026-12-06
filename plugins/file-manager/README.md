@@ -5,7 +5,7 @@
 ## 设计
 
 - 通过连接管理按保存的档案建立独立 SSH/SFTP 会话。文件管理器负责文件请求、传输和会话释放，文件操作与终端的 PTY 独立运行。 [会话服务](src/node/file-manager-service.ts)
-- `FileManagerApi.bindWindow` 提供文件列表、传输中心、会话控制和待完成的文件操作状态。独立窗口和嵌入面板共享预览、收藏与传输逻辑。 [浏览器契约](src/browser/file-manager-api.ts)
+- `FileManagerApi.bindWindow(view, owner)` 提供文件列表、传输中心、会话控制和待完成的文件操作状态。嵌入面板传入服务绑定作用域，独立窗口使用自己的视图作为所有者。 [浏览器契约](src/browser/file-manager-api.ts)
 - 由 `ctx.app.lifecycle` 通知恢复时机。回到前台且联网后检查已打开的 SFTP 会话，接回仍存活的会话，已过期的按原连接档案重新建立。恢复后刷新所在目录，保留当前路径。指纹变化时仍需确认。
 - 按文件名选择预览器。文本由 Monaco 编辑，`jschardet` 辅助推断编码，`iconv-lite` 处理相应编码的解码和写回。预览器可用新窗口打开文件，或在已有窗口里追加标签。
 

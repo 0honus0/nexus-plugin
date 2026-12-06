@@ -4,7 +4,7 @@
 
 ## 设计
 
-- 浏览器服务提供共享目录、连接编辑器、连接测试和远程桌面启动入口。远程桌面插件注册实际的窗口打开操作。 [浏览器契约](src/browser/connections-client-contract.ts)
+- 浏览器服务提供共享目录、创建档案和按档案 ID 打开连接编辑器。打开编辑器的请求随调用方作用域取消。 [浏览器契约](src/browser/connections-client-contract.ts)
 - 后端通过认证管理解析凭据，按档案拨号并核验 SSH 目标与跳板的主机密钥。拨号成功后将连接交给调用方管理。 [后端契约](src/node/connections-contract.ts)
 
 ## 功能

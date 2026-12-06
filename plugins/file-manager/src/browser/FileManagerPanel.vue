@@ -17,7 +17,7 @@
 		scale?: number;
 		terminalDirectory?: FileTerminalDirectoryApi;
 	}>();
-	const emit = defineEmits<{ fileOpened: []; scale: [value: number] }>();
+	const emit = defineEmits<{ scale: [value: number] }>();
 	const entry = computed(() => props.window.get(props.ownerId));
 	const { t } = props.i18n;
 </script>
@@ -37,7 +37,6 @@
 		:terminal-directory="terminalDirectory"
 		:enabled="active"
 		connected
-		@file-opened="emit('fileOpened')"
 		@scale="emit('scale', $event)"
 	/>
 	<div v-else-if="active" class="file-manager-panel-state">

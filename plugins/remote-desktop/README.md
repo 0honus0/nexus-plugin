@@ -1,10 +1,10 @@
 # Nexus Remote Desktop
 
-Open saved RDP and VNC connections from Remote Desktop or Workspace. Connection Management owns the saved profiles.
+Open Remote Desktop to connect to a saved RDP or VNC profile. Connection Management owns the saved profiles.
 
 ## Design
 
-The browser registers a desktop opener with Connection Management and brings an existing window for the same target into focus. The Node.js service resolves the profile and its credentials, verifies RDP certificate trust and issues a short-lived ticket for the desktop WebSocket. [Connection Management](../connections/README.md) · [Credentials](../credentials/README.md) · [Session service](src/node/desktop-service.ts)
+The browser reads the saved profiles from Connection Management. The Node.js service resolves the profile and its credentials, verifies RDP certificate trust and issues a short-lived ticket for the desktop WebSocket. [Connection Management](../connections/README.md) · [Credentials](../credentials/README.md) · [Session service](src/node/desktop-service.ts)
 
 - **Native** uses IronRDP WebAssembly for RDP and noVNC for VNC. Nexus forwards the protocol to the browser and delivers session credentials over the signed-in connection. Use HTTPS when deploying the host.
 - **Guacamole** uses guacd to connect to the target. Nexus passes credentials to guacd on the server and gives the browser a short-lived session ticket.

@@ -1,6 +1,6 @@
 import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 import { PluginHttpError, type PluginContextApi, type PluginViewApi } from 'nexus-terminal/browser';
-import { computed, readonly, ref, shallowReactive, shallowReadonly, shallowRef } from 'vue';
+import { readonly, ref, shallowReadonly, shallowRef } from 'vue';
 import { z } from 'zod';
 import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
 import {
@@ -9,19 +9,21 @@ import {
 	type ConnectionTestInput,
 } from '../shared/connection-http-types.js';
 import {
-	ConnectionEditorRequestSchema,
 	ConnectionInputSchema,
 	ConnectionSchema,
 	ConnectionsRevisionSchema,
 	type Connection,
 	type ConnectionCatalog,
 	type ConnectionInput,
-	type ConnectionEditorRequest,
 } from '../shared/connection-types.js';
 import type { ConnectionTestResult } from '../shared/ssh-route-types.js';
 
 import type { ConnectionCreateOptions, ConnectionsClientApi } from './connections-client-contract.js';
 import { testFailureCode } from './messages.js';
+
+interface ConnectionEditorRequest {
+	readonly connectionId: string;
+}
 
 export class ConnectionsClient implements ConnectionsClientApi {
 	readonly #catalog = shallowRef<ConnectionCatalog>({ connections: [], tags: [] });
@@ -29,14 +31,11 @@ export class ConnectionsClient implements ConnectionsClientApi {
 	readonly #loaded = ref(false);
 	readonly #credentials = shallowRef<CredentialsClientApi>();
 	readonly #editor = shallowRef<ConnectionEditorRequest>();
-	readonly #desktopOpeners = shallowReactive(new Set<{ open: (id: string) => void }>());
-	readonly #desktopOpener = computed(() => [...this.#desktopOpeners].at(-1)?.open);
 	readonly catalog = shallowReadonly(this.#catalog);
 	readonly loaded = readonly(this.#loaded);
 	readonly requests = readonly(this.#requests);
 	readonly credentials = shallowReadonly(this.#credentials);
 	readonly editorRequest = shallowReadonly(this.#editor);
-	readonly desktopAvailable = computed(() => !!this.#desktopOpener.value);
 	#subscribed = false;
 	#reading: Promise<void> | undefined;
 	#revision: number | undefined;
@@ -60,32 +59,19 @@ export class ConnectionsClient implements ConnectionsClientApi {
 		this.#context.app.windows.open('main');
 	}
 
-	openDesktop(id: string): void {
-		this.#context.signal.throwIfAborted();
-		this.#desktopOpener.value?.(id);
-	}
-
-	registerDesktopOpener(open: (id: string) => void): () => void {
-		this.#context.signal.throwIfAborted();
-		const registration = { open };
-		this.#desktopOpeners.add(registration);
-		return () => {
-			this.#desktopOpeners.delete(registration);
-		};
-	}
-
-	async openEditor(input: ConnectionEditorRequest, signal?: AbortSignal): Promise<void> {
-		const request = ConnectionEditorRequestSchema.parse(input);
+	async openEditor(connectionId: string, signal: AbortSignal): Promise<void> {
+		const id = ConnectionSchema.shape.id.parse(connectionId);
+		signal.throwIfAborted();
 		const navigation = ++this.#navigation;
 		await this.refresh(signal);
 		this.#context.signal.throwIfAborted();
-		signal?.throwIfAborted();
+		signal.throwIfAborted();
 		if (navigation !== this.#navigation) return;
-		if (!this.#catalog.value.connections.some(({ id }) => id === request.connectionId))
+		if (!this.#catalog.value.connections.some((connection) => connection.id === id))
 			throw new Error('CONNECTIONS_NOT_FOUND');
 
 		const previous = this.#editor.value;
-		this.#editor.value = request;
+		this.#editor.value = { connectionId: id };
 		try {
 			this.openManager();
 		} catch (cause) {

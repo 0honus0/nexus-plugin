@@ -122,9 +122,11 @@
 		display: grid;
 	}
 	.theme-editor__row {
+		--ui-form-label-basis: 0%;
 		--ui-form-control-width: clamp(104px, 27vw, 132px);
 		flex-wrap: nowrap;
 		gap: 8px;
+		overflow-wrap: anywhere;
 	}
 	.theme-editor__row:not(.theme-editor__mode) {
 		min-height: 50px;
@@ -132,10 +134,6 @@
 	}
 	.theme-editor__row + .theme-editor__row {
 		border-block-start: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
-	}
-	.theme-editor__row :deep(.ui-form-row__body) {
-		flex: 1;
-		overflow-wrap: anywhere;
 	}
 	.theme-editor__mode {
 		--ui-form-control-width: 108px;

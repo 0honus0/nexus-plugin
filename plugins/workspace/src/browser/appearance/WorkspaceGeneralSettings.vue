@@ -49,14 +49,12 @@
 		gap: 0;
 	}
 	.workspace-general-panel .workspace-general-row {
+		--ui-form-label-basis: 0%;
 		--ui-form-control-width: 88px;
 		min-block-size: 56px;
 		padding-block: 8px;
 		flex-wrap: nowrap;
 		gap: 10px;
-	}
-	.workspace-general-row :deep(.ui-form-row__body) {
-		flex: 1;
 		overflow-wrap: anywhere;
 	}
 	.workspace-general-row + .workspace-general-row {

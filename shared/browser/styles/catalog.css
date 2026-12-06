@@ -22,36 +22,12 @@
 	background: var(--ui-surface);
 }
 
-.plugin-catalog__identity,
 .plugin-catalog__actions,
 .plugin-catalog__tools {
 	display: flex;
 	align-items: center;
 	gap: 8px;
 	min-width: 0;
-}
-
-.plugin-catalog__identity {
-	grid-area: 1 / 1;
-}
-
-.plugin-catalog__identity h2 {
-	margin: 0;
-	font-size: 16px;
-	font-weight: 520;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-
-.plugin-catalog__count {
-	flex: none;
-	padding: 1px 6px;
-	border-radius: 5px;
-	background: color-mix(in srgb, var(--ui-muted) 10%, transparent);
-	color: var(--ui-muted);
-	font-size: 12px;
-	font-variant-numeric: tabular-nums;
 }
 
 .plugin-catalog__actions {

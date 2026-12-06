@@ -1,41 +1,24 @@
 <script setup lang="ts">
-	defineProps<{ host: string; port: number; protocol?: string }>();
+	defineProps<{ host: string; port: number }>();
 </script>
 
 <template>
-	<span class="connection-endpoint">
-		<span v-if="protocol" class="connection-endpoint__protocol">{{ protocol }}</span>
-		<bdi class="connection-endpoint__address" dir="ltr" :title="`${host}:${port}`">
-			<span class="connection-endpoint__host">{{ host }}</span><span class="connection-endpoint__port"
-				>:{{ port }}</span
-			>
-		</bdi>
-	</span>
+	<bdi class="connection-endpoint__address" dir="ltr" :title="`${host}:${port}`">
+		<span class="connection-endpoint__host">{{ host }}</span><span class="connection-endpoint__port"
+			>:{{ port }}</span
+		>
+	</bdi>
 </template>
 
 <style scoped>
-	.connection-endpoint {
-		display: flex;
-		align-items: baseline;
-		min-width: 0;
-		gap: 7px;
-		font-family: var(--ui-font-family, system-ui, sans-serif);
-		font-size: 12px;
-		font-variant-numeric: normal;
-		line-height: normal;
-		color: var(--ui-muted);
-	}
-	.connection-endpoint__protocol {
-		flex: none;
-		color: var(--connection-endpoint-accent, var(--ui-app-blue, var(--ui-primary)));
-		font-size: 10px;
-		font-weight: 700;
-		letter-spacing: 0.035em;
-	}
 	.connection-endpoint__address {
 		display: flex;
 		min-width: 0;
+		font-family: var(--ui-font-family, system-ui, sans-serif);
+		font-size: 12px;
 		font-variant-numeric: tabular-nums;
+		line-height: normal;
+		color: var(--ui-muted);
 		white-space: nowrap;
 	}
 	.connection-endpoint__host {

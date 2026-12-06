@@ -54,7 +54,6 @@
 		connections,
 		credentials,
 		connectionsLoaded,
-		desktopAvailable,
 		connectionsReadFailed,
 		retryConnections,
 		savedConnections,
@@ -78,7 +77,6 @@
 		host,
 		confirmOpen,
 		answer,
-		manage,
 		report,
 		start,
 		add,
@@ -163,18 +161,6 @@
 			report(cause);
 		} finally {
 			renaming.value = false;
-		}
-	}
-
-	function openConnection(id: string): void {
-		if (savedConnections.value.find((item) => item.id === id)?.type === 'ssh') {
-			start(id);
-			return;
-		}
-		try {
-			connections.value?.openDesktop(id);
-		} catch (cause) {
-			report(cause);
 		}
 	}
 
@@ -297,16 +283,14 @@
 			v-show="active === 'home'"
 			:connections="savedConnections"
 			:connections-available="!!connections"
-			:desktop-available="desktopAvailable"
 			:connections-loaded="connectionsLoaded"
 			:connections-read-failed="connectionsReadFailed"
 			:selected="selected"
 			:connecting="connecting"
 			:i18n="i18n"
-			@connect="openConnection"
+			@connect="start"
 			@cancel="cancelConnect"
 			@create="openCreate"
-			@manage="manage"
 			@retry="retryConnections"
 		>
 			<template #suspended>

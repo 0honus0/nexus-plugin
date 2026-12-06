@@ -73,7 +73,7 @@
 		scale?: number;
 		filesOnly?: boolean;
 	}>();
-	const emit = defineEmits<{ fileOpened: []; scale: [value: number] }>();
+	const emit = defineEmits<{ scale: [value: number] }>();
 	const { t } = props.i18n;
 	const listNavigation = useTemplateRef<FileManagerListNavigation>('fileList');
 	const lifetime = new AbortController();
@@ -425,8 +425,7 @@
 		if (entry.kind !== 'file' || !props.enabled || !loaded.value || directoryChanging.value || signal.aborted)
 			return;
 		try {
-			const opened = props.manager.openFile(props.ownerId, props.sessionId, entry, mode);
-			if (opened) emit('fileOpened');
+			props.manager.openFile(props.ownerId, props.sessionId, entry, mode);
 		} catch (cause) {
 			client.report(cause);
 		}

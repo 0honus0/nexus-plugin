@@ -80,7 +80,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 		},
 	);
 	const api = {
-		bindWindow(view: PluginWindowApi, owner: PluginScopeApi = view) {
+		bindWindow(view: PluginWindowApi, owner: PluginScopeApi) {
 			const window = new FileManagerWindow(context, view, owner.signal, preferences, openFile, connections);
 			const removePluginCleanup = context.onDispose(dispose);
 			const removeViewCleanup = view.onDispose(dispose);
@@ -107,7 +107,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			if (!batch) {
 				const { locale } = useI18n({ useScope: 'global' });
 				const i18n = new FileManagerI18n(locale);
-				const files = api.bindWindow(view);
+				const files = api.bindWindow(view, view);
 				onScopeDispose(i18n.dispose);
 				return () =>
 					h(FileManagerApp, {

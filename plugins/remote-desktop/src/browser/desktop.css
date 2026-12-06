@@ -256,7 +256,6 @@
 
 .remote-desktop-target.ui-action-card {
 	--_target-accent: var(--ui-app-blue, var(--ui-primary));
-	--connection-endpoint-accent: var(--_target-accent);
 	--ui-action-card-text: var(--ui-text);
 	--ui-action-card-background: var(--ui-surface);
 	--ui-action-card-radius: 13px;
@@ -370,7 +369,6 @@
 }
 
 .remote-desktop-create__login {
-	--ui-input-background: var(--ui-surface-elevated, var(--ui-surface));
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: 10px;

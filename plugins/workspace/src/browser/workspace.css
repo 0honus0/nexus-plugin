@@ -12,11 +12,6 @@
 	flex-direction: column;
 	min-height: 0;
 }
-.workspace-actions {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-}
 .workspace-terminal {
 	touch-action: none;
 	position: absolute;
@@ -86,18 +81,6 @@
 }
 .workspace-tab-panel {
 	outline: none;
-}
-.workspace-session-toolbar {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-	padding: 6px 12px;
-	border-bottom: 1px solid var(--ui-border);
-}
-.workspace-session-status {
-	font-size: 11px;
-	color: var(--ui-muted);
 }
 .workspace-terminal-slot {
 	position: relative;
@@ -295,15 +278,6 @@
 .workspace-app {
 	overflow: hidden;
 }
-.workspace-session-toolbar {
-	min-height: 44px;
-	flex: none;
-	gap: 10px;
-}
-.workspace-session-status {
-	flex: 1;
-	min-width: 0;
-}
 .workspace-dock {
 	flex: 1;
 	min-height: 0;
@@ -349,15 +323,6 @@
 	--dv-group-view-background-color: var(--ui-surface);
 	--dv-tabs-and-actions-container-height: 36px;
 	--dv-border-radius: 0;
-}
-
-@container (max-width:480px) {
-	.workspace-session-toolbar {
-		padding: 5px 8px;
-	}
-	.workspace-session-status {
-		font-size: 10px;
-	}
 }
 
 .workspace-pane-grip {

@@ -117,6 +117,13 @@ test(
 			await expect(card.locator('dt')).toHaveText(['Username:', 'Updated:']);
 			await expect(card.locator('.credentials-card__username')).toHaveText('owner');
 			await expect(card.locator('.credentials-card__updated')).toHaveText(/^\d{2}\/\d{2}\/\d{4}$/u);
+			await expect(card.locator('.credentials-card__meta')).toHaveCSS('display', 'grid');
+			const color = await card
+				.locator('dt')
+				.first()
+				.evaluate((label) => getComputedStyle(label).color);
+			await expect(card.locator('.credentials-card__username')).toHaveCSS('color', color);
+			await expect(card.locator('.credentials-card__updated')).toHaveCSS('color', color);
 			await edit.click();
 			const editor = page.getByRole('dialog', { name: 'Edit credential', exact: true });
 			await expect(editor.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(name);

@@ -183,7 +183,15 @@ test(
 			await expect(actions.nth(1)).toHaveAccessibleName('Duplicate · ' + type + ' fixture');
 			await expect(actions.nth(2)).toHaveAccessibleName('Delete · ' + type + ' fixture');
 			await expect(card.locator('.connections-card__address')).toContainText('example.test');
-			await expect(card.locator('.connections-card__meta time')).toBeVisible();
+			const footer = card.locator('.connections-card__meta');
+			const date = footer.locator('time');
+			await expect(date).toBeVisible();
+			const color = await footer
+				.locator('dt')
+				.first()
+				.evaluate((label) => getComputedStyle(label).color);
+			await expect(card.locator('.connections-card__address')).toHaveCSS('color', color);
+			await expect(date).toHaveCSS('color', color);
 		}
 		const cards = app.locator('.connections-card');
 		await expect(cards.getByText(catalog.tags[0].name, { exact: true })).toHaveCount(0);

@@ -105,7 +105,9 @@ async function dismissNotice(page: Page, message: string | RegExp, timeout?: num
 	return text;
 }
 
-async function verifyCertificateActions(dialog: Locator): Promise<void> {
+async function verifyCertificateDialog(dialog: Locator, endpoint: string): Promise<void> {
+	await expect(dialog.locator('header')).toHaveText('Verify the RDP certificate');
+	await expect(dialog.getByText(endpoint, { exact: true })).toBeVisible();
 	const actions = dialog.locator('.ui-dialog__footer button');
 	await expect(actions).toHaveText(['Cancel', 'Always trust', 'Trust once']);
 	const buttons = await actions.evaluateAll((elements) =>
@@ -584,7 +586,7 @@ test(
 		const certificate = page.getByRole('dialog', { name: 'Verify the RDP certificate', exact: true });
 		await connectionCard(desktop, 'RDP fixture').click();
 		await expect(certificate.getByLabel(checked.fingerprint, { exact: true })).toBeVisible();
-		await verifyCertificateActions(certificate);
+		await verifyCertificateDialog(certificate, `${checked.host}:${checked.port}`);
 		await certificate.getByRole('button', { name: 'Cancel', exact: true }).last().click();
 		await expect(certificate).toHaveCount(0);
 		assert.equal(opened, 0);
@@ -786,12 +788,12 @@ test(
 			}
 		});
 
-		await t.test('certificate actions fit at 320 and 390 pixels', async () => {
+		await t.test('certificate details and actions fit at 320 and 390 pixels', async () => {
 			try {
 				for (const width of [320, 390]) {
 					await phone.setViewportSize({ ...portrait, width });
 					await connectionCard(window, 'RDP fixture').tap();
-					await verifyCertificateActions(mobileCertificate);
+					await verifyCertificateDialog(mobileCertificate, `${checked.host}:${checked.port}`);
 					await mobileCertificate.getByRole('button', { name: 'Cancel', exact: true }).last().tap();
 				}
 			} finally {

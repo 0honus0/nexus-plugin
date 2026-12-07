@@ -1,4 +1,4 @@
-import { ref, shallowRef, watch, type Ref } from 'vue';
+import { computed, ref, shallowRef, watch, type Ref } from 'vue';
 import type { FileEntry } from '../../shared/workspace-file-types';
 import DirectorySortWorker from './file-order.worker?worker';
 import { fileSortKeys, orderedFileIndices, type FileSort } from './file-order';
@@ -13,6 +13,8 @@ export function useFileOrder(
 ) {
 	const ordered = shallowRef<FileEntry[]>([]);
 	const sorting = ref(false);
+	let appliedSort: FileSort | undefined;
+	const showSortLoading = computed(() => sorting.value && (!ordered.value.length || appliedSort !== sort.value));
 
 	watch(
 		[source, sort, directory],
@@ -26,6 +28,7 @@ export function useFileOrder(
 
 			function apply(order: Uint32Array) {
 				if (!active) return;
+				appliedSort = criterion;
 				ordered.value = Array.from(order, (index) => entries[index]);
 				sorting.value = false;
 				worker?.terminate();
@@ -66,5 +69,5 @@ export function useFileOrder(
 		{ immediate: true },
 	);
 
-	return { ordered, sorting };
+	return { ordered, sorting, showSortLoading };
 }

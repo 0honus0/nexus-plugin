@@ -17,7 +17,7 @@ When there are no saved RDP or VNC connections, **Add connection** opens a form 
 
 Set `NEXUS_GUACD_HOST` to enable Guacamole. `NEXUS_GUACD_PORT` defaults to `4822`. Keep guacd on a private network reachable from Nexus. Both must be able to reach RDP targets because Nexus checks the endpoint certificate before starting the session.
 
-RDP uses the linked username and password. VNC can connect without a credential when the server allows it. For RDP, the certificate prompt offers one-time trust or saves the fingerprint for that host and port. A changed fingerprint requires confirmation.
+RDP uses the linked username and password. VNC can connect without a credential when the server allows it. The RDP certificate prompt groups the server address and SHA-256 fingerprint below its title. Expand **Certificate details** to see the subject and issuer. You can trust the certificate once or save the fingerprint for that host and port. A changed fingerprint requires confirmation.
 
 ## Session controls
 

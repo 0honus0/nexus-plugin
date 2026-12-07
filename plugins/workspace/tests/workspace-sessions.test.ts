@@ -157,9 +157,14 @@ it('cancels a connection and releases a late session without disturbing the next
 	}
 });
 
-it('does not delete a suspended session until confirmation and releases marked tabs before window closure', async () => {
+it('confirms removal and transfers, then releases marked tabs in the background on disposal', async () => {
 	const scope = effectScope();
 	const hasPendingFiles = vi.fn(() => false);
+	const owner = new AbortController();
+	const view = new AbortController();
+	const disposals = new Set<() => void>();
+	const tasks: Promise<unknown>[] = [];
+	let decision = Promise.withResolvers<boolean>();
 	const suspended: SessionInfo = {
 		id: randomUUID(),
 		connectionId: randomUUID(),
@@ -179,9 +184,14 @@ it('does not delete a suspended session until confirmation and releases marked t
 		useWorkspaceSessions({
 			hasPendingFiles,
 			ctx: {
-				signal: new AbortController().signal,
+				signal: owner.signal,
 				app: {
 					lifecycle,
+					tasks: {
+						background(_name: string, work: (signal: AbortSignal) => Promise<unknown>) {
+							tasks.push(work(owner.signal));
+						},
+					},
 					state: {
 						subscribe: (_topic: string, _schema: unknown, observer: { updated: typeof update }) => {
 							update = observer.updated;
@@ -195,7 +205,14 @@ it('does not delete a suspended session until confirmation and releases marked t
 				use: () => () => {},
 			} as unknown as PluginContextApi,
 			view: {
-				signal: new AbortController().signal,
+				signal: view.signal,
+
+				requestClose: () => decision.promise,
+
+				onDispose: (cleanup: () => void) => {
+					disposals.add(cleanup);
+					return () => disposals.delete(cleanup);
+				},
 
 				onBeforeClose: (fn: typeof beforeClose) => {
 					beforeClose = fn;
@@ -235,36 +252,57 @@ it('does not delete a suspended session until confirmation and releases marked t
 		expect(canceled.preventDefault).toHaveBeenCalledOnce();
 		expect(model.tabs.value).toHaveLength(1);
 		expect(hasPendingFiles).toHaveBeenCalledWith(undefined);
+		expect(disposals.size).toBe(0);
 		const event = { preventDefault: vi.fn() };
+		json.mockClear();
 		await beforeClose(event);
 		expect(event.preventDefault).not.toHaveBeenCalled();
-		expect(json).toHaveBeenCalledWith(
-			'sessions/' + suspended.id + '/release',
-			expect.anything(),
-			expect.objectContaining({ method: 'POST' }),
-		);
-		expect(model.tabs.value).toEqual([]);
+		expect(json).not.toHaveBeenCalled();
+		expect(disposals.size).toBe(1);
+		decision.resolve(false);
+		await decision.promise;
+		expect(disposals.size).toBe(0);
 
-		const first = { ...suspended, state: 'attached' as const };
-		const second = { ...first, id: randomUUID() };
-		model.add(first);
-		model.add(second);
+		// A subsequent ordinary attached tab closes through its WebSocket.
+		update({ items: [] });
+
+		const attached: SessionInfo = {
+			...suspended,
+			id: randomUUID(),
+			state: 'attached',
+			attachmentId: randomUUID(),
+			markedForSuspend: false,
+		};
+		update({ items: [attached] });
+		model.add(attached);
+		json.mockClear();
+		await beforeClose(event);
+		expect(json).not.toHaveBeenCalled();
+		expect(event.preventDefault).not.toHaveBeenCalled();
+		expect(disposals.size).toBe(0);
+
+		const marked = { ...suspended, state: 'attached' as const, attachmentId: randomUUID() };
+		model.add(marked);
+		decision = Promise.withResolvers<boolean>();
 		const release = Promise.withResolvers<Record<string, never>>();
-		json.mockImplementationOnce(() => release.promise).mockRejectedValueOnce(new Error('Release failed'));
-		const pending = beforeClose(event);
-		await vi.waitFor(() =>
-			expect(json).toHaveBeenCalledWith(
-				'sessions/' + second.id + '/release',
-				expect.anything(),
-				expect.anything(),
-			),
+		json.mockImplementationOnce(() => release.promise);
+		await beforeClose(event);
+		expect(json).not.toHaveBeenCalled();
+		view.abort();
+		for (const dispose of disposals) dispose();
+		decision.resolve(true);
+		expect(json).toHaveBeenCalledExactlyOnceWith(
+			'sessions/' + marked.id + '/release',
+			expect.anything(),
+			expect.objectContaining({
+				method: 'POST',
+				signal: owner.signal,
+				body: JSON.stringify({ attachmentId: marked.attachmentId }),
+			}),
 		);
-		update({ items: [second] });
-		expect(model.tabs.value).toHaveLength(2);
 		release.resolve({});
-		await pending;
-		expect(event.preventDefault).toHaveBeenCalledOnce();
-		expect(model.tabs.value.map(({ id }) => id)).toEqual([second.id]);
+		await Promise.all(tasks);
+		expect(event.preventDefault).not.toHaveBeenCalled();
 	} finally {
 		scope.stop();
 	}

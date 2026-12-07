@@ -8,7 +8,7 @@ import { PassThrough, Readable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import { promisify } from 'node:util';
 import ssh2 from 'ssh2';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { treeForm, treeManifest } from '../../src/browser/files/transfer-tree';
 import { FolderUploadManifestSchema } from '../../src/shared/workspace-transfer-http-types';
 import { WorkspaceArchiveDownloads, writeWorkspaceArchive } from '../../src/node/workspace-download-archive';
@@ -211,11 +211,14 @@ it(
 			file: new File(['new ' + name], name),
 		}));
 		const manifest = FolderUploadManifestSchema.parse(treeManifest([...directories, ...picked]));
+		const resolveParent = vi.spyOn(sftp, 'realpath');
 		await expect(
 			preflightFolderUpload(sftp, '/destination', manifest, new AbortController().signal),
 		).resolves.toEqual({
 			conflicts: ['tree/replace.txt', 'tree/skip.txt'],
 		});
+		expect(resolveParent.mock.calls.filter(([path]) => path === '/destination/tree')).toHaveLength(1);
+		resolveParent.mockRestore();
 		await expect(upload(sftp, treeForm([...directories, ...picked]))).rejects.toMatchObject({
 			code: 'WORKSPACE_FILE_EXISTS',
 		});
@@ -286,12 +289,15 @@ it(
 		await symlink('../outside.txt', join(root, 'folder space/outside-link'));
 		const archives = new WorkspaceArchiveDownloads();
 		const signal = new AbortController().signal;
+		const resolveParent = vi.spyOn(sftp, 'realpath');
 		const { ticket, name } = await archives.prepare(
 			sftp,
 			'fixture',
 			['/folder space', '/folder space/文件.bin', '/outside.txt'],
 			signal,
 		);
+		expect(resolveParent.mock.calls.map(([path]) => path)).toEqual(['/']);
+		resolveParent.mockRestore();
 		expect(name).toBe('files.zip');
 		expect(() => archives.get('other-session', ticket, true)).toThrow('WORKSPACE_TRANSFER_NOT_FOUND');
 		const selection = archives.get('fixture', ticket, true);

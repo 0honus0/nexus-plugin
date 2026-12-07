@@ -8,9 +8,10 @@ import type { SFTPWrapper } from 'ssh2';
 import type { z } from 'zod';
 import { FolderUploadManifestSchema, maxTreeEntries } from '../shared/workspace-transfer-http-types';
 import { WorkspaceError } from './workspace-error';
-import { removeWorkspaceTree } from './workspace-file-transfer';
+import { optionalStat, removeWorkspaceTree } from './workspace-file-transfer';
 import { writeSftpFile } from './workspace-sftp-streams';
 import type { TransferProgress } from './workspace-transfers';
+import { runSftpBatches } from './workspace-sftp-directory';
 
 type FolderManifest = z.output<typeof FolderUploadManifestSchema>;
 
@@ -40,15 +41,6 @@ function planFolder({ entries }: FolderManifest) {
 	return { roots, rootDirectories, directories, files, totalBytes };
 }
 
-async function optionalStat(sftp: SFTPWrapper, path: string) {
-	try {
-		return await promisify(sftp.lstat.bind(sftp))(path);
-	} catch (cause) {
-		if ((cause as { code?: number }).code === 2) return;
-		throw cause;
-	}
-}
-
 async function directoryRoot(sftp: SFTPWrapper, directory: string, signal: AbortSignal) {
 	signal.throwIfAborted();
 	const root = await promisify(sftp.realpath.bind(sftp))(directory);
@@ -72,32 +64,57 @@ export async function preflightFolderUpload(
 	manifest: FolderManifest,
 	signal: AbortSignal,
 ) {
-	const { rootDirectories, directories, files } = planFolder(manifest);
+	const plan = planFolder(manifest);
 	const root = await directoryRoot(sftp, directory, signal);
+	return folderConflicts(sftp, root, plan, signal);
+}
+
+async function folderConflicts(
+	sftp: SFTPWrapper,
+	root: string,
+	{ rootDirectories, directories, files }: ReturnType<typeof planFolder>,
+	signal: AbortSignal,
+) {
 	const missing = new Set<string>();
-	const conflicts: string[] = [];
+	const parents = new Map<string, Promise<void>>();
+
+	function checkParent(target: string) {
+		const directory = posix.dirname(target);
+		let checked = parents.get(directory);
+		if (!checked) {
+			checked = verifyParent(sftp, target, signal);
+			parents.set(directory, checked);
+		}
+		return checked;
+	}
+
 	for (const path of [...rootDirectories, ...directories]) {
 		signal.throwIfAborted();
 		let attrs;
 		if (!missing.has(posix.dirname(path))) {
 			const target = posix.join(root, path);
-			await verifyParent(sftp, target, signal);
+			await checkParent(target);
 			attrs = await optionalStat(sftp, target);
 		}
 		if (attrs && !attrs.isDirectory()) throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
 		if (!attrs) missing.add(path);
 	}
-	for (const file of files) {
-		signal.throwIfAborted();
-		if (missing.has(posix.dirname(file.path))) continue;
-		const target = posix.join(root, file.path);
-		await verifyParent(sftp, target, signal);
-		const attrs = await optionalStat(sftp, target);
-		if (!attrs) continue;
-		if (!attrs.isFile()) throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
-		conflicts.push(file.path);
-	}
-	return { conflicts };
+	const matches = await runSftpBatches(
+		sftp,
+		files,
+		async ({ path }) => {
+			if (missing.has(posix.dirname(path))) return;
+			const target = posix.join(root, path);
+			await checkParent(target);
+			signal.throwIfAborted();
+			const attrs = await optionalStat(sftp, target);
+			if (!attrs) return;
+			if (!attrs.isFile()) throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
+			return path;
+		},
+		signal,
+	);
+	return { conflicts: matches.filter((path) => path !== undefined) };
 }
 
 export async function uploadWorkspaceFolder(
@@ -176,7 +193,7 @@ export async function uploadWorkspaceFolder(
 					totalBytes: manifest.totalBytes,
 					totalItems: manifest.rootDirectories.length + manifest.directories.length + manifest.files.length,
 				});
-				const { conflicts } = await preflightFolderUpload(sftp, root, parsed.data, active);
+				const { conflicts } = await folderConflicts(sftp, root, manifest, active);
 				const allowed = new Set(manifest.files.filter(({ overwrite }) => overwrite).map(({ path }) => path));
 				if (conflicts.some((path) => !allowed.has(path)))
 					throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);

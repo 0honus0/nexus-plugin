@@ -1,12 +1,16 @@
 <script setup lang="ts">
 	import { computed } from 'vue';
-	import { UiButton, UiDialog } from 'nexus-terminal/browser/ui';
-	import FingerprintRows from './FingerprintRows.vue';
+	import { UiButton } from 'nexus-terminal/browser/ui';
+	import ServerIdentityDialog from './ServerIdentityDialog.vue';
 	import type { ConnectionViewText, HostConfirmation } from './connection-view-types.js';
 
 	const props = defineProps<{ host?: HostConfirmation; busy?: boolean; i18n: ConnectionViewText }>();
 	const emit = defineEmits<{ confirm: []; cancel: [] }>();
 	const { t } = props.i18n;
+	const address = computed(() => {
+		const endpoint = props.host?.jump ?? props.host?.address;
+		return endpoint && { ...endpoint, label: t(props.host?.jump ? 'jumpHost' : 'serverAddress') };
+	});
 	const rows = computed(() => {
 		if (!props.host) return [];
 		const { fingerprint, previousFingerprint } = props.host;
@@ -17,34 +21,23 @@
 </script>
 
 <template>
-	<UiDialog
+	<ServerIdentityDialog
 		:open="!!host"
-		class="fingerprint-dialog"
-		:title="t(host?.previousFingerprint ? 'hostChanged' : 'hostTitle')"
-		:description="host?.jump ? t('jumpHostHint') : undefined"
+		:title="t('hostTitle')"
+		:address="address"
+		:warning="host?.previousFingerprint ? t('hostChanged') : undefined"
+		:hint="host?.jump ? t('jumpHostHint') : undefined"
+		:fingerprints="rows"
 		:close-label="t('close')"
 		:close-disabled="busy"
 		:close-on-interact-outside="false"
-		@update:open="!$event && !busy && emit('cancel')"
+		@cancel="emit('cancel')"
 	>
-		<p v-if="host?.jump" class="ssh-host-trust__jump" data-ui-selection="text">
-			{{ t('jumpHost') }} · {{ host.jump.host }}:{{ host.jump.port }}
-		</p>
-		<FingerprintRows :rows="rows" />
 		<template #footer>
 			<UiButton :disabled="busy" @click="emit('cancel')">{{ t('cancel') }}</UiButton>
 			<UiButton tone="primary" appearance="solid" :loading="busy" @click="emit('confirm')">{{
 				t('trust')
 			}}</UiButton>
 		</template>
-	</UiDialog>
+	</ServerIdentityDialog>
 </template>
-
-<style scoped>
-	.ssh-host-trust__jump {
-		margin: 0 0 10px;
-		color: var(--ui-muted);
-		font-size: 13px;
-		overflow-wrap: anywhere;
-	}
-</style>

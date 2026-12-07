@@ -3,6 +3,7 @@ import type { SshConnectionApi } from '@nexus-terminal/ssh/ssh-api';
 import type { FileEntryWithStats, SFTPWrapper } from 'ssh2';
 import { expect, it, vi } from 'vitest';
 import { WorkspaceFiles } from '../../src/node/workspace-files';
+import { visitSftpDirectory } from '../../src/node/workspace-sftp-directory';
 
 type ReadReply = (error: Error | undefined, entries?: FileEntryWithStats[]) => void;
 
@@ -155,7 +156,7 @@ it('finishes a canceled directory request when the SSH connection closes during 
 	expect(close).not.toHaveBeenCalled();
 });
 
-it('closes after a preflight match and reads a fresh listing on the next request', async () => {
+it('closes after an early match and reads a fresh listing on the next request', async () => {
 	let pages = 0;
 	let item = 'first.txt';
 	const read = vi.fn((_handle: Buffer, reply: ReadReply) => {
@@ -165,8 +166,10 @@ it('closes after a preflight match and reads a fresh listing on the next request
 		}
 		reply(undefined, [entry(item), entry('../outside'), entry('nested/file'), entry('bad\0name')]);
 	});
-	const { browser, close } = files((path, reply) => reply(undefined, path), read);
-	await expect(browser.hasDirectoryMatch('/directory', (name) => name === 'first.txt')).resolves.toBe(true);
+	const { browser, close, sftp } = files((path, reply) => reply(undefined, path), read);
+	await visitSftpDirectory(sftp as unknown as SFTPWrapper, '/directory', (entries) =>
+		entries.some(({ filename }) => filename === 'first.txt'),
+	);
 	expect(read).toHaveBeenCalledOnce();
 	expect(close).toHaveBeenCalledOnce();
 
@@ -176,6 +179,63 @@ it('closes after a preflight match and reads a fresh listing on the next request
 	expect(listing.entries.map(({ path }) => path)).toEqual(['/directory/new.txt']);
 	expect(read).toHaveBeenCalledTimes(3);
 	expect(close).toHaveBeenCalledTimes(2);
+});
+
+it('checks only selected destination names before accepting a transfer', async () => {
+	const read = vi.fn();
+	const { browser, opendir, sftp } = files((path, reply) => reply(undefined, path), read);
+	const directory = {
+		...entry('target').attrs,
+
+		isDirectory: () => true,
+	};
+	const lstat = vi.fn<SFTPWrapper['lstat']>((path, reply) => {
+		if (path === '/target/folder') reply(undefined, directory);
+		else if (path === '/target/report') reply(undefined, entry('report').attrs);
+		else reply(Object.assign(new Error('Missing'), { code: 2 }), entry('missing').attrs);
+	});
+	Object.assign(sftp, {
+		stat: (_path: string, reply: Function) => reply(undefined, directory),
+
+		lstat,
+	});
+
+	const signal = new AbortController().signal;
+	await expect(
+		browser.hasDestinationConflict('/target', ['/old/folder', '/old/missing'], { signal, mergeDirectories: true }),
+	).resolves.toBe(false);
+	await expect(browser.hasDestinationConflict('/target', ['/old/folder'], { signal })).resolves.toBe(true);
+	await expect(browser.hasDestinationConflict('/target', ['/old/report', '/old/report'], { signal })).resolves.toBe(
+		true,
+	);
+	expect(lstat.mock.calls.map(([path]) => path)).toEqual([
+		'/target/folder',
+		'/target/missing',
+		'/target/folder',
+		'/target/report',
+	]);
+	expect(opendir).not.toHaveBeenCalled();
+	expect(read).not.toHaveBeenCalled();
+});
+
+it('deduplicates permission targets and updates files before their parent', async () => {
+	const { browser, sftp } = files(
+		(path, reply) => reply(undefined, path === '/shortcut' ? '/folder/file' : path),
+		vi.fn(),
+	);
+	const chmod = vi.fn<SFTPWrapper['chmod']>((_path, _mode, reply) => reply(undefined));
+	Object.assign(sftp, { chmod });
+
+	await browser.chmod(
+		['/folder', '/shortcut', '/folder/file', '/folder/another'],
+		0o600,
+		new AbortController().signal,
+	);
+	expect(chmod.mock.calls.map(([path, mode]) => [path, mode])).toEqual([
+		['/folder/file', 0o600],
+		['/folder/another', 0o600],
+		['/folder', 0o600],
+	]);
 });
 
 it.each([

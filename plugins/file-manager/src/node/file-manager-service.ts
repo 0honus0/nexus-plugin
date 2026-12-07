@@ -239,17 +239,11 @@ export class FileManagerService {
 		const from = this.#get(input.sourceSessionId);
 		const to = this.#get(destinationId);
 		// Fast root-level conflict check preserves the existing explicit overwrite confirmation.
-		if (!input.overwrite) {
-			const names = new Set(input.paths.map((path) => path.slice(path.lastIndexOf('/') + 1)));
-			if (
-				await to.files.hasDirectoryMatch(
-					input.destination,
-					(name, directory) => !directory && names.has(name),
-					signal,
-				)
-			)
-				throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
-		}
+		if (
+			!input.overwrite &&
+			(await to.files.hasDestinationConflict(input.destination, input.paths, { signal, mergeDirectories: true }))
+		)
+			throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
 		signal?.throwIfAborted();
 		if (this.#sessions.get(from.info.id) !== from || this.#sessions.get(to.info.id) !== to)
 			throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);

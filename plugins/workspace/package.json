@@ -1,8 +1,9 @@
 {
   "name": "@nexus-terminal/workspace",
-  "version": "0.0.2-dev.1",
+  "version": "0.0.2",
   "type": "module",
   "description": "SSH terminals, files, server status and quick commands",
+  "displayName": "Remote Terminal",
   "files": [
     "dist"
   ],
@@ -14,7 +15,7 @@
     "test": "pnpm build && vitest run"
   },
   "peerDependencies": {
-    "nexus-terminal": "^0.0.1",
+    "nexus-terminal": "~0.0.1",
     "vue": "^3.5.45"
   },
   "nexus": {
@@ -25,14 +26,14 @@
       "frontend": "dist/browser/index.js"
     },
     "dependsOn": {
-      "@nexus-terminal/credentials": "^0.0.1",
-      "@nexus-terminal/connections": "^0.0.2-dev.1",
-      "@nexus-terminal/remote-tools": "^0.0.1",
-      "@nexus-terminal/file-manager": "^0.0.2-dev.1"
+      "@nexus-terminal/credentials": "~0.0.1",
+      "@nexus-terminal/connections": "~0.0.2",
+      "@nexus-terminal/remote-tools": "~0.0.1",
+      "@nexus-terminal/file-manager": "~0.0.2"
     },
     "i18n": {
       "zh-CN": {
-        "displayName": "连接空间",
+        "displayName": "远程终端",
         "description": "SSH 终端、文件管理、服务器状态和快捷指令"
       }
     }

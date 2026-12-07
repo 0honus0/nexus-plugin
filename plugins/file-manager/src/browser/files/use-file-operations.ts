@@ -72,7 +72,7 @@ export function useFileOperations(
 		reading: false,
 	});
 	const submittingMove = ref(false);
-	let retry: ((overwrite: boolean) => Promise<void>) | undefined;
+	let retry: (() => Promise<void>) | undefined;
 	let sendBatchId = workspaceUuid();
 	const sessions = computed(() => shared.sessions.value.filter((session) => session.id !== sessionId));
 	const destinationConnection = computed(() => manager.get(destinationOwner));
@@ -132,23 +132,31 @@ export function useFileOperations(
 		flush: 'sync',
 	});
 
-	async function perform(action: (overwrite: boolean) => Promise<void>, overwrite = false, allowOverwrite = true) {
+	async function perform(
+		action: (overwrite: boolean) => Promise<void>,
+		{ overwrite = false, allowOverwrite = true, refresh = true, refreshOnError = false } = {},
+	) {
 		if (files.mutating.value) return;
 		files.mutating.value = true;
 		invalidateBrowse();
 		try {
 			await action(overwrite);
-			shared.changed();
+			if (signal.aborted) return;
+			if (refresh) shared.changed();
 			state.kind = undefined;
 			state.password = '';
 			state.overwrite = false;
 			retry = undefined;
 		} catch (cause) {
+			if (signal.aborted) return;
 			const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined;
 			if (allowOverwrite && !overwrite && code === 'WORKSPACE_FILE_EXISTS') {
-				retry = action;
+				retry = () => perform(action, { overwrite: true, allowOverwrite, refresh, refreshOnError });
 				state.overwrite = true;
-			} else client.report(cause);
+			} else {
+				if (refreshOnError) shared.changed();
+				client.report(cause);
+			}
 		} finally {
 			files.mutating.value = false;
 		}
@@ -204,6 +212,12 @@ export function useFileOperations(
 	const post = (suffix: string, data: unknown, id = sessionId) =>
 		client.request('sessions/' + id + suffix, 'POST', data).then(() => {});
 
+	async function startTransfer(suffix: string, data: unknown) {
+		const task = await client.request('sessions/' + sessionId + suffix, 'POST', data, TransferTaskSchema);
+		if (task) transfers?.accept([task]);
+		return task;
+	}
+
 	function copy(entries: FileEntry[], operation: 'copy' | 'cut'): void {
 		if (entries.length && allowsBatch(entries.length))
 			shared.copy(
@@ -228,21 +242,24 @@ export function useFileOperations(
 			client.report({ code: 'WORKSPACE_TRANSFER_SAME_PATH' });
 			return;
 		}
-		return perform(async (overwrite) => {
-			const task = await transfer(
-				clipboard.sourceSessionId,
-				clipboard.paths,
-				directory,
-				clipboard.operation === 'cut',
-				overwrite,
-			);
-			if (transfers && task?.id) {
-				const current = transfers.tasks.value.find((item) => item.id === task.id);
-				if (current?.state === 'completed') shared.consumed(clipboard.generation);
-				else if (!current || !['failed', 'canceled', 'unknown'].includes(current.state))
-					pendingCuts.set(task.id, clipboard.generation);
-			} else shared.consumed(clipboard.generation);
-		});
+		return perform(
+			async (overwrite) => {
+				const task = await transfer(
+					clipboard.sourceSessionId,
+					clipboard.paths,
+					directory,
+					clipboard.operation === 'cut',
+					overwrite,
+				);
+				if (transfers && task?.id) {
+					const current = transfers.tasks.value.find((item) => item.id === task.id);
+					if (current?.state === 'completed') shared.consumed(clipboard.generation);
+					else if (!current || !['failed', 'canceled', 'unknown'].includes(current.state))
+						pendingCuts.set(task.id, clipboard.generation);
+				} else shared.consumed(clipboard.generation);
+			},
+			{ refresh: false },
+		);
 	}
 
 	function transfer(
@@ -252,29 +269,27 @@ export function useFileOperations(
 		move: boolean,
 		overwrite: boolean,
 	) {
-		return client.request(
-			'sessions/' + sessionId + '/files/transfer',
-			'POST',
-			{ sourceSessionId, paths, destination, move, overwrite },
-			TransferTaskSchema,
-		);
+		return startTransfer('/files/transfer', { sourceSessionId, paths, destination, move, overwrite });
 	}
 
 	function move(paths: readonly string[], directory: string) {
 		if (!paths.length || !allowsBatch(paths.length)) return;
-		return perform(async (overwrite) => {
-			submittingMove.value = true;
-			try {
-				await transfer(sessionId, paths, directory, true, overwrite);
-			} finally {
-				submittingMove.value = false;
-			}
-		});
+		return perform(
+			async (overwrite) => {
+				submittingMove.value = true;
+				try {
+					await transfer(sessionId, paths, directory, true, overwrite);
+				} finally {
+					submittingMove.value = false;
+				}
+			},
+			{ refresh: false },
+		);
 	}
 
 	function remove(entries: FileEntry[]) {
 		const paths = entries.map((entry) => entry.path);
-		return perform(() => post('/files/remove', { paths }), false, false);
+		return perform(() => post('/files/remove', { paths }), { allowOverwrite: false, refreshOnError: true });
 	}
 
 	async function save() {
@@ -292,6 +307,7 @@ export function useFileOperations(
 			paths = value.entries.map((e) => e.path);
 		const target = value.directory.replace(/\/$/, '') + '/' + value.name;
 		const batchId = sendBatchId;
+		const archive = value.kind === 'compress' || value.kind === 'extract';
 		await perform(
 			async (overwrite) => {
 				switch (value.kind) {
@@ -308,7 +324,7 @@ export function useFileOperations(
 						await post('/files/permissions', { paths, mode: parseInt(value.mode, 8) });
 						break;
 					case 'compress':
-						await post('/files/compress', {
+						await startTransfer('/files/compress', {
 							paths,
 							destination: target,
 							format: value.format,
@@ -317,7 +333,7 @@ export function useFileOperations(
 						});
 						break;
 					case 'extract':
-						await post('/files/extract', {
+						await startTransfer('/files/extract', {
 							archive: paths[0],
 							destination: value.destination,
 							format: value.format,
@@ -343,8 +359,11 @@ export function useFileOperations(
 					}
 				}
 			},
-			false,
-			['compress', 'extract'].includes(value.kind!),
+			{
+				allowOverwrite: archive,
+				refresh: !archive && value.kind !== 'send',
+				refreshOnError: value.kind === 'permissions',
+			},
 		);
 	}
 
@@ -430,7 +449,7 @@ export function useFileOperations(
 			}
 		},
 
-		confirmOverwrite: () => state.overwrite && retry && perform(retry, true),
+		confirmOverwrite: () => state.overwrite && retry?.(),
 	};
 }
 

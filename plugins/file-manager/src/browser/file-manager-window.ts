@@ -13,13 +13,13 @@ import {
 } from 'vue';
 import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
 import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
+import type { HostConfirmation } from '../../../../shared/browser/connections/connection-view-types.js';
 import { useI18n } from 'vue-i18n';
 import { z } from 'zod';
 import { FileManagerI18n } from './file-manager-i18n.js';
 import {
 	FileSessionListSchema,
 	OpenFileSessionResultSchema,
-	type FileHostConfirmation,
 	type FileHostTrust,
 	type FileSessionInfo,
 } from '../shared/file-session-types.js';
@@ -46,7 +46,8 @@ interface FileWindowSession {
 	panelBusy: boolean;
 	state: 'opening' | 'confirm-host' | 'connected' | 'disconnected';
 	trust: FileHostTrust;
-	host?: FileHostConfirmation;
+	host?: HostConfirmation;
+	connectionHost?: string;
 	session?: FileSessionInfo;
 	socket?: ReturnType<PluginContextApi['app']['ws']['connect']>;
 	opening?: Promise<void>;
@@ -74,7 +75,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		ownerSignal: AbortSignal,
 		preferences: FilePreferences,
 		private readonly openPreview: FileManagerOpenFile,
-		connections: Readonly<Ref<ConnectionsClientApi | undefined>>,
+		private readonly connections: Readonly<Ref<ConnectionsClientApi | undefined>>,
 	) {
 		this.#signal = AbortSignal.any([context.signal, view.signal, ownerSignal, this.#lifetime.signal]);
 		this.#signal.throwIfAborted();
@@ -252,7 +253,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 				entry.signal,
 				this.#transfers,
 				sessionId,
-				entry.session.name,
+				entry.connectionHost ?? entry.session.name,
 				file,
 				mode,
 			),
@@ -266,6 +267,10 @@ export class FileManagerWindow implements FileManagerWindowApi {
 
 		const request = Promise.resolve().then(async () => {
 			signal.throwIfAborted();
+			const connection = this.connections.value?.catalog.value.connections.find(
+				({ id }) => id === entry.connectionId,
+			);
+			const address = connection && { host: connection.host, port: connection.port };
 			const client = new WorkspaceClient(this.context, signal);
 			const { result } = await client.request(
 				'sessions',
@@ -278,11 +283,12 @@ export class FileManagerWindow implements FileManagerWindowApi {
 				return;
 			}
 			if (result.state === 'confirm-host') {
-				entry.host = result;
+				entry.host = address ? { ...result, address } : result;
 				entry.state = 'confirm-host';
 				return;
 			}
 			entry.host = undefined;
+			entry.connectionHost = address?.host;
 			entry.session = result.session;
 			this.#attach(id, entry, result.session);
 		});

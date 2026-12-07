@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { onScopeDispose, watch } from 'vue';
+	import { computed, onScopeDispose, watch } from 'vue';
 	import type { AttachmentStatus } from './session-tab-status';
 	import { useCommandTargets } from './commands/command-targets';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
@@ -8,12 +8,13 @@
 	import type { WorkspaceI18n } from './workspace-i18n';
 	import { useSshRecovery } from './use-ssh-recovery';
 	import WorkspaceHostTrust from '../../../../shared/browser/connections/SshHostTrust.vue';
+	import type { ServerAddress } from '../../../../shared/browser/connections/connection-view-types.js';
 	import { useSessionTransport } from './use-session-transport';
 	import { TerminalInput } from './terminal/terminal-input';
 	import WorkspaceSurface from './presentation/WorkspaceSurface.vue';
 	const props = defineProps<{
 		session: SessionInfo;
-		host?: string;
+		address?: ServerAddress;
 		active: boolean;
 		ctx: PluginContextApi;
 		view: PluginWindowApi;
@@ -32,6 +33,13 @@
 		canReconnect: () =>
 			lifecycle.state.value.online && (!props.session.markedForSuspend || lifecycle.state.value.foreground),
 	});
+	onScopeDispose(
+		props.view.onBeforeClose((event) => {
+			if (!props.session.markedForSuspend) return;
+			const cancel = transport.deferRelease(event);
+			void props.view.requestClose().then(cancel, cancel);
+		}),
+	);
 
 	const recoverAttachment = () => {
 		if (selected() && available()) transport.recover();
@@ -40,6 +48,10 @@
 	onScopeDispose(lifecycle.onResume(recoverAttachment, props.view.signal));
 	watch([selected, () => props.session.state, transport.attached], recoverAttachment);
 	const recovery = useSshRecovery(props.ctx, props.session.id, props.view.signal, selected, transport, available);
+	const identity = computed(() => {
+		const host = props.active ? recovery.host.value : undefined;
+		return host && { ...host, address: props.address };
+	});
 	const input = new TerminalInput(transport);
 	onScopeDispose(() => input.dispose());
 	let attached = false;
@@ -75,15 +87,11 @@
 	<WorkspaceSurface
 		:context="{
 			...props,
+			host: address?.host,
 			transport,
 			recovery,
 			input,
 		}"
 	/>
-	<WorkspaceHostTrust
-		:host="active ? recovery.host.value : undefined"
-		:i18n="i18n"
-		@confirm="recovery.confirm"
-		@cancel="recovery.cancel"
-	/>
+	<WorkspaceHostTrust :host="identity" :i18n="i18n" @confirm="recovery.confirm" @cancel="recovery.cancel" />
 </template>

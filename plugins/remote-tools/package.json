@@ -31,8 +31,8 @@
     "test": "pnpm build && vitest run"
   },
   "peerDependencies": {
-    "@nexus-terminal/ssh": "^0.0.1",
-    "nexus-terminal": "^0.0.1",
+    "@nexus-terminal/ssh": "~0.0.1",
+    "nexus-terminal": "~0.0.1",
     "zod": "^4.6.7"
   },
   "nexus": {
@@ -42,7 +42,7 @@
       "backend": "dist/node/index.js"
     },
     "dependsOn": {
-      "@nexus-terminal/ssh": "^0.0.1"
+      "@nexus-terminal/ssh": "~0.0.1"
     },
     "i18n": {
       "zh-CN": {

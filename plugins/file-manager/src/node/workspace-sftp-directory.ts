@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import { promisify } from 'node:util';
 import type { FileEntryWithStats, SFTPWrapper } from 'ssh2';
 import { WorkspaceError } from './workspace-error';
@@ -9,6 +10,59 @@ const readAheadPages = 4;
 export function isSftpClosed(sftp: SFTPWrapper): boolean {
 	// ssh2 settles issued requests on channel end. Commands sent afterward may never receive a callback.
 	return 'readable' in sftp && sftp.readable === false;
+}
+
+/** Drain each bounded group of requests before returning a failure. */
+export async function runSftpBatches<Item, Result>(
+	sftp: SFTPWrapper,
+	items: readonly Item[],
+	request: (item: Item) => Promise<Result>,
+	signal?: AbortSignal,
+): Promise<Result[]> {
+	const results: Result[] = [];
+	for (let start = 0; start < items.length; start += 8) {
+		signal?.throwIfAborted();
+		if (isSftpClosed(sftp)) throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
+		const batch = await Promise.allSettled(items.slice(start, start + 8).map(async (item) => request(item)));
+		for (const result of batch) {
+			if (result.status === 'rejected') throw result.reason;
+			results.push(result.value);
+		}
+	}
+	signal?.throwIfAborted();
+	return results;
+}
+
+/** Resolve the parents once while leaving the selected entries, including links, intact. */
+export async function resolveSftpEntries(
+	sftp: SFTPWrapper,
+	paths: readonly string[],
+	signal: AbortSignal,
+	ignoreMissingParents = false,
+) {
+	const entries = paths.map((path) => ({ parent: posix.dirname(path), name: posix.basename(path) }));
+	if (entries.some(({ name }) => !isDirectoryChild(name))) throw new WorkspaceError('WORKSPACE_INVALID_REQUEST');
+	const parents = [...new Set(entries.map(({ parent }) => parent))];
+	const realpath = promisify(sftp.realpath.bind(sftp));
+	const canonical = await runSftpBatches(
+		sftp,
+		parents,
+		async (parent) => {
+			try {
+				const path = await realpath(parent);
+				if (!posix.isAbsolute(path)) throw new WorkspaceError('WORKSPACE_INVALID_REQUEST');
+				return path;
+			} catch (cause) {
+				if (!ignoreMissingParents || (cause as { code?: number }).code !== 2) throw cause;
+			}
+		},
+		signal,
+	);
+	const directories = new Map(parents.map((parent, index) => [parent, canonical[index]]));
+	return entries.flatMap(({ parent, name }) => {
+		const directory = directories.get(parent);
+		return directory === undefined ? [] : [posix.join(directory, name)];
+	});
 }
 
 /** A true result stops visiting pages. Issued requests settle before CLOSE. */

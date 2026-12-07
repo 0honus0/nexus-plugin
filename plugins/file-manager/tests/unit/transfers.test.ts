@@ -30,12 +30,39 @@ it('publishes throttled validated deltas and snapshots; clearing history never r
 	expect(service.list()).toHaveLength(1);
 	finish();
 	await task.done;
-	await vi.waitFor(() => expect(changes.length).toBeGreaterThan(0));
-	expect(TransferEventSchema.parse(changes.at(-1)).type).toBe('changed');
+	expect(TransferEventSchema.parse(changes.at(-1))).toMatchObject({
+		type: 'changed',
+		tasks: [{ id: task.task.id, state: 'completed' }],
+	});
 	expect(service.list()[0]).toMatchObject({ state: 'completed', bytes: 5 });
 	service.clear();
 	expect(service.list()).toEqual([]);
 	await service.dispose();
+});
+
+it('coalesces completion events for files uploaded in one batch', async () => {
+	vi.useFakeTimers();
+	const service = new WorkspaceTransfers(new AbortController().signal);
+	const received = vi.fn();
+	service.subscribe(received);
+	try {
+		const batchId = randomUUID();
+		const tasks = Array.from({ length: 3 }, () =>
+			service.start({ ...input(), kind: 'upload', batchId }, async () => {}),
+		);
+		await Promise.all(tasks.map(({ done }) => done));
+		expect(received).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(150);
+		expect(received).toHaveBeenCalledOnce();
+		expect(received.mock.calls[0]?.[0].tasks.map(({ state }: { state: string }) => state)).toEqual([
+			'completed',
+			'completed',
+			'completed',
+		]);
+	} finally {
+		await service.dispose();
+		vi.useRealTimers();
+	}
 });
 
 it('bounds execution, cancels queued jobs without running them, and waits for active cleanup', async () => {

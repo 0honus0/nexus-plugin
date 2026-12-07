@@ -232,12 +232,6 @@
 	gap: 8px;
 }
 
-.remote-desktop-setup__refresh {
-	--ui-button-height: 28px;
-	--ui-button-radius: 6px;
-	--ui-button-text: var(--ui-muted);
-}
-
 @container remote-desktop (max-width: 420px) {
 	.remote-desktop-setup__toolbar {
 		grid-template-columns: minmax(0, 1fr);
@@ -454,79 +448,6 @@ html[data-ui-motion='reduced'] .desktop-connect-spinner {
 .remote-desktop-guacamole[data-fill] {
 	position: relative;
 	display: block;
-}
-
-.remote-desktop-certificate-dialog {
-	--ui-dialog-width: 620px;
-	--ui-dialog-footer-gap: 8px;
-}
-
-.remote-desktop-certificate {
-	display: grid;
-	gap: 10px;
-	min-width: 0;
-	overflow-wrap: anywhere;
-}
-
-.remote-desktop-certificate__warning {
-	margin: 0;
-	padding: 8px 10px;
-	border-radius: 8px;
-	background: color-mix(in srgb, var(--ui-warning) 15%, var(--ui-surface));
-	color: var(--ui-text);
-	font-size: 12px;
-	line-height: 1.5;
-}
-
-.remote-desktop-certificate__details {
-	padding-inline: 2px;
-}
-
-.remote-desktop-certificate__details summary {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	min-height: 30px;
-	color: var(--ui-muted);
-	font-size: 12px;
-	font-weight: 500;
-	list-style: none;
-	cursor: pointer;
-}
-
-.remote-desktop-certificate__details summary::-webkit-details-marker {
-	display: none;
-}
-
-.remote-desktop-certificate__details[open] summary svg {
-	transform: rotate(180deg);
-}
-
-.remote-desktop-certificate__identity {
-	display: grid;
-	grid-template-columns: fit-content(40%) minmax(0, 1fr);
-	gap: 5px 12px;
-	margin: 4px 0 0;
-	font-size: 12px;
-	line-height: 1.5;
-}
-
-.remote-desktop-certificate__identity dt {
-	color: var(--ui-muted);
-}
-
-.remote-desktop-certificate__identity dd {
-	min-width: 0;
-	margin: 0;
-}
-
-.remote-desktop-certificate-dialog .remote-desktop-certificate__action {
-	--ui-button-padding-inline: 5px;
-	align-self: stretch;
-	height: auto;
-	padding-block: 5px;
-	line-height: 1.25;
-	white-space: normal;
 }
 
 .remote-desktop-file-clipboard {

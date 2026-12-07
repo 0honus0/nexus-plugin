@@ -29,6 +29,8 @@ gh workflow run ci.yml --ref main
 
 插件通过 `peerDependencies.nexus-terminal` 声明适用的宿主版本，通过 `nexus.dependsOn` 声明运行时插件依赖。提供方改变公开契约时，同步调整调用方和依赖范围，并用实际打包的 SDK 及插件验证安装和调用。
 
+同一 `0.0.x` 系列的兼容更新递增正式版本的补丁号，例如 `0.0.2`、`0.0.3`。本体 SDK 和插件间依赖用 `~` 声明最低兼容版本。`~0.0.2` 覆盖从 `0.0.2` 起的 `0.0.x` 正式补丁版本。
+
 插件 CI 从本体 `dev` 的最新代码构建测试镜像，供各插件及预发布打包复用。手动预发布也使用本体 `dev`。`pnpm test:plugin` 和正式发布验证默认拉取 `scripts/ci/host-image.txt` 中的本体 `latest` 镜像。显式设置 `NEXUS_TEST_IMAGE` 时使用指定镜像。额外的原生端到端测试由插件通过 `test:native` 声明，在 CI 和发布验证中运行。
 
 在空数据库验证当前首版结构。新版插件更新 `plugins/<插件目录名>/package.json` 的 `version` 后合入 `main`。主分支的 CI 通过后，自动打包尚未进入市场的版本，按依赖顺序发布并生成 `<插件目录名>/v<版本>` 标签。需要重试时可从 `main` 手动选择插件。

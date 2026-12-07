@@ -1,12 +1,11 @@
 <script setup lang="ts">
 	import { PluginHttpError, type PluginWindowApi } from 'nexus-terminal/browser';
-	import { UiButton, UiDialog } from 'nexus-terminal/browser/ui';
+	import { UiButton } from 'nexus-terminal/browser/ui';
 	import { computed, onMounted, onScopeDispose, ref } from 'vue';
 	import { useI18n } from 'vue-i18n';
-	import FingerprintRows from '../../../../shared/browser/connections/FingerprintRows.vue';
+	import ServerIdentityDialog from '../../../../shared/browser/connections/ServerIdentityDialog.vue';
 	import type { ConnectionTestInput } from '../shared/connection-http-types.js';
 	import type { ConnectionTestIssue } from '../shared/ssh-route-types.js';
-	import { connectionEndpoint } from './connection-presentation.js';
 	import { useConnections } from './connections-view.js';
 
 	const props = defineProps<{ request: ConnectionTestInput; view: PluginWindowApi }>();
@@ -21,16 +20,14 @@
 	const authorized = { ...props.request.jumpHostFingerprints };
 	const remembered = new Set(props.request.rememberJumpHosts);
 	let targetFingerprint = props.request.targetFingerprint;
-	const endpoint = computed(() =>
-		issue.value?.host && issue.value.port
-			? connectionEndpoint({ host: issue.value.host, port: issue.value.port })
-			: undefined,
-	);
-	const addressLabel = computed(() => {
+	const address = computed(() => {
 		const current = issue.value;
-		if (!current) return undefined;
-		if (current.stage === 'target' && endpoint.value) return endpoint.value;
-		return [t('test.stages.' + current.stage), endpoint.value].filter(Boolean).join(' · ');
+		if (!current?.host || !current.port) return;
+		return {
+			label: t(current.stage === 'target' ? 'test.serverAddress' : 'test.stages.' + current.stage),
+			host: current.host,
+			port: current.port,
+		};
 	});
 	const fingerprints = computed(() => {
 		const current = issue.value;
@@ -93,17 +90,19 @@
 </script>
 
 <template>
-	<UiDialog
+	<ServerIdentityDialog
 		v-if="issue"
 		:open="true"
-		class="fingerprint-dialog connections-fingerprint-dialog"
-		:title="t(issue.previousFingerprint ? 'test.keyChanged' : 'test.keyUnknown')"
-		:description="addressLabel"
+		:title="t('test.keyUnknown')"
+		:address="address"
+		:fingerprints="fingerprints"
+		:warning="issue.previousFingerprint ? t('test.keyChanged') : undefined"
+		:hint="!address && issue.stage !== 'target' ? t('test.stages.' + issue.stage) : undefined"
+		:aria-busy="working || undefined"
 		:close-label="t('close')"
 		:close-on-interact-outside="false"
-		@update:open="(open) => !open && cancel()"
+		@cancel="cancel"
 	>
-		<FingerprintRows :rows="fingerprints" :aria-busy="working" />
 		<template #footer>
 			<UiButton @click="cancel">{{ t('cancel') }}</UiButton>
 			<UiButton
@@ -124,5 +123,5 @@
 				>{{ t('test.rememberJump') }}</UiButton
 			>
 		</template>
-	</UiDialog>
+	</ServerIdentityDialog>
 </template>

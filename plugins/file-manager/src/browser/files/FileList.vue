@@ -1,9 +1,10 @@
 <script setup lang="ts">
 	import { defaultRangeExtractor, useVirtualizer } from '@tanstack/vue-virtual';
-	import { ArrowDown, ArrowUp, Folder, LoaderCircle } from '@lucide/vue';
+	import { ChevronDown, ChevronUp, Folder, LoaderCircle } from '@lucide/vue';
 	import { useElementSize, useStorage } from '@vueuse/core';
 	import { UiContextMenu, UiEmptyState } from 'nexus-terminal/browser/ui';
 	import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
+	import { fileSuffix } from './file-suffix.js';
 	import type {
 		FileManagerListEntry,
 		FileManagerListEmits,
@@ -17,30 +18,30 @@
 	defineSlots<FileManagerListSlots>();
 
 	const columns = [
-		{ key: 'name', label: 'sortName', minimum: 100, sort: 'name', initial: 240 },
-		{ key: 'size', label: 'fileSize', minimum: 54, sort: 'size', initial: 76 },
-		{ key: 'permissions', label: 'filePermissions', minimum: 70, initial: 86 },
-		{ key: 'modified', label: 'fileModified', minimum: 86, sort: 'modified', initial: 144 },
+		{ key: 'name', label: 'sortName', minimum: 100, maximum: 900, sort: 'name', initial: 240 },
+		{ key: 'permissions', label: 'filePermissions', minimum: 70, maximum: 92, initial: 78 },
+		{ key: 'type', label: 'fileType', minimum: 64, maximum: 100, sort: 'type', initial: 76 },
+		{ key: 'size', label: 'fileSize', minimum: 60, maximum: 100, sort: 'size', initial: 72 },
+		{ key: 'modified', label: 'fileModified', minimum: 100, maximum: 144, sort: 'modified', initial: 124 },
 	] as const;
 	type Column = (typeof columns)[number];
-	const [, sizeColumn, permissionsColumn, modifiedColumn] = columns;
-	const columnGap = 6;
+	const [, permissionsColumn, typeColumn, sizeColumn, modifiedColumn] = columns;
+	const columnGap = 8;
 	const cellPadding = 6;
 	const scrollbarGutter = 6;
 	const readableNameWidth = 140;
 	const sizeLayoutWidth = readableNameWidth + sizeColumn.minimum + columnGap;
 	const permissionsLayoutWidth = sizeLayoutWidth + permissionsColumn.minimum + columnGap;
-	const fullLayoutWidth = permissionsLayoutWidth + modifiedColumn.initial + columnGap;
+	const typeLayoutWidth = permissionsLayoutWidth + typeColumn.minimum + columnGap;
+	const fullLayoutWidth = typeLayoutWidth + modifiedColumn.initial + columnGap;
 	const widths = useStorage<Partial<Record<Column['key'], number>>>('nexus.workspace.files.columns', {});
 	const columnStyles = computed(() => ({
 		'--file-column-gap': `${columnGap}px`,
 		'--file-cell-padding': `${cellPadding}px`,
 		...Object.fromEntries(
 			columns.flatMap((column) => {
-				const width = widths.value[column.key];
-				if (typeof width !== 'number' || !Number.isFinite(width)) return [];
-				const pixels = Math.max(column.minimum, Math.min(900, width)) + 'px';
-				return [['--file-' + column.key + '-width', pixels]];
+				const width = savedColumnWidth(column) ?? (column.key === 'name' ? undefined : column.initial);
+				return width === undefined ? [] : [['--file-' + column.key + '-width', `${width}px`]];
 			}),
 		),
 	}));
@@ -49,14 +50,25 @@
 	const tableLayout = computed(() => {
 		const width = (tableWidth.value - 2 * cellPadding) / (props.scale ?? 1) - scrollbarGutter;
 		if (width >= fullLayoutWidth) return 'full';
+		if (width >= typeLayoutWidth) return 'type';
 		if (width >= permissionsLayoutWidth) return 'permissions';
 		if (width >= sizeLayoutWidth) return 'size';
 		return 'compact';
 	});
+	const showsType = computed(() => tableLayout.value === 'type' || tableLayout.value === 'full');
 	let resizing: { column: Column; pointer: number; x: number; width: number; zoom: number } | undefined;
 
+	function clampColumnWidth(column: Column, width: number) {
+		return Math.round(Math.max(column.minimum, Math.min(column.maximum, width)));
+	}
+
+	function savedColumnWidth(column: Column) {
+		const width = widths.value[column.key];
+		return typeof width === 'number' && Number.isFinite(width) ? clampColumnWidth(column, width) : undefined;
+	}
+
 	function setColumnWidth(column: Column, width: number) {
-		widths.value = { ...widths.value, [column.key]: Math.round(Math.max(column.minimum, Math.min(900, width))) };
+		widths.value = { ...widths.value, [column.key]: clampColumnWidth(column, width) };
 	}
 
 	function beginColumnResize(event: PointerEvent, column: Column) {
@@ -77,7 +89,9 @@
 	function resizeColumn(event: PointerEvent) {
 		if (resizing?.pointer !== event.pointerId) return;
 		const { column, width, zoom, x } = resizing;
-		setColumnWidth(column, width + (event.clientX - x) / zoom);
+		const delta = (event.clientX - x) / zoom;
+		// Columns anchored at the end are resized from their leading edge.
+		setColumnWidth(column, width + (column.key === 'name' ? delta : -delta));
 	}
 
 	function resizeColumnWithKeyboard(event: KeyboardEvent, column: Column) {
@@ -131,12 +145,28 @@
 		}),
 	);
 	const renderedRows = computed(() =>
-		virtualizer.value.getVirtualItems().map((item) => ({
-			item,
-			entry: props.entries[item.index],
-		})),
+		virtualizer.value.getVirtualItems().map((item) => {
+			const entry = props.entries[item.index];
+			const suffix = fileSuffix(entry);
+			return { item, entry, suffix, stem: entry.name.slice(0, entry.name.length - suffix.length) };
+		}),
 	);
 	const pendingOffset = ref<number>();
+	let visibleOffset = 0;
+
+	function rememberScroll() {
+		const viewport = list.value;
+		if (props.enabled && viewport?.clientHeight) visibleOffset = viewport.scrollTop;
+	}
+
+	watch(
+		() => props.enabled,
+		(enabled) => {
+			// A sheet can move the list into a hidden container before its props update.
+			if (enabled) pendingOffset.value ??= visibleOffset;
+		},
+		{ flush: 'sync' },
+	);
 	watch(
 		[pendingOffset, tableWidth, () => props.enabled],
 		([offset, width, enabled]) => {
@@ -176,16 +206,6 @@
 		scrollToOffset,
 	} satisfies FileManagerListNavigation);
 
-	function suffix(entry: FileManagerListEntry): string {
-		if (entry.kind === 'directory') return '';
-		const end = /(?:\.tar\.(?:gz|bz2)|\.[a-z0-9+_-]{1,10})$/iu.exec(entry.name);
-		return end && end.index > 0 ? end[0] : '';
-	}
-
-	function stem(entry: FileManagerListEntry): string {
-		return entry.name.slice(0, entry.name.length - suffix(entry).length);
-	}
-
 	function location(entry: FileManagerListEntry): string | undefined {
 		const path = entry.relativePath;
 		const slash = path?.lastIndexOf('/') ?? -1;
@@ -212,8 +232,8 @@
 					{{ t(column.label) }}
 					<component
 						v-if="sort.field === column.sort"
-						:is="sort.direction === 'asc' ? ArrowUp : ArrowDown"
-						:size="12"
+						:is="sort.direction === 'asc' ? ChevronUp : ChevronDown"
+						:size="13"
 						aria-hidden="true"
 					/>
 				</button>
@@ -224,8 +244,8 @@
 					aria-orientation="vertical"
 					:aria-label="t('resizeFileColumn', { name: t(column.label) })"
 					:aria-valuemin="column.minimum"
-					:aria-valuemax="900"
-					:aria-valuenow="widths[column.key] ?? column.initial"
+					:aria-valuemax="column.maximum"
+					:aria-valuenow="savedColumnWidth(column) ?? column.initial"
 					tabindex="0"
 					@pointerdown.prevent="beginColumnResize($event, column)"
 					@pointermove="resizeColumn"
@@ -244,6 +264,7 @@
 				:aria-label="t('files')"
 				role="group"
 				tabindex="0"
+				@scroll.passive="rememberScroll"
 				@focusout="onFocusOut"
 				@pointerdown.capture="emit('context', undefined)"
 				@contextmenu.capture="emit('context', undefined)"
@@ -254,7 +275,7 @@
 					:style="{ height: virtualizer.getTotalSize() + 'px' }"
 				>
 					<button
-						v-for="{ item, entry } in renderedRows"
+						v-for="{ item, entry, stem, suffix } in renderedRows"
 						:key="entry.path"
 						v-memo="[
 							entry,
@@ -266,6 +287,7 @@
 							enabled,
 							locale,
 							filesOnly,
+							showsType,
 							draggable,
 							dropPath === entry.path,
 						]"
@@ -299,27 +321,32 @@
 							<slot name="icon" :entry="entry" />
 							<span class="workspace-file-name-content">
 								<span class="workspace-file-name-line">
-									<span class="workspace-file-stem">{{ stem(entry) }}</span>
-									<span v-if="suffix(entry)" class="workspace-file-extension">{{
-										suffix(entry)
-									}}</span>
+									<span class="workspace-file-stem">{{ stem }}</span>
+									<span v-if="suffix" class="workspace-file-extension">{{ suffix }}</span>
 								</span>
 								<span v-if="location(entry)" class="workspace-file-location">{{
 									location(entry)
 								}}</span>
 							</span>
 						</span>
+						<span class="workspace-file-permissions">{{
+							isParent(entry) ? '' : (entry.mode & 0o7777).toString(8).padStart(4, '0')
+						}}</span>
+						<span class="workspace-file-type">{{
+							isParent(entry)
+								? ''
+								: entry.kind === 'directory'
+									? t('directory')
+									: suffix.toLowerCase() || '—'
+						}}</span>
 						<span class="workspace-file-size">{{
 							isParent(entry)
 								? ''
 								: entry.kind === 'directory'
-									? filesOnly
+									? filesOnly || showsType
 										? '—'
 										: t('directory')
 									: size(entry.size)
-						}}</span>
-						<span class="workspace-file-permissions">{{
-							isParent(entry) ? '' : (entry.mode & 0o7777).toString(8).padStart(4, '0')
 						}}</span>
 						<span
 							v-if="!isParent(entry)"
@@ -345,9 +372,10 @@
 
 <style scoped>
 	.workspace-file-viewport {
-		--file-size-track: clamp(54px, var(--file-size-width, 76px), 15%);
-		--file-permissions-track: clamp(70px, var(--file-permissions-width, 86px), 17%);
-		--file-modified-track: clamp(86px, var(--file-modified-width, 144px), 28%);
+		--file-permissions-track: clamp(70px, var(--file-permissions-width), 15%);
+		--file-type-track: clamp(64px, var(--file-type-width), 16%);
+		--file-size-track: clamp(60px, var(--file-size-width), 15%);
+		--file-modified-track: clamp(100px, var(--file-modified-width), 26%);
 		--file-columns: minmax(0, 1fr);
 		position: relative;
 		display: grid;
@@ -361,15 +389,18 @@
 		--file-columns: minmax(0, 1fr) var(--file-size-track);
 	}
 	.workspace-file-viewport[data-file-layout='permissions'] {
-		--file-columns: minmax(0, 1fr) var(--file-size-track) var(--file-permissions-track);
+		--file-columns: minmax(0, 1fr) var(--file-permissions-track) var(--file-size-track);
+	}
+	.workspace-file-viewport[data-file-layout='type'] {
+		--file-columns: minmax(0, 1fr) var(--file-permissions-track) var(--file-type-track) var(--file-size-track);
 	}
 	.workspace-file-viewport[data-file-layout='full'] {
-		--file-name-space: calc(
-			100% - var(--file-size-track) - var(--file-permissions-track) - var(--file-modified-track) - 3 *
-				var(--file-column-gap)
-		);
-		--file-columns: min(var(--file-name-width, 100%), var(--file-name-space)) var(--file-size-track)
-			var(--file-permissions-track) var(--file-modified-track);
+		--file-columns: minmax(0, 1fr) var(--file-permissions-track) var(--file-type-track) var(--file-size-track)
+			var(--file-modified-track);
+	}
+	.workspace-file-viewport[data-file-layout='full']
+		:is(.workspace-file-column[data-column='name'], .workspace-file-name) {
+		max-inline-size: var(--file-name-width, 100%);
 	}
 	.workspace-file-list {
 		box-sizing: border-box;
@@ -447,6 +478,7 @@
 		min-width: 0;
 	}
 	.workspace-file-stem,
+	.workspace-file-extension,
 	.workspace-file-location {
 		min-width: 0;
 		overflow: hidden;
@@ -455,6 +487,7 @@
 	}
 	.workspace-file-extension {
 		flex: none;
+		max-inline-size: 100%;
 	}
 	.workspace-file-location {
 		font-size: 11px;
@@ -462,6 +495,7 @@
 		line-height: 16px;
 		color: var(--ui-muted);
 	}
+	.workspace-file-type,
 	.workspace-file-size,
 	.workspace-file-permissions,
 	.workspace-file-modified {
@@ -474,9 +508,19 @@
 		white-space: nowrap;
 		opacity: 0.85;
 	}
+	.workspace-file-permissions,
+	.workspace-file-type {
+		text-align: center;
+	}
+	.workspace-file-size,
+	.workspace-file-modified {
+		text-align: end;
+	}
 	[data-file-layout='compact'] :is(.workspace-file-size, .workspace-file-column[data-column='size']),
 	:is([data-file-layout='compact'], [data-file-layout='size'])
 		:is(.workspace-file-permissions, .workspace-file-column[data-column='permissions']),
+	.workspace-file-viewport:not([data-file-layout='type'], [data-file-layout='full'])
+		:is(.workspace-file-type, .workspace-file-column[data-column='type']),
 	.workspace-file-viewport:not([data-file-layout='full'])
 		:is(.workspace-file-modified, .workspace-file-column[data-column='modified']),
 	.workspace-file-column-resizer {
@@ -511,10 +555,21 @@
 		min-width: 0;
 		align-items: center;
 	}
+	.workspace-file-column:is([data-column='permissions'], [data-column='type']) {
+		justify-content: center;
+	}
+	.workspace-file-column:is([data-column='size'], [data-column='modified']) {
+		justify-content: flex-end;
+	}
+	.workspace-file-column:is([data-column='size'], [data-column='modified']),
+	.workspace-file-size,
+	.workspace-file-modified {
+		padding-inline-end: 4px;
+	}
 	.workspace-file-column button {
 		display: flex;
 		align-items: center;
-		gap: 3px;
+		gap: 4px;
 		border: 0;
 		background: transparent;
 		color: inherit;
@@ -523,9 +578,16 @@
 		padding-inline: 0;
 		white-space: nowrap;
 	}
+	.workspace-file-column[data-column='modified'] button {
+		flex-direction: row-reverse;
+	}
+	.workspace-file-column button[aria-pressed='true'] {
+		color: var(--ui-text);
+	}
 	.workspace-file-column-resizer {
 		position: absolute;
-		inset: 0 -5px 0 auto;
+		inset-block: 0;
+		inset-inline-end: 0;
 		inline-size: 10px;
 		cursor: col-resize;
 		touch-action: none;
@@ -533,8 +595,8 @@
 	.workspace-file-column-resizer:is(:hover, :focus-visible) {
 		background: color-mix(in srgb, var(--ui-primary) 18%, transparent);
 	}
-	.workspace-file-column:last-child .workspace-file-column-resizer {
-		inset-inline-end: 0;
+	.workspace-file-column:not([data-column='name']) .workspace-file-column-resizer {
+		inset-inline: -5px auto;
 	}
 	.workspace-file-viewport:is([data-files-only], :not([data-file-layout='compact'])) .workspace-file-list {
 		min-height: 0;

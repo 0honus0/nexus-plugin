@@ -15,6 +15,7 @@ export const messages = {
 		editor: {
 			settings: 'Editor settings',
 			location: 'File location',
+			copyPath: 'Copy file path',
 			tabScope: 'Tabs in new windows',
 			shared: 'Shared across sessions',
 			perSession: 'Separate by session',
@@ -29,7 +30,6 @@ export const messages = {
 			closeRight: 'Close tabs to the right',
 			discardTabs: 'Discard the unsaved changes in the tabs being closed?',
 		},
-		readOnly: 'Read only',
 		find: 'Find in file',
 		search: {
 			previous: 'Previous match',
@@ -88,6 +88,7 @@ export const messages = {
 		},
 		notices: {
 			FILE_PREVIEW_SAVED: 'Saved',
+			FILE_PREVIEW_PATH_COPIED: 'File path copied.',
 			FILE_PREVIEW_UNREPRESENTABLE:
 				'Some characters cannot be saved in this encoding. Your edits are still here.',
 			FILE_PREVIEW_SAVE_FAILED: 'Could not save the file.',
@@ -118,6 +119,7 @@ export const messages = {
 		editor: {
 			settings: '编辑器设置',
 			location: '文件位置',
+			copyPath: '复制文件路径',
 			tabScope: '新窗口标签范围',
 			shared: '跨会话共享',
 			perSession: '每个会话独立',
@@ -132,7 +134,6 @@ export const messages = {
 			closeRight: '关闭右侧标签',
 			discardTabs: '要放弃即将关闭的标签中未保存的更改吗？',
 		},
-		readOnly: '只读',
 		find: '在文件中查找',
 		search: {
 			previous: '上一个匹配项',
@@ -191,6 +192,7 @@ export const messages = {
 		},
 		notices: {
 			FILE_PREVIEW_SAVED: '已保存',
+			FILE_PREVIEW_PATH_COPIED: '文件路径已复制。',
 			FILE_PREVIEW_UNREPRESENTABLE: '当前编码无法保存部分字符，编辑内容已保留。',
 			FILE_PREVIEW_SAVE_FAILED: '保存文件失败。',
 			FILE_PREVIEW_READ_FAILED: '无法重新读取远程文件，当前文档已保留。',
@@ -206,4 +208,8 @@ export const messages = {
 
 export function language(locale?: string) {
 	return locale?.startsWith('zh') ? 'zh' : 'en';
+}
+
+export function fileManagerTitle(locale?: string) {
+	return messages[language(locale)].title;
 }

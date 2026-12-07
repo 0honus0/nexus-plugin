@@ -197,7 +197,6 @@
 .plugin-catalog-editor .ui-dialog__footer {
 	justify-content: flex-end;
 	padding-block: 12px;
-	border-block-start: 1px solid var(--ui-border);
 }
 
 .plugin-catalog-editor .ui-dialog__footer > button {

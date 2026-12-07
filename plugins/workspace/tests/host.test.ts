@@ -196,6 +196,13 @@ async function runWorkspace() {
 	const saveFavorite = Promise.withResolvers<void>();
 	const handshakeStarted = Promise.withResolvers<void>();
 	const releaseHandshake = Promise.withResolvers<void>();
+	const layoutReads: string[] = [];
+	const layoutPath = base + '/layouts/';
+	page.on('request', (request) => {
+		const { pathname } = new URL(request.url());
+		if (request.method() === 'GET' && pathname.startsWith(layoutPath))
+			layoutReads.push(pathname.slice(layoutPath.length));
+	});
 	await page.route('**' + base + '/sessions', async (route) => {
 		if (route.request().method() === 'POST' && route.request().postDataJSON().connectionId === connection.id) {
 			handshakeStarted.resolve();
@@ -239,9 +246,9 @@ async function runWorkspace() {
 	await page.getByLabel('Password', { exact: true }).fill('sdk-fixture-password');
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 	const tile = page.locator('[data-tile="@nexus-terminal/workspace:applications:main"]');
-	await tile.getByRole('button', { name: 'Workspace', exact: true }).click();
-	const workspace = page.getByRole('region', { name: 'Workspace', exact: true }).first();
-	const opening = workspace.getByRole('status', { name: 'Opening Workspace…', exact: true });
+	await tile.getByRole('button', { name: 'Remote Terminal', exact: true }).click();
+	const workspace = page.getByRole('region', { name: 'Remote Terminal', exact: true }).first();
+	const opening = workspace.getByRole('status', { name: 'Opening Remote Terminal…', exact: true });
 	await browserExpect(opening).toBeVisible();
 	await browserExpect(opening).toHaveText('');
 	homeAsset.resolve();
@@ -252,10 +259,14 @@ async function runWorkspace() {
 	expect(requestedSession).toBe(false);
 
 	catalog.resolve();
-	await browserExpect(workspace.getByText('Could not load connections.')).toBeVisible();
+	const catalogNotice = page.locator('[data-ui=toast]');
+	await browserExpect(catalogNotice.getByText('Could not load connections.')).toBeVisible();
+	await browserExpect(workspace.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
 	catalogAvailable = true;
-	await workspace.getByRole('button', { name: 'Retry', exact: true }).click();
+	await catalogNotice.getByRole('button', { name: 'Retry', exact: true }).click();
 	await browserExpect(workspace.getByText('Workspace test SSH', { exact: true })).toBeVisible();
+	await browserExpect.poll(() => requestedSession).toBe(true);
+	expect(layoutReads).toEqual([]);
 	await browserExpect(workspace.getByText('RDP fixture', { exact: true })).toHaveCount(0);
 	await browserExpect(workspace.getByText('VNC fixture', { exact: true })).toHaveCount(0);
 	await workspace.getByRole('button', { name: 'Add connection', exact: true }).click();
@@ -275,7 +286,12 @@ async function runWorkspace() {
 	await browserExpect(connectionDialog).toBeHidden();
 
 	const groupHeading = workspace.locator('.connection-group__heading');
-	await browserExpect(groupHeading.locator('.connection-group__count')).toHaveText('2');
+	const groupCount = groupHeading.locator('.ui-count');
+	await browserExpect(groupCount).toHaveText('2');
+	await browserExpect(groupCount).toHaveCSS('border-radius', '6px');
+	const headingBounds = (await groupHeading.boundingBox())!;
+	const countBounds = (await groupCount.boundingBox())!;
+	expect(countBounds.x + countBounds.width).toBeCloseTo(headingBounds.x + headingBounds.width - 8, 0);
 	await browserExpect(groupHeading).toHaveAttribute('aria-expanded', 'true');
 	await groupHeading.click();
 	await browserExpect(groupHeading).toHaveAttribute('aria-expanded', 'false');
@@ -317,7 +333,7 @@ async function runWorkspace() {
 	const confirmation = page.getByRole('dialog', { name: 'Verify server identity' });
 	try {
 		await handshakeStarted.promise;
-		await browserExpect.poll(() => requestedSession).toBe(true);
+		await browserExpect.poll(() => layoutReads).toEqual(['wide']);
 		await browserExpect(confirmation).toHaveCount(0);
 	} finally {
 		releaseHandshake.resolve();
@@ -327,6 +343,7 @@ async function runWorkspace() {
 	await browserExpect(opening).toBeVisible();
 	sessionAsset.resolve();
 	await browserExpect(workspace.locator('.xterm')).toBeVisible();
+	expect(layoutReads).toEqual(['wide']);
 	await expectFormFields(workspace.locator('.workspace-terminal'));
 	try {
 		const loading = workspace.locator('.status-loading[role="status"]');
@@ -506,7 +523,7 @@ async function runWorkspace() {
 	});
 	await page.reload();
 	await tile
-		.getByRole('button', { name: 'Workspace', exact: true })
+		.getByRole('button', { name: 'Remote Terminal', exact: true })
 		.and(page.locator('button:not([aria-busy="true"])'))
 		.click();
 	const [appearanceReload] = await Promise.all([

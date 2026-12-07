@@ -1,19 +1,26 @@
 <script setup lang="ts">
-	import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
+	import { computed, defineAsyncComponent, onScopeDispose, ref, shallowRef, watch } from 'vue';
 	import { useWindowSize } from '@vueuse/core';
-	import { ArrowDownUp, FolderOpen, Home } from '@lucide/vue';
+	import { ArrowDownUp } from '@lucide/vue';
 	import { UiButton, UiDialog, UiTransition } from 'nexus-terminal/browser/ui';
 	import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
-	import ConnectionDirectory from '../../../../shared/browser/connections/ConnectionDirectory.vue';
-	import CreateSshConnection from '../../../../shared/browser/connections/CreateSshConnection.vue';
-	import SshHostTrust from '../../../../shared/browser/connections/SshHostTrust.vue';
+	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 	import { WorkspaceClient } from './workspace-client.js';
 	import { WorkspaceModuleError } from './workspace-error.js';
 	import { workspaceUuid } from './workspace-uuid.js';
 	import type { FileManagerI18n } from './file-manager-i18n.js';
 	import type { FileManagerWindow } from './file-manager-window.js';
+	import { fileManagerTitle } from './messages.js';
+
+	const ConnectionDirectory = defineAsyncComponent(
+		() => import('../../../../shared/browser/connections/ConnectionDirectory.vue'),
+	);
+	const CreateSshConnection = defineAsyncComponent(
+		() => import('../../../../shared/browser/connections/CreateSshConnection.vue'),
+	);
+	const SshHostTrust = defineAsyncComponent(() => import('../../../../shared/browser/connections/SshHostTrust.vue'));
 
 	const props = defineProps<{
 		context: PluginContextApi;
@@ -41,22 +48,11 @@
 		() => props.connections?.catalog.value.connections.filter(({ type }) => type === 'ssh') ?? [],
 	);
 	const items = computed(() => [
-		...tabs.value.map(({ id, label }) => ({ id, label, icon: FolderOpen, closable: true })),
+		...tabs.value.map(({ id, label }) => ({ id, label, closable: true })),
 		...(active.value === 'home'
-			? [{ id: 'home', label: t('connection'), icon: Home, closable: tabs.value.length > 0 }]
+			? [{ id: 'home', label: fileManagerTitle(props.i18n.language.value), closable: tabs.value.length > 0 }]
 			: []),
 	]);
-
-	async function refresh(): Promise<void> {
-		failed.value = false;
-		try {
-			await props.connections?.refresh(props.view.signal);
-		} catch (cause) {
-			if (props.view.signal.aborted) return;
-			failed.value = true;
-			report(cause);
-		}
-	}
 
 	function connect(connectionId: string): void {
 		if (pending.value) return;
@@ -160,8 +156,21 @@
 	});
 	watch(
 		() => props.connections,
-		(newValue) => {
-			if (newValue && !newValue.loaded.value) void refresh();
+		(api, _previous, onCleanup) => {
+			failed.value = false;
+			if (!api || api.loaded.value) return;
+			const controller = new AbortController();
+			onCleanup(() => controller.abort());
+			const signal = AbortSignal.any([props.view.signal, controller.signal]);
+			void readWithRetry(props.context.app.log, signal, 'WORKSPACE_CONNECTIONS_READ_FAILED', async () => {
+				failed.value = false;
+				try {
+					await api.refresh(signal);
+				} catch (cause) {
+					if (!signal.aborted) failed.value = true;
+					throw cause;
+				}
+			});
 		},
 		{ immediate: true },
 	);
@@ -175,33 +184,35 @@
 
 <template>
 	<section class="workspace-app workspace-connection-view file-manager-app" data-ui-selection="none">
-		<ConnectionDirectory
-			v-show="active === 'home'"
-			:connections="saved"
-			:connections-available="!!connections"
-			:connections-loaded="connections?.loaded.value ?? false"
-			:connections-read-failed="failed"
-			:connecting="opening?.state === 'opening'"
-			:selected="pending?.connectionId ?? ''"
-			:i18n="i18n"
-			files-only
-			@connect="connect($event)"
-			@cancel="cancelOpening"
-			@create="createOpen = true"
-			@retry="refresh"
-		/>
-		<UiTransition preset="fade" :appear="false">
-			<div v-show="active !== 'home'" class="workspace-sessions">
-				<div
-					v-for="tab in tabs"
-					v-show="active === tab.id"
-					:key="tab.id"
-					class="workspace-tab-panel workspace-files-session"
-				>
-					<component :is="files.panel" :owner-id="tab.id" :active="active === tab.id" files-only />
-				</div>
+		<div v-show="active === 'home'" class="file-manager-home">
+			<UiTransition preset="fade">
+				<ConnectionDirectory
+					:connections="saved"
+					:connections-available="!!connections"
+					:connections-loaded="connections?.loaded.value ?? false"
+					:connections-read-failed="failed"
+					:connections-starting="!context.signal.aborted && context.self.backend?.runtime === 'starting'"
+					:offline="!context.app.lifecycle.state.value.online"
+					:connecting="opening?.state === 'opening'"
+					:selected="pending?.connectionId ?? ''"
+					:i18n="i18n"
+					files-only
+					@connect="connect($event)"
+					@cancel="cancelOpening"
+					@create="createOpen = true"
+				/>
+			</UiTransition>
+		</div>
+		<div v-show="active !== 'home'" class="workspace-sessions">
+			<div
+				v-for="tab in tabs"
+				v-show="active === tab.id"
+				:key="tab.id"
+				class="workspace-tab-panel workspace-files-session"
+			>
+				<component :is="files.panel" :owner-id="tab.id" :active="active === tab.id" files-only />
 			</div>
-		</UiTransition>
+		</div>
 	</section>
 	<SshHostTrust
 		:host="opening?.host"
@@ -233,3 +244,13 @@
 		</template>
 	</UiDialog>
 </template>
+
+<style scoped>
+	.file-manager-home {
+		display: flex;
+		flex: 1;
+		grid-area: 1 / 1;
+		min-width: 0;
+		min-height: 0;
+	}
+</style>

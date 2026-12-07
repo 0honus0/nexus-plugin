@@ -4,7 +4,7 @@
 	overflow: auto;
 	padding: 18px clamp(14px, 3cqw, 28px) 28px;
 	overscroll-behavior: contain;
-	background: color-mix(in srgb, var(--ui-text) 3%, var(--ui-surface));
+	background: var(--ui-surface);
 }
 .workspace-home-content {
 	width: min(100%, 1140px);

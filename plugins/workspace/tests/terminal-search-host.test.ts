@@ -60,9 +60,9 @@ it('searches live SSH scrollback with keyboard and touch without sending search 
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 	await page
 		.locator('[data-tile="@nexus-terminal/workspace:applications:main"]')
-		.getByRole('button', { name: 'Workspace', exact: true })
+		.getByRole('button', { name: 'Remote Terminal', exact: true })
 		.click();
-	const workspace = page.getByRole('region', { name: 'Workspace', exact: true }).first();
+	const workspace = page.getByRole('region', { name: 'Remote Terminal', exact: true }).first();
 	const searchPanel = workspace.getByRole('search', { name: 'Find in terminal' });
 	const query = searchPanel.getByRole('searchbox', { name: 'Search terminal output' });
 	const result = searchPanel.getByRole('status');

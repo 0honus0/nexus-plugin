@@ -1,6 +1,6 @@
 <script setup lang="ts">
 	import { computed } from 'vue';
-	import { UiButton, UiEmptyState, UiLoadingTiles } from 'nexus-terminal/browser/ui';
+	import { UiButton, UiEmptyState, UiLoadingTiles, UiTransition } from 'nexus-terminal/browser/ui';
 	import { FolderOpen } from '@lucide/vue';
 	import SshHostTrust from '../../../../shared/browser/connections/SshHostTrust.vue';
 	import FilePane from './FilePane.vue';
@@ -23,32 +23,36 @@
 </script>
 
 <template>
-	<FilePane
-		v-if="entry?.session && entry.state === 'connected'"
-		:key="entry.session.id"
-		:owner-id="ownerId"
-		:session-id="entry.session.id"
-		:session-signal="entry.signal"
-		:directory="entry.directory"
-		:manager="window"
-		:i18n="i18n"
-		:files-only="filesOnly"
-		:scale="scale"
-		:terminal-directory="terminalDirectory"
-		:enabled="active"
-		connected
-		@scale="emit('scale', $event)"
-	/>
-	<div v-else-if="active" class="file-manager-panel-state">
-		<UiEmptyState
-			v-if="entry?.state === 'disconnected'"
-			:icon="FolderOpen"
-			:title="t('sessionStatus.disconnected')"
-		>
-			<UiButton density="compact" @click="window.retry(ownerId)">{{ t('retryConnections') }}</UiButton>
-		</UiEmptyState>
-		<UiLoadingTiles v-else :label="t('sessionStatus.connecting')" />
-	</div>
+	<UiTransition :preset="filesOnly && active ? 'fade' : 'none'">
+		<div class="file-manager-panel">
+			<FilePane
+				v-if="entry?.session && entry.state === 'connected'"
+				:key="entry.session.id"
+				:owner-id="ownerId"
+				:session-id="entry.session.id"
+				:session-signal="entry.signal"
+				:directory="entry.directory"
+				:manager="window"
+				:i18n="i18n"
+				:files-only="filesOnly"
+				:scale="scale"
+				:terminal-directory="terminalDirectory"
+				:enabled="active"
+				connected
+				@scale="emit('scale', $event)"
+			/>
+			<div v-else-if="active" class="file-manager-panel-state">
+				<UiEmptyState
+					v-if="entry?.state === 'disconnected'"
+					:icon="FolderOpen"
+					:title="t('sessionStatus.disconnected')"
+				>
+					<UiButton density="compact" @click="window.retry(ownerId)">{{ t('retryConnections') }}</UiButton>
+				</UiEmptyState>
+				<UiLoadingTiles v-else :label="t('sessionStatus.connecting')" />
+			</div>
+		</div>
+	</UiTransition>
 	<SshHostTrust
 		:host="active ? entry?.host : undefined"
 		:busy="entry?.state === 'opening'"
@@ -59,6 +63,13 @@
 </template>
 
 <style scoped>
+	.file-manager-panel {
+		display: flex;
+		flex: 1;
+		min-width: 0;
+		min-height: 0;
+	}
+
 	.file-manager-panel-state {
 		display: grid;
 		flex: 1;

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 	import '../../../../shared/browser/styles/catalog.css';
 	import { ref, computed, onMounted } from 'vue';
-	import { KeyRound, LockKeyhole, Pencil, Plus, RefreshCw, Search, Trash2 } from '@lucide/vue';
-	import { UiInput, UiButton, UiCard, UiEmptyState, UiDialog } from 'nexus-terminal/browser/ui';
+	import { KeyRound, LockKeyhole, Pencil, Plus, Search, Trash2 } from '@lucide/vue';
+	import { UiInput, UiButton, UiCard, UiEmptyState, UiDialog, UiLoadingTiles } from 'nexus-terminal/browser/ui';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
+	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 	import { useI18n } from 'vue-i18n';
 	import { messages } from './messages.js';
 	import type { CredentialsClient } from './credentials-client-api.js';
@@ -16,10 +17,6 @@
 	const dateFormatter = computed(
 		() => new Intl.DateTimeFormat(locale.value, { year: 'numeric', month: '2-digit', day: '2-digit' }),
 	);
-
-	function refresh() {
-		void props.runtime.refresh(props.view.signal).catch((cause) => props.runtime.report(cause, props.view.signal));
-	}
 
 	const search = ref(''),
 		type = ref('all'),
@@ -52,7 +49,11 @@
 	}
 
 	onMounted(() => {
-		if (!loaded.value) refresh();
+		if (loaded.value) return;
+		const { signal } = props.view;
+		void readWithRetry(props.context.app.log, signal, 'CREDENTIALS_CATALOG_UNAVAILABLE', () =>
+			props.runtime.refresh(signal),
+		);
 	});
 
 	async function remove() {
@@ -74,20 +75,6 @@
 			<div class="plugin-catalog__search">
 				<UiInput v-model="search" :placeholder="t('searchShort')" :aria-label="t('search')">
 					<template #leading><Search :size="16" aria-hidden="true" /></template>
-					<template #trailing>
-						<UiButton
-							class="credentials-refresh"
-							appearance="ghost"
-							icon-only
-							:loading="loading"
-							loading-animation="icon"
-							:aria-label="t('refresh')"
-							:title="t('refresh')"
-							@click="refresh"
-						>
-							<RefreshCw :size="16" aria-hidden="true" />
-						</UiButton>
-					</template>
 				</UiInput>
 			</div>
 			<div class="credentials-options" role="group" :aria-label="t('type')">
@@ -168,6 +155,7 @@
 					</dl>
 				</template>
 			</UiCard>
+			<UiLoadingTiles v-if="!loaded && loading" class="plugin-catalog__empty" :label="t('loadingCredentials')" />
 			<UiEmptyState
 				class="credentials-empty plugin-catalog__empty"
 				v-if="loaded && !entries.length"

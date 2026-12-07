@@ -15,7 +15,7 @@ export class WorkspacePreviewFile implements FileManagerFile {
 		private readonly lifetime: AbortSignal,
 		private readonly transfers: Pick<WorkspaceTransfers, 'download'>,
 		readonly sessionId: string,
-		readonly connectionName: string,
+		readonly serverLabel: string,
 		entry: FileEntry,
 		readonly mode: FileManagerFile['mode'],
 	) {
@@ -39,7 +39,7 @@ export class WorkspacePreviewFile implements FileManagerFile {
 			this.lifetime,
 			this.transfers,
 			this.sessionId,
-			this.connectionName,
+			this.serverLabel,
 			entry,
 			'reuse',
 		);

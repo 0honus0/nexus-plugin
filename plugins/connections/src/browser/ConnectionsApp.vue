@@ -3,20 +3,10 @@
 	import { useI18n } from 'vue-i18n';
 	import { computed, onMounted, ref, shallowReactive, watch, watchEffect, type Ref } from 'vue';
 	import { messages } from './messages.js';
-	import {
-		Activity,
-		Server,
-		Terminal,
-		Monitor,
-		PanelsTopLeft,
-		Search,
-		Plus,
-		RefreshCw,
-		Copy,
-		Trash2,
-	} from '@lucide/vue';
-	import { UiInput, UiButton, UiCard, UiEmptyState, UiDialog } from 'nexus-terminal/browser/ui';
+	import { Activity, Server, Terminal, Monitor, PanelsTopLeft, Search, Plus, Copy, Trash2 } from '@lucide/vue';
+	import { UiInput, UiButton, UiCard, UiEmptyState, UiDialog, UiLoadingTiles } from 'nexus-terminal/browser/ui';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
+	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 	import ConnectionGroups from '../../../../shared/browser/connections/ConnectionGroups.vue';
 	import { groupConnections } from '../../../../shared/browser/connections/group-connections.mjs';
 	import type { Connection } from '../shared/connection-types';
@@ -35,20 +25,10 @@
 	const { catalog, loaded, requests, credentials } = client;
 	const loading = computed(() => requests.value > 0);
 	const { signal } = props.view;
+	const { log } = props.context.app;
 
-	async function refresh() {
-		try {
-			await client.refresh(signal);
-		} catch (cause) {
-			client.report(cause, signal);
-		}
-	}
-
-	async function refreshAll() {
-		await Promise.all([
-			refresh(),
-			credentials.value?.refresh(signal).catch((cause) => client.report(cause, signal)),
-		]);
+	function refresh() {
+		return readWithRetry(log, signal, 'CONNECTIONS_CATALOG_UNAVAILABLE', () => client.refresh(signal));
 	}
 
 	const search = ref(''),
@@ -93,8 +73,12 @@
 
 	watch(
 		credentials,
-		(api) => {
-			if (api && !api.loaded.value) void api.refresh(signal).catch((cause) => client.report(cause, signal));
+		(api, _previous, onCleanup) => {
+			if (!api || api.loaded.value) return;
+			const controller = new AbortController();
+			onCleanup(() => controller.abort());
+			const active = AbortSignal.any([signal, controller.signal]);
+			void readWithRetry(log, active, 'CREDENTIALS_CATALOG_UNAVAILABLE', () => api.refresh(active));
 		},
 		{ immediate: true },
 	);
@@ -149,19 +133,6 @@
 				<div class="plugin-catalog__search">
 					<UiInput v-model="search" :placeholder="t('searchShort')" :aria-label="t('search')">
 						<template #leading><Search :size="16" aria-hidden="true" /></template>
-						<template #trailing>
-							<UiButton
-								class="connections-refresh"
-								appearance="ghost"
-								icon-only
-								:loading="loading"
-								loading-animation="icon"
-								:aria-label="t('refresh')"
-								:title="t('refresh')"
-								@click="refreshAll"
-								><RefreshCw :size="16" aria-hidden="true"
-							/></UiButton>
-						</template>
 					</UiInput>
 				</div>
 			</div>
@@ -263,6 +234,7 @@
 					</UiCard>
 				</div>
 			</ConnectionGroups>
+			<UiLoadingTiles v-if="!loaded && loading" class="plugin-catalog__empty" :label="t('loadingConnections')" />
 			<UiEmptyState
 				class="connections-empty plugin-catalog__empty"
 				v-if="loaded && !groups.size"

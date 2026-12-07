@@ -12,24 +12,26 @@ export function useFileSearch(ctx: PluginContextApi, sessionId: string, path: Re
 	let controller: AbortController | undefined;
 	let revision = 0;
 
-	function invalidate() {
+	function invalidate(keepResults = false) {
 		revision++;
 		controller?.abort();
 		searching.value = false;
-		entries.value = undefined;
-		truncated.value = false;
+		if (!keepResults) {
+			entries.value = undefined;
+			truncated.value = false;
+		}
 	}
 
-	async function search() {
+	async function search(keepResults = false) {
 		timer.stop();
-		invalidate();
+		invalidate(keepResults);
 		const text = query.value.trim();
 		if (!text || signal.aborted || ctx.signal.aborted) return;
 		const current = revision;
 		controller = new AbortController();
 		const requestSignal = AbortSignal.any([signal, ctx.signal, controller.signal]);
 		const client = new WorkspaceClient(ctx, requestSignal);
-		searching.value = true;
+		searching.value = !keepResults;
 		try {
 			const params = new URLSearchParams({ path: path.value, query: text });
 			const result = await client.request(
@@ -89,5 +91,7 @@ export function useFileSearch(ctx: PluginContextApi, sessionId: string, path: Re
 		entries,
 		active: computed(() => !!query.value.trim()),
 		search,
+
+		refresh: () => (searching.value ? undefined : search(true)),
 	};
 }

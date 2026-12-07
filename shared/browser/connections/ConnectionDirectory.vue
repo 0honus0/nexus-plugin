@@ -13,6 +13,8 @@
 		connectionsAvailable: boolean;
 		connectionsLoaded: boolean;
 		connectionsReadFailed: boolean;
+		connectionsStarting: boolean;
+		offline: boolean;
 		connecting: boolean;
 		selected: string;
 		filesOnly?: boolean;
@@ -22,13 +24,19 @@
 		connect: [id: string];
 		cancel: [];
 		create: [];
-		retry: [];
 	}>();
 	const { t, n } = props.i18n;
 	const createLabel = computed(() => t(props.filesOnly ? 'quickConnect.title' : 'addConnection'));
 	const search = ref('');
 	const searchField = ref<HTMLElement>();
 	const query = computed(() => search.value.trim().toLocaleLowerCase());
+	const loadingConnections = computed(
+		() =>
+			!props.offline &&
+			!props.connectionsLoaded &&
+			!props.connectionsReadFailed &&
+			(props.connectionsAvailable || props.connectionsStarting),
+	);
 
 	function clearSearch() {
 		search.value = '';
@@ -102,7 +110,7 @@
 					tone="primary"
 					appearance="soft"
 					icon-only
-					:disabled="!connectionsAvailable || connecting"
+					:disabled="offline || !connectionsAvailable || connecting"
 					:aria-label="createLabel"
 					:title="createLabel"
 					@click="emit('create')"
@@ -111,17 +119,14 @@
 				</UiButton>
 			</header>
 			<slot name="suspended" />
-			<div
-				class="workspace-home-groups"
-				:aria-busy="connectionsAvailable && !connectionsLoaded && !connectionsReadFailed"
-			>
+			<div class="workspace-home-groups" :aria-busy="loadingConnections">
 				<div v-if="!connectionsLoaded" class="workspace-home-empty">
-					<p v-if="!connectionsAvailable" role="status">{{ t('connectionsUnavailable') }}</p>
-					<template v-else-if="connectionsReadFailed">
-						<p>{{ t('connectionsReadFailed') }}</p>
-						<UiButton @click="emit('retry')">{{ t('retryConnections') }}</UiButton>
-					</template>
-					<UiLoadingTiles v-else :label="t('loadingConnections')" />
+					<p v-if="offline" role="status">{{ t('connectionsOffline') }}</p>
+					<UiLoadingTiles
+						v-else-if="loadingConnections"
+						:label="t(connectionsAvailable ? 'loadingConnections' : 'restoringConnections')"
+					/>
+					<p v-else-if="!connectionsAvailable" role="status">{{ t('connectionsUnavailable') }}</p>
 				</div>
 				<ConnectionGroups
 					v-show="groups.size"
@@ -141,7 +146,7 @@
 							:description="address(connection)"
 							:action-label="cardLabel(connection)"
 							:data-ui-tooltip="isOpening(connection) ? t('cancel') : connectionWarning(connection)"
-							:disabled="connecting && !isOpening(connection)"
+							:disabled="!isOpening(connection) && (connecting || offline || !connectionsAvailable)"
 							:aria-busy="isOpening(connection)"
 							@select="isOpening(connection) ? emit('cancel') : emit('connect', connection.id)"
 						>
@@ -177,7 +182,7 @@
 						class="workspace-home-add"
 						tone="primary"
 						appearance="solid"
-						:disabled="!connectionsAvailable"
+						:disabled="offline || !connectionsAvailable"
 						:title="createLabel"
 						@click="emit('create')"
 					>

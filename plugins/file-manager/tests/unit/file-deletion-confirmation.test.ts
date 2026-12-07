@@ -150,7 +150,7 @@ it('reads the current preference for each operation and still confirms non-delet
 	}
 });
 
-it('blocks duplicate direct deletions, captures the selection and reports failures without opening a dialog', async () => {
+it('blocks duplicate direct deletions and reconciles a failed deletion without opening a dialog', async () => {
 	let reject!: (cause: unknown) => void;
 	request.mockImplementationOnce(
 		() =>
@@ -173,7 +173,7 @@ it('blocks duplicate direct deletions, captures the selection and reports failur
 		expect(report).toHaveBeenCalledWith(error);
 		expect(files.mutating.value).toBe(false);
 		expect(operations.state.kind).toBeUndefined();
-		expect(changed).not.toHaveBeenCalled();
+		expect(changed).toHaveBeenCalledOnce();
 	} finally {
 		scope.stop();
 	}
@@ -281,7 +281,33 @@ it('recognizes the host HTTP error code and only replaces an existing destinatio
 			overwrite: true,
 		});
 		expect(operations.state.overwrite).toBe(false);
-		expect(changed).toHaveBeenCalledTimes(1);
+		expect(changed).not.toHaveBeenCalled();
+	} finally {
+		scope.stop();
+	}
+});
+
+it('keeps the current directory listing when a drag-and-drop move is accepted', async () => {
+	const { operations, files, scope } = setup();
+	try {
+		await operations.move([file.path], '/target');
+		expect(request.mock.calls[0]?.[2]).toMatchObject({ paths: [file.path], destination: '/target', move: true });
+		expect(files.mutating.value).toBe(false);
+		expect(changed).not.toHaveBeenCalled();
+	} finally {
+		scope.stop();
+	}
+});
+
+it.each(['remove', 'permissions'] as const)('reconciles the list after a partial %s failure', async (operation) => {
+	const { operations, scope } = setup();
+	const failure = new Error('Batch did not finish');
+	try {
+		await operations.open(operation, [file, folder]);
+		request.mockRejectedValueOnce(failure);
+		await operations.save();
+		expect(report).toHaveBeenCalledExactlyOnceWith(failure);
+		expect(changed).toHaveBeenCalledOnce();
 	} finally {
 		scope.stop();
 	}

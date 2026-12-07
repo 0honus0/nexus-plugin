@@ -1,6 +1,6 @@
 <script setup lang="ts">
-	import { computed, defineAsyncComponent, onScopeDispose, ref, shallowRef, watch } from 'vue';
-	import { useEventListener } from '@vueuse/core';
+	import { computed, defineAsyncComponent, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue';
+	import { useElementSize, useEventListener, useMediaQuery } from '@vueuse/core';
 	import { useI18n } from 'vue-i18n';
 	import type { FileManagerFile } from './file-document-types.js';
 	import type { PluginBrowserLogApi } from 'nexus-terminal/browser';
@@ -17,7 +17,6 @@
 		RotateCw,
 		Save,
 		Search,
-		Server,
 		ZoomIn,
 	} from '@lucide/vue';
 	import {
@@ -31,6 +30,7 @@
 	import { sha256 } from '@noble/hashes/sha2.js';
 	import { bytesToHex } from '@noble/hashes/utils.js';
 	import type { EditorSettings } from './editor-preferences.js';
+	import FileLocation from './FileLocation.vue';
 	import {
 		applyLineEndings,
 		isDirty,
@@ -63,10 +63,13 @@
 		focused: boolean;
 		editorSettings: Readonly<EditorSettings>;
 	}>();
-	const emit = defineEmits<{ open: [file: FileManagerFile]; location: [] }>();
+	const emit = defineEmits<{ open: [file: FileManagerFile] }>();
 	const { locale } = useI18n({ useScope: 'global' });
 	const copy = computed(() => messages[language(locale.value)]);
-	const fileLocation = computed(() => props.tab.file.connectionName + ' · ' + props.tab.file.path);
+	const surface = useTemplateRef<HTMLElement>('surface');
+	const { width } = useElementSize(surface);
+	const touchFooter = useMediaQuery('(pointer: coarse)');
+	const compactDesktopFooter = computed(() => !touchFooter.value && width.value > 0 && width.value <= 410);
 	const state = ref<'loading' | 'tooLarge' | 'binary' | 'invalidText' | 'failed' | 'ready'>(
 		props.tab.text ? 'ready' : 'loading',
 	);
@@ -124,10 +127,19 @@
 		docx.value && docxViewportWidth.value ? Math.min(1, docxViewportWidth.value / docx.value.fitWidth) : 1,
 	);
 	const docxScale = computed(() => (zoom.value === 'fit' ? docxFit.value : zoom.value / 100));
-	const modeOptions = computed(() =>
-		props.tab.format.kind === 'markdown' ? (['preview', 'split', 'edit'] as const) : (['preview', 'edit'] as const),
-	);
 	const modeIcons = { preview: Eye, split: Columns2, edit: Pencil };
+	const modeOptions = computed(() => {
+		const modes =
+			props.tab.format.kind === 'markdown'
+				? (['preview', 'split', 'edit'] as const)
+				: (['preview', 'edit'] as const);
+		return modes.map((mode) => ({
+			id: 'mode:' + mode,
+			mode,
+			label: copy.value[mode === 'preview' ? 'rendered' : mode],
+			icon: modeIcons[mode],
+		}));
+	});
 	const zoomLabel = computed(() => (zoom.value === 'fit' ? copy.value.fit : zoom.value + '%'));
 	const zoomActions = computed(() => [
 		{ id: 'zoomOut', label: copy.value.zoomOut, icon: Minus, disabled: zoom.value === zoomLimits.min },
@@ -153,7 +165,7 @@
 		},
 	]);
 
-	const mobileActions = computed(() => [
+	const overflowActions = computed(() => [
 		...fileActions.value,
 		...(zoomable.value && !fitZoom
 			? zoomActions.value.map((action) => ({
@@ -162,10 +174,19 @@
 					separatorBefore: action.id === 'zoomOut',
 				}))
 			: []),
+		...(compactDesktopFooter.value && editor.value && state.value === 'ready'
+			? modeOptions.value.map((option, index) => ({
+					...option,
+					separatorBefore: index === 0,
+					disabled: option.mode === props.tab.mode,
+				}))
+			: []),
 	]);
 
 	function runFileAction(id: string) {
-		if (id === 'find') codeEditor.value?.openSearch();
+		const viewMode = modeOptions.value.find((option) => option.id === id)?.mode;
+		if (viewMode) props.tab.mode = viewMode;
+		else if (id === 'find') codeEditor.value?.openSearch();
 		else if (id === 'refresh') reload();
 		else if (id === 'download') download();
 		else if (id === 'zoomIn') setZoom(currentZoom() + (imageSize.value ? 25 : 10));
@@ -174,9 +195,20 @@
 		else if (id === 'fit' && fitZoom) zoom.value = 'fit';
 	}
 
-	function report(code: keyof typeof messages.en.notices) {
-		if (!active.aborted)
-			props.log.report({ code, level: code === 'FILE_PREVIEW_SAVED' ? 'info' : 'warn', userVisible: true });
+	function report(
+		code: keyof typeof messages.en.notices | 'WORKSPACE_PATH_COPY_FAILED',
+		level: 'info' | 'warn' = 'warn',
+	) {
+		if (!active.aborted) props.log.report({ code, level, userVisible: true });
+	}
+
+	async function copyFilePath() {
+		try {
+			await navigator.clipboard.writeText(props.tab.file.path);
+			report('FILE_PREVIEW_PATH_COPIED', 'info');
+		} catch {
+			report('WORKSPACE_PATH_COPY_FAILED');
+		}
 	}
 
 	watch(editorVisible, (visible) => {
@@ -329,7 +361,7 @@
 			text.mixedLineEndings = lineEnding === 'mixed' ? (content.match(/\r\n|\r|\n/gu) ?? []) : [];
 			text.hash = bytesToHex(sha256(encoded));
 			tab.bytes = encoded.buffer;
-			report('FILE_PREVIEW_SAVED');
+			report('FILE_PREVIEW_SAVED', 'info');
 		} catch (cause) {
 			if (active.aborted) return;
 			const code = typeof cause === 'object' && cause !== null && 'code' in cause ? cause.code : undefined;
@@ -431,7 +463,7 @@
 </script>
 
 <template>
-	<section class="file-preview" :aria-label="tab.file.name" @keydown.capture="shortcut">
+	<section ref="surface" class="file-preview" :aria-label="tab.file.name" @keydown.capture="shortcut">
 		<UiEmptyState v-if="state === 'binary'" :icon="File" :title="copy.previewStatus.binary">
 			<UiButton tone="primary" @click="download">
 				<template #leading><ArrowDownToLine :size="16" /></template>
@@ -532,27 +564,18 @@
 			:label="copy.previewStatus.loading"
 		/>
 		<UiEmptyState v-else :icon="File" :title="copy.previewStatus[state]" />
-		<footer class="file-preview__footer">
+		<footer class="file-preview__footer" :data-touch="touchFooter || undefined">
 			<div class="file-preview__info">
-				<UiButton
-					class="file-preview__location"
-					appearance="ghost"
-					density="compact"
-					:aria-label="copy.editor.location + ' · ' + fileLocation"
-					:title="fileLocation"
-					aria-haspopup="dialog"
-					@click="emit('location')"
-				>
-					<template #leading><Server :size="14" aria-hidden="true" /></template>
-					<span class="file-preview__source" dir="auto">{{ tab.file.connectionName }}</span>
-				</UiButton>
+				<FileLocation
+					:address="tab.file.serverLabel"
+					:path="tab.file.path"
+					:label="copy.editor.location"
+					:copy-label="copy.editor.copyPath"
+					:visible="visible"
+					@copy="copyFilePath"
+				/>
 				<span v-if="imageSize" class="file-preview__metadata"
 					>{{ imageSize.width }} × {{ imageSize.height }}</span
-				>
-				<span
-					v-else-if="(tab.text && tab.mode === 'preview') || (office && state === 'ready')"
-					class="file-preview__metadata"
-					>{{ copy.readOnly }}</span
 				>
 			</div>
 			<div v-if="state === 'binary' && editor" class="file-preview__tools">
@@ -587,22 +610,22 @@
 					@update:model-value="chooseLineEnding"
 				/>
 				<div
-					v-if="editor && state === 'ready'"
+					v-if="editor && state === 'ready' && !compactDesktopFooter"
 					class="file-preview__modes"
 					:aria-label="copy.viewMode"
 					role="group"
 				>
 					<button
-						v-for="mode in modeOptions"
+						v-for="{ mode, label, icon } in modeOptions"
 						:key="mode"
 						type="button"
 						:aria-pressed="tab.mode === mode"
-						:aria-label="copy[mode === 'preview' ? 'rendered' : mode]"
-						:data-ui-tooltip="copy[mode === 'preview' ? 'rendered' : mode]"
+						:aria-label="label"
+						:data-ui-tooltip="label"
 						@click="tab.mode = mode"
 					>
-						<span>{{ copy[mode === 'preview' ? 'rendered' : mode] }}</span>
-						<component :is="modeIcons[mode]" :size="15" aria-hidden="true" />
+						<span>{{ label }}</span>
+						<component :is="icon" :size="15" aria-hidden="true" />
 					</button>
 				</div>
 				<UiDropdownMenu v-if="zoomable" :items="zoomActions" @select="runFileAction">
@@ -631,7 +654,7 @@
 					@click="runFileAction(action.id)"
 					><component :is="action.icon" :size="15"
 				/></UiButton>
-				<UiDropdownMenu :items="mobileActions" @select="runFileAction">
+				<UiDropdownMenu :items="overflowActions" @select="runFileAction">
 					<UiButton
 						class="file-preview__more"
 						appearance="ghost"
@@ -814,15 +837,6 @@
 		color: var(--ui-muted);
 		font-size: 12px;
 	}
-	.file-preview__location {
-		min-width: 0;
-		flex: 0 1 auto;
-		--ui-button-padding-inline: 6px;
-	}
-	.file-preview__location :deep(.ui-button__content) {
-		min-width: 0;
-	}
-	.file-preview__source,
 	.file-preview__metadata {
 		min-width: 0;
 		overflow: hidden;
@@ -873,25 +887,28 @@
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
 	}
-	@container file-preview (max-width: 480px) {
+	@container file-preview (max-width: 560px) {
 		.file-preview__footer {
 			gap: 5px;
 			padding-inline: 7px;
 		}
 		.file-preview__info {
+			min-inline-size: min(104px, 32cqi);
 			gap: 4px;
 		}
-		.file-preview__location {
-			--ui-button-height: 30px;
-			flex: none;
+		.file-preview__footer[data-touch] {
+			flex-wrap: wrap;
 		}
-		.file-preview__source {
-			display: none;
+		.file-preview__footer[data-touch] .file-preview__info {
+			flex: 1 1 auto;
+			min-inline-size: 0;
+			max-inline-size: 100%;
 		}
 		.file-preview__tools {
 			--ui-button-height: 30px;
 			flex: 0 1 auto;
 			min-width: 0;
+			margin-inline-start: auto;
 		}
 		.file-preview__tools > button {
 			flex-shrink: 0;

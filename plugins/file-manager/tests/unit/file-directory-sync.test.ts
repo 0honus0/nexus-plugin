@@ -54,6 +54,69 @@ it('uses the last directory when a replacement SFTP session starts', async () =>
 	}
 });
 
+it('reuses a directory prefetch after leaving and returning to its row', async () => {
+	const f = fixture();
+	try {
+		f.json.mockResolvedValueOnce({ path: '/home', entries: [] });
+		f.online.value = true;
+		await vi.waitFor(() => expect(f.files.loaded.value).toBe(true));
+		vi.useFakeTimers();
+		const result = Promise.withResolvers<RemoteDirectory>();
+		f.json.mockReturnValueOnce(result.promise);
+		f.files.prefetch('/home/child');
+		await vi.advanceTimersByTimeAsync(20);
+		const request = f.json.mock.calls[1];
+		expect(request?.[0]).toBe('sessions/test/directory?path=%2Fhome%2Fchild');
+
+		f.files.cancelScheduledPrefetch();
+		f.files.prefetch('/home/child');
+		const opened = f.files.load('/home/child');
+		expect(request?.[2].signal?.aborted).toBe(false);
+		result.resolve({ path: '/home/child', entries: [] });
+		expect(await opened).toBe('/home/child');
+		expect(f.json).toHaveBeenCalledTimes(2);
+	} finally {
+		f.scope.stop();
+		vi.useRealTimers();
+	}
+});
+
+it('replaces a pending prefetch only when the pointer stays on another directory', async () => {
+	const f = fixture();
+	try {
+		f.json.mockResolvedValueOnce({ path: '/home', entries: [] });
+		f.online.value = true;
+		await vi.waitFor(() => expect(f.files.loaded.value).toBe(true));
+		vi.useFakeTimers();
+		const first = Promise.withResolvers<RemoteDirectory>();
+		f.json.mockReturnValueOnce(first.promise);
+		f.files.prefetch('/home/first');
+		await vi.advanceTimersByTimeAsync(20);
+		const request = f.json.mock.calls[1];
+
+		f.files.cancelScheduledPrefetch();
+		f.files.prefetch('/home/passed');
+		await vi.advanceTimersByTimeAsync(19);
+		f.files.cancelScheduledPrefetch();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(f.json).toHaveBeenCalledTimes(2);
+		expect(request?.[2].signal?.aborted).toBe(false);
+
+		f.json.mockResolvedValueOnce({ path: '/home/next', entries: [] });
+		f.files.prefetch('/home/next');
+		await vi.advanceTimersByTimeAsync(20);
+		expect(request?.[2].signal?.aborted).toBe(true);
+		first.resolve({ path: '/home/first', entries: [] });
+		const opened = f.files.load('/home/next');
+		expect(f.files.showDirectoryLoading.value).toBe(false);
+		expect(await opened).toBe('/home/next');
+		expect(f.json).toHaveBeenCalledTimes(3);
+	} finally {
+		f.scope.stop();
+		vi.useRealTimers();
+	}
+});
+
 it('keeps the refresh indicator idle while following the terminal and preserves the current path until listing arrives', async () => {
 	const f = fixture();
 	try {
@@ -64,6 +127,7 @@ it('keeps the refresh indicator idle while following the terminal and preserves 
 		f.json.mockResolvedValueOnce('/new').mockReturnValueOnce(listing.promise);
 		const pending = f.files.followTerminal();
 		await vi.waitFor(() => expect(f.files.loading.value).toBe(true));
+		expect(f.files.showDirectoryLoading.value).toBe(true);
 		expect(f.files.showRefreshLoading.value).toBe(false);
 		expect(f.files.path.value).toBe('/old');
 		expect(f.files.directoryChanging.value).toBe(true);
@@ -75,6 +139,7 @@ it('keeps the refresh indicator idle while following the terminal and preserves 
 		const refresh = Promise.withResolvers<RemoteDirectory>();
 		f.json.mockReturnValueOnce(refresh.promise);
 		const manual = f.files.load();
+		expect(f.files.showDirectoryLoading.value).toBe(true);
 		expect(f.files.showRefreshLoading.value).toBe(true);
 		refresh.resolve({ path: '/new', entries: [] });
 		await manual;
@@ -84,6 +149,7 @@ it('keeps the refresh indicator idle while following the terminal and preserves 
 		f.json.mockReturnValueOnce(background.promise);
 		f.revision.value++;
 		expect(f.files.loading.value).toBe(true);
+		expect(f.files.showDirectoryLoading.value).toBe(false);
 		expect(f.files.showRefreshLoading.value).toBe(false);
 		expect(f.files.directoryChanging.value).toBe(false);
 		background.resolve({ path: '/new', entries: [] });

@@ -1,12 +1,14 @@
 import { computed, onScopeDispose, ref } from 'vue';
 import type { z } from 'zod';
-import type { PluginContextApi } from 'nexus-terminal/browser';
+import type { PluginContextApi, PluginViewCloseEvent } from 'nexus-terminal/browser';
 import { TerminalControlSchema } from '../shared/workspace-types';
 type Control = z.infer<typeof TerminalControlSchema>;
 
 type LatencyReply = Extract<Control, { type: 'latency' }>;
 
 type Output = Exclude<Control, LatencyReply> | { type: 'output'; data: Uint8Array };
+
+const reconnectCloseCode = 4000;
 
 /** The connection tab owns its attachment. Switching terminal/files never detaches SSH. */
 export function useSessionTransport(
@@ -155,7 +157,7 @@ export function useSessionTransport(
 		)
 			return;
 		revision++;
-		stream?.close(4000);
+		stream?.close(reconnectCloseCode);
 		stream = undefined;
 		reset();
 		connect();
@@ -187,6 +189,16 @@ export function useSessionTransport(
 		measureLatency,
 		connect,
 		recover,
+
+		deferRelease(event: PluginViewCloseEvent) {
+			// Keep the server's reconnect grace while the background task submits the presentation.
+			const disconnect = () => {
+				if (!event.defaultPrevented) stream?.close(reconnectCloseCode);
+			};
+
+			viewSignal.addEventListener('abort', disconnect, { once: true, signal: lifetime.signal });
+			return () => viewSignal.removeEventListener('abort', disconnect);
+		},
 
 		ready(message: Output) {
 			if (snapshot === message) rendered.value = true;

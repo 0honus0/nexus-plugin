@@ -7,6 +7,8 @@ declare const ConnectionDirectory: DefineComponent<{
 	connectionsAvailable: boolean;
 	connectionsLoaded: boolean;
 	connectionsReadFailed: boolean;
+	connectionsStarting: boolean;
+	offline: boolean;
 	connecting: boolean;
 	selected: string;
 	filesOnly?: boolean;
@@ -14,7 +16,6 @@ declare const ConnectionDirectory: DefineComponent<{
 	onConnect?: (id: string) => void;
 	onCancel?: () => void;
 	onCreate?: () => void;
-	onRetry?: () => void;
 }>;
 
 export default ConnectionDirectory;

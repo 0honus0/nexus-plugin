@@ -4,6 +4,7 @@
 	import { useI18n } from 'vue-i18n';
 	import { UiActionCard } from 'nexus-terminal/browser/ui';
 	import type { PluginApplicationTileProps } from 'nexus-terminal/browser';
+	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 	import { ConnectionTypeSchema } from '../shared/connection-types';
 	import type { ConnectionsClient } from './connections-client-api.js';
 	import { messages } from './messages.js';
@@ -46,10 +47,11 @@
 	}
 
 	onMounted(() => {
-		if (!loaded.value)
-			void props.runtime
-				.refresh(props.view.signal)
-				.catch((cause) => props.runtime.report(cause, props.view.signal));
+		if (loaded.value) return;
+		const { signal } = props.view;
+		void readWithRetry(props.context.app.log, signal, 'CONNECTIONS_CATALOG_UNAVAILABLE', () =>
+			props.runtime.refresh(signal),
+		);
 	});
 </script>
 
@@ -505,14 +507,6 @@
 		font-size: clamp(7px, 8cqmin, 9px);
 	}
 
-	.connections-tile[data-size='2x1'] .connections-tile__icon {
-		--_icon-size: clamp(17px, 20cqmin, 26px);
-	}
-
-	.connections-tile[data-size='2x1'] .connections-tile__ring {
-		--_ring-size: min(32cqi, 64cqb, 75px);
-	}
-
 	@container (max-width: 176px) {
 		.connections-tile[data-shape='wide'] .connections-tile__icon {
 			display: none;
@@ -526,6 +520,54 @@
 		.connections-tile[data-shape='wide'] .connections-tile__ring {
 			grid-column: 2;
 		}
+	}
+
+	.connections-tile[data-size='2x1'] :deep(.ui-action-card__content) {
+		grid-template-columns: minmax(0, 52cqi) auto;
+		grid-template-rows: auto;
+		place-content: safe center;
+		column-gap: clamp(8px, 10cqmin, 15px);
+	}
+
+	.connections-tile[data-size='2x1'] .connections-tile__info {
+		display: grid;
+		align-self: stretch;
+		align-content: space-between;
+		gap: clamp(4px, 7cqmin, 9px);
+	}
+
+	.connections-tile[data-size='2x1'] .connections-tile__identity {
+		display: flex;
+		justify-content: flex-start;
+		gap: clamp(4px, 5cqmin, 6px);
+	}
+
+	.connections-tile[data-size='2x1'] .connections-tile__icon {
+		--_icon-size: clamp(16px, 20cqmin, 24px);
+		display: grid;
+	}
+
+	.connections-tile[data-size='2x1'] .connections-tile__title {
+		font-size: clamp(12px, 8cqi, 18px);
+	}
+
+	.connections-tile[data-size='2x1'] .connections-tile__groups {
+		grid-area: auto;
+		margin-block-start: 0;
+		column-gap: clamp(5px, 8cqmin, 12px);
+	}
+
+	.connections-tile[data-size='2x1'] .connections-tile__group strong {
+		font-size: clamp(14px, 17cqmin, 20px);
+	}
+
+	.connections-tile[data-size='2x1'] .connections-tile__group > span {
+		font-size: clamp(9px, 5.5cqi, 11px);
+	}
+
+	.connections-tile[data-size='2x1'] .connections-tile__ring {
+		--_ring-size: min(35cqi, 74cqb, 86px);
+		grid-column: 2;
 	}
 
 	.connections-tile:is([data-size='2x2'], [data-size='2x3']) :deep(.ui-action-card__content) {

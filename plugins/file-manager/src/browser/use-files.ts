@@ -33,11 +33,13 @@ export function useFiles(
 	const requestedPath = ref(path.value);
 	const directoryChanging = computed(() => loading.value && (!loaded.value || requestedPath.value !== path.value));
 	let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
-	let prefetchTarget: string | undefined;
 	let rejectedPrefetchTarget: string | undefined;
 	let prefetchRevision = 0;
 	const transfers = useWorkspaceTransfers();
 	const busy = computed(() => mutating.value);
+	const showDirectoryLoading = computed(
+		() => loading.value && (directoryChanging.value || loadingOrigin.value !== 'background'),
+	);
 	const showRefreshLoading = computed(
 		() =>
 			loading.value &&
@@ -52,34 +54,19 @@ export function useFiles(
 		signal,
 	);
 
-	function cancelPrefetch(keep?: string): void {
-		if (!loading.value) directoryCache.cancelExcept(keep);
-		prefetchRevision++;
+	function cancelScheduledPrefetch(): void {
 		clearTimeout(prefetchTimer);
 		prefetchTimer = undefined;
-		prefetchTarget = undefined;
 	}
 
-	function schedulePrefetch(): void {
-		if (prefetchTarget && !prefetchTimer && !signal.aborted) prefetchTimer = setTimeout(runPrefetch, prefetchDelay);
-	}
-
-	function runPrefetch(): void {
-		prefetchTimer = undefined;
-		const target = prefetchTarget;
-		if (!target || !enabled() || loading.value || !directoryCache.idle()) return;
-		prefetchTarget = undefined;
-		if (directoryCache.get(target)) return;
-		const current = prefetchRevision;
-		void directoryCache
-			.read(target)
-			.catch(() => {
-				if (!signal.aborted && current === prefetchRevision) rejectedPrefetchTarget = target;
-			})
-			.finally(schedulePrefetch);
+	function cancelPrefetch(keep?: string): void {
+		cancelScheduledPrefetch();
+		prefetchRevision++;
+		if (!loading.value) directoryCache.cancelExcept(keep);
 	}
 
 	function prefetch(remote: string): void {
+		cancelScheduledPrefetch();
 		if (
 			signal.aborted ||
 			!enabled() ||
@@ -89,10 +76,14 @@ export function useFiles(
 			directoryCache.get(remote)
 		)
 			return;
-		clearTimeout(prefetchTimer);
-		prefetchTimer = undefined;
-		prefetchTarget = remote;
-		schedulePrefetch();
+		prefetchTimer = setTimeout(() => {
+			prefetchTimer = undefined;
+			if (signal.aborted || !enabled() || loading.value) return;
+			const current = ++prefetchRevision;
+			void directoryCache.read(remote).catch(() => {
+				if (!signal.aborted && current === prefetchRevision) rejectedPrefetchTarget = remote;
+			});
+		}, prefetchDelay);
 	}
 
 	function invalidate(): void {
@@ -250,13 +241,14 @@ export function useFiles(
 		loaded,
 		loading,
 		directoryChanging,
+		showDirectoryLoading,
 		showRefreshLoading,
 		mutating,
 		busy,
 		load,
 		followTerminal,
 		prefetch,
-		cancelPrefetch,
+		cancelScheduledPrefetch,
 		upload,
 		uploadTree,
 		download,

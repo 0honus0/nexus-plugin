@@ -153,11 +153,10 @@ export class WorkspaceTransfers {
 			for (const task of value.tasks) {
 				if (!isTransferFinished(task.state) || this.#completedIds.has(task.id)) continue;
 				this.#completedIds.add(task.id);
-				if (task.state === 'completed' || task.state === 'skipped') {
-					this.#retryFiles.delete(task.id);
-					// Downloads never modify remote directory contents. Invalidate once per event.
-					directoryChanged ||= task.state === 'completed' && task.kind !== 'download';
-				}
+				if (task.state === 'completed' || task.state === 'skipped') this.#retryFiles.delete(task.id);
+				// Reconcile remote entries after a confirmed mutation or an uncertain write.
+				directoryChanged ||=
+					task.kind !== 'download' && (task.state === 'completed' || task.state === 'unknown');
 				if (task.error && ['failed', 'unknown'].includes(task.state))
 					this.#log.report({
 						level: 'error',

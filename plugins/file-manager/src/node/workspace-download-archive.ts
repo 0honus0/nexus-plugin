@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import type { SFTPWrapper } from 'ssh2';
 import { isArchivePathComponent, maxTreeEntries } from '../shared/workspace-transfer-http-types';
 import { WorkspaceError } from './workspace-error';
-import { visitSftpDirectory } from './workspace-sftp-directory';
+import { resolveSftpEntries, runSftpBatches, visitSftpDirectory } from './workspace-sftp-directory';
 import { readSftpFile } from './workspace-sftp-streams';
 import type { TransferProgress } from './workspace-transfers';
 
@@ -55,15 +55,12 @@ export class WorkspaceArchiveDownloads {
 	async prepare(sftp: SFTPWrapper, session: string, paths: string[], signal: AbortSignal) {
 		const selection = archiveSelection(paths);
 		const stat = promisify(sftp.lstat.bind(sftp));
-		const realpath = promisify(sftp.realpath.bind(sftp));
-		for (const path of selection.paths) {
-			signal.throwIfAborted();
-			const parent = posix.dirname(path);
-			if ((await realpath(parent)) !== parent) throw new WorkspaceError('WORKSPACE_FILE_KIND_UNSUPPORTED');
-			const attrs = await stat(path);
-			if (!attrs.isFile() && !attrs.isDirectory()) throw new WorkspaceError('WORKSPACE_FILE_KIND_UNSUPPORTED');
-		}
-		signal.throwIfAborted();
+		const entries = await resolveSftpEntries(sftp, selection.paths, signal);
+		if (selection.paths.some((path, index) => path !== entries[index]))
+			throw new WorkspaceError('WORKSPACE_FILE_KIND_UNSUPPORTED');
+		const attributes = await runSftpBatches(sftp, entries, stat, signal);
+		if (attributes.some((attrs) => !attrs.isFile() && !attrs.isDirectory()))
+			throw new WorkspaceError('WORKSPACE_FILE_KIND_UNSUPPORTED');
 		const now = Date.now();
 		for (const [id, ticket] of this.#tickets) if (ticket.expires <= now) this.#tickets.delete(id);
 		if (this.#tickets.size >= 128) throw new WorkspaceError('WORKSPACE_TRANSFER_LIMIT', 409);

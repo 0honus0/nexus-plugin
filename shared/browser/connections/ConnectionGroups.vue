@@ -37,7 +37,7 @@
 			<CollapsibleTrigger class="connection-group__heading">
 				<ChevronRight :size="15" aria-hidden="true" />
 				<span class="connection-group__label" :title="tag || ungrouped">{{ tag || ungrouped }}</span>
-				<span class="connection-group__count">{{ formatCount(items.length) }}</span>
+				<span class="ui-count">{{ formatCount(items.length) }}</span>
 			</CollapsibleTrigger>
 			<CollapsibleContent><slot :tag="tag" /></CollapsibleContent>
 		</CollapsibleRoot>
@@ -82,10 +82,10 @@
 		outline: 2px solid var(--ui-primary);
 		outline-offset: -2px;
 	}
-	.connection-group__heading > svg,
-	.connection-group__count {
+	.connection-group__heading > svg {
 		flex: none;
 		color: var(--ui-muted);
+		transition: transform var(--ui-motion-duration, 140ms);
 	}
 	.connection-group__heading[data-state='open'] > svg {
 		transform: rotate(90deg);
@@ -96,10 +96,8 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.connection-group__count {
-		font-size: 11px;
-		font-weight: 500;
-		font-variant-numeric: tabular-nums;
+	.connection-group__heading > .ui-count {
+		margin-inline-start: auto;
 	}
 	@container (max-width: 480px) {
 		.connection-groups {

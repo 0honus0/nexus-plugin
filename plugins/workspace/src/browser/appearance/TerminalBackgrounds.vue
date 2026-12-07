@@ -284,16 +284,6 @@
 					<Sparkles :size="16" aria-hidden="true" />
 					<span>{{ t('background.library') }}</span>
 				</h3>
-				<UiInput
-					v-model="search"
-					density="compact"
-					:aria-label="t('background.search')"
-					:placeholder="t('background.search')"
-				>
-					<template #leading><Search :size="15" aria-hidden="true" /></template>
-				</UiInput>
-			</header>
-			<div class="workspace-library-actions">
 				<UiButton
 					v-if="settings.preset"
 					appearance="ghost"
@@ -302,27 +292,33 @@
 					@click="stopUsingPreset"
 					>{{ t('background.clearPreset') }}</UiButton
 				>
-				<UiButton
-					appearance="soft"
-					density="compact"
-					:aria-label="t('background.import')"
-					:disabled="!loaded"
-					@click="htmlInput?.click()"
-				>
-					<template #leading><Upload :size="15" /></template>
-					{{ t('background.importHtml') }}
-				</UiButton>
-				<UiButton
-					appearance="solid"
-					tone="primary"
-					density="compact"
-					:aria-label="t('background.new')"
-					:disabled="!loaded"
-					@click="edit()"
-				>
-					<template #leading><Plus :size="16" /></template>
-					{{ t('background.newShort') }}
-				</UiButton>
+			</header>
+			<div class="workspace-library-toolbar">
+				<UiInput v-model="search" density="compact" :aria-label="t('background.search')">
+					<template #leading><Search :size="15" aria-hidden="true" /></template>
+				</UiInput>
+				<div class="workspace-library-actions">
+					<UiButton
+						appearance="soft"
+						density="compact"
+						icon-only
+						:aria-label="t('background.import')"
+						:disabled="!loaded"
+						@click="htmlInput?.click()"
+					>
+						<Upload :size="16" aria-hidden="true" />
+					</UiButton>
+					<UiButton
+						appearance="soft"
+						density="compact"
+						icon-only
+						:aria-label="t('background.new')"
+						:disabled="!loaded"
+						@click="edit()"
+					>
+						<Plus :size="16" aria-hidden="true" />
+					</UiButton>
+				</div>
 			</div>
 			<input
 				ref="htmlInput"

@@ -125,6 +125,35 @@ test(
 		const desktop = await browser({ viewport: { width: 1440, height: 900 } });
 		await expect(desktop.row('alpha.txt')).toBeVisible();
 		await expect(desktop.row('alpha.txt').locator('.workspace-file-modified')).toBeVisible();
+		const directoryRequested = Promise.withResolvers<void>();
+		const allowDirectory = Promise.withResolvers<void>();
+		await desktop.page.route(
+			(url) => url.pathname.endsWith('/directory'),
+			async (route) => {
+				directoryRequested.resolve();
+				await allowDirectory.promise;
+				await route.continue();
+			},
+			{ times: 1 },
+		);
+		await desktop.row('alpha.txt').click();
+		await writeFile(join(directory, 'while-away.txt'), 'created while away');
+		try {
+			await desktop.page.evaluate(async () => {
+				Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+				document.dispatchEvent(new Event('visibilitychange'));
+				await Promise.resolve();
+				Reflect.deleteProperty(document, 'visibilityState');
+				document.dispatchEvent(new Event('visibilitychange'));
+			});
+			await directoryRequested.promise;
+			await expect(desktop.files.locator('.workspace-file-loading')).toHaveCount(0);
+			await expect(desktop.row('alpha.txt')).toHaveAttribute('aria-pressed', 'true');
+		} finally {
+			allowDirectory.resolve();
+		}
+		await expect(desktop.row('while-away.txt')).toBeVisible();
+		await expect(desktop.row('alpha.txt')).toHaveAttribute('aria-pressed', 'true');
 		const heading = desktop.files.locator('.workspace-file-columns');
 		const fileNames = desktop.list.locator('[data-file-path]').filter({ hasText: /^alpha|^zulu/u });
 		await expect(fileNames).toHaveCount(2);
@@ -153,6 +182,14 @@ test(
 		await desktop.row('zulu.txt').click({ modifiers: ['Control'] });
 		await expect(desktop.row('alpha.txt')).toHaveAttribute('draggable', 'true');
 		await expect(desktop.row('zulu.txt')).toHaveAttribute('aria-pressed', 'true');
+		const listings: string[] = [];
+
+		function recordListing(request: { url(): string }) {
+			const url = new URL(request.url());
+			if (url.pathname.endsWith('/directory') && url.searchParams.get('path') === '/') listings.push(url.href);
+		}
+
+		desktop.page.on('request', recordListing);
 		const [moved] = await Promise.all([
 			desktop.page.waitForResponse((response) => response.url().endsWith('/files/transfer'), { timeout: 8000 }),
 			desktop.row('alpha.txt').dragTo(desktop.row('destination')),
@@ -168,6 +205,8 @@ test(
 			})
 			.toBe('zulu file');
 		await expect(desktop.row('alpha.txt')).toHaveCount(0);
+		desktop.page.off('request', recordListing);
+		expect(listings).toHaveLength(1);
 		await desktop.row('destination').click();
 		await desktop.row('alpha.txt').dragTo(desktop.row('Parent directory'));
 		await expect

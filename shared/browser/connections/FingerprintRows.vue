@@ -1,18 +1,14 @@
 <script setup lang="ts">
-	import './fingerprint-dialog.css';
+	import type { IdentityRow } from './connection-view-types.js';
 
-	const props = defineProps<{ rows: readonly { label: string; value: string }[]; splitOctets?: boolean }>();
+	defineProps<{ rows: readonly IdentityRow[] }>();
 
 	function digest(value: string): string {
 		return value.replace(/^SHA256:/u, '').replaceAll(':', '');
 	}
 
-	function lines(value: string): readonly string[][] {
-		const text = digest(value);
-		const midpoint = Math.ceil(text.length / 2);
-		return [text.slice(0, midpoint), text.slice(midpoint)].map((part) =>
-			props.splitOctets ? (part.match(/.{1,8}/gu) ?? []) : [part],
-		);
+	function chunks(value: string): readonly string[] {
+		return digest(value).match(/.{1,8}/gu) ?? [];
 	}
 
 	function copyFingerprint(event: ClipboardEvent, value: string): void {
@@ -24,13 +20,13 @@
 </script>
 
 <template>
-	<dl class="fingerprint-rows" :class="{ 'fingerprint-rows--octets': splitOctets }">
+	<dl class="fingerprint-rows">
 		<div v-for="{ label, value } in rows" :key="label" class="fingerprint-rows__entry">
 			<dt>{{ label }}<span class="fingerprint-rows__algorithm">SHA-256</span></dt>
 			<dd data-ui-selection="text">
-				<code :aria-label="value" @copy="copyFingerprint($event, value)">
-					<span v-for="(line, index) in lines(value)" :key="index" class="fingerprint-rows__line">
-						<span v-for="(chunk, position) in line" :key="position">{{ chunk }}</span>
+				<code dir="ltr" :aria-label="value" @copy="copyFingerprint($event, value)">
+					<span class="fingerprint-rows__groups">
+						<span v-for="(chunk, index) in chunks(value)" :key="index">{{ chunk }}</span>
 					</span>
 				</code>
 			</dd>
@@ -40,7 +36,6 @@
 
 <style scoped>
 	.fingerprint-rows {
-		container-type: inline-size;
 		display: grid;
 		gap: 8px;
 		margin: 0;
@@ -73,55 +68,29 @@
 		margin: 0;
 	}
 	.fingerprint-rows code {
+		container-type: inline-size;
 		display: block;
 		color: var(--ui-text);
 		font-family: var(--ui-font-mono, 'Cascadia Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace);
 		font-size: 13px;
 		font-weight: 500;
+		font-variant-ligatures: none;
 		line-height: 1.55;
 		user-select: text;
 		overflow-wrap: anywhere;
 	}
-	.fingerprint-rows__line {
-		display: block;
+	.fingerprint-rows__groups {
+		display: grid;
+		grid-template-columns: repeat(4, max-content);
+		justify-content: center;
+		gap: 3px 16px;
+		letter-spacing: 0.025em;
+		line-height: 1.65;
 	}
-	@container (width < 440px) {
-		.fingerprint-rows:not(.fingerprint-rows--octets) .fingerprint-rows__entry:first-child:not(:last-child) {
-			border-color: color-mix(in srgb, var(--ui-primary) 24%, var(--ui-border));
-			background: color-mix(in srgb, var(--ui-primary) 7%, var(--ui-surface));
-		}
-		.fingerprint-rows:not(.fingerprint-rows--octets) code {
-			container-type: inline-size;
-			font-variant-ligatures: none;
-		}
-		.fingerprint-rows:not(.fingerprint-rows--octets) .fingerprint-rows__line {
-			text-align: center;
-			font-size: clamp(10px, calc(100cqi / 15), 15px);
-			font-weight: 550;
-			letter-spacing: 0.04em;
-			line-height: 1.45;
-		}
-	}
-	.fingerprint-rows--octets code {
-		container-type: inline-size;
-	}
-	.fingerprint-rows--octets .fingerprint-rows__line {
-		display: flex;
-		gap: clamp(3px, 1.7cqi, 7px);
-		font-size: clamp(10px, calc(100cqi / 21.5), 13px);
-	}
-	@container (min-width: 440px) {
-		.fingerprint-rows__entry {
-			grid-template-columns: max-content minmax(0, 1fr);
-			align-items: center;
-			column-gap: 16px;
-		}
-		.fingerprint-rows dt {
-			flex-direction: column;
-			gap: 2px;
-		}
-		.fingerprint-rows:not(.fingerprint-rows--octets) .fingerprint-rows__line {
-			display: inline;
+	@container (width < 314px) {
+		.fingerprint-rows__groups {
+			grid-template-columns: repeat(2, max-content);
+			column-gap: 22px;
 		}
 	}
 </style>

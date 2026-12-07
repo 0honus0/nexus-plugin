@@ -1,6 +1,6 @@
 export const messages = {
 	zh: {
-		refresh: '刷新认证',
+		loadingCredentials: '正在读取认证列表',
 		title: '认证管理',
 		tileTitle: '认证',
 		tileKey: 'SSH 密钥',
@@ -43,12 +43,13 @@ export const messages = {
 			CREDENTIALS_NOT_FOUND: '该认证已被删除，请重新选择。',
 			CREDENTIALS_FILE_TOO_LARGE: '私钥文件不能超过 64 KiB。',
 			CREDENTIALS_OPERATION_FAILED: '认证操作失败，请重试。',
+			CREDENTIALS_CATALOG_UNAVAILABLE: '无法读取认证列表。',
 			CREDENTIALS_SAVED: '认证已保存。',
 			CREDENTIALS_DELETED: '认证已删除。',
 		},
 	},
 	en: {
-		refresh: 'Refresh credentials',
+		loadingCredentials: 'Loading credentials…',
 		title: 'Credentials',
 		tileTitle: 'Vault',
 		tileKey: 'SSH key',
@@ -91,6 +92,7 @@ export const messages = {
 			CREDENTIALS_NOT_FOUND: 'This credential was deleted. Select another one.',
 			CREDENTIALS_FILE_TOO_LARGE: 'Private key files must not exceed 64 KiB.',
 			CREDENTIALS_OPERATION_FAILED: 'Credential operation failed. Please retry.',
+			CREDENTIALS_CATALOG_UNAVAILABLE: 'Could not load credentials.',
 			CREDENTIALS_SAVED: 'Credential saved.',
 			CREDENTIALS_DELETED: 'Credential deleted.',
 		},

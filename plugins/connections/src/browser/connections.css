@@ -23,12 +23,6 @@
 	--ui-button-radius: 9px;
 }
 
-.connections-refresh {
-	--ui-button-height: 28px;
-	--ui-button-radius: 6px;
-	--ui-button-text: var(--ui-muted);
-}
-
 .connections-list.plugin-catalog__list {
 	grid-template-columns: minmax(0, 1fr);
 	padding-block-start: 14px;
@@ -525,18 +519,4 @@
 .connections-jump-actions {
 	display: flex;
 	flex: none;
-}
-
-.connections-fingerprint-dialog .ui-dialog__footer {
-	display: grid;
-	grid-auto-flow: column;
-	grid-auto-columns: minmax(0, 1fr);
-	gap: 8px;
-}
-
-.connections-fingerprint-dialog .ui-dialog__footer > [data-ui='button'] {
-	--ui-button-padding-inline: 6px;
-	min-width: 0;
-	line-height: 1.2;
-	white-space: normal;
 }

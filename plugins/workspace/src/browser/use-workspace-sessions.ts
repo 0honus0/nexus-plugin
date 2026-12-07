@@ -3,17 +3,18 @@ import { PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
 import type { PluginWindowApi } from 'nexus-terminal/browser';
 import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
+import type { HostConfirmation } from '../../../../shared/browser/connections/connection-view-types.js';
 import {
 	SessionListResponseSchema,
 	SessionCreateResultSchema,
 	SessionSchema,
 	WorkspaceSessionsTopic,
-	type HostConfirmation,
 	type SessionInfo,
 } from '../shared/workspace-types';
 import { acceptWorkspaceHost, type WorkspaceHostTrust } from './workspace-host-trust';
 import { WorkspaceClient } from './workspace-client';
 import type { WorkspaceSessionPresentation } from '../shared/workspace-layout-types';
+import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 
 /** View navigation never releases a session. Only close, suspend or view disposal changes ownership. */
 export function useWorkspaceSessions(props: {
@@ -44,7 +45,6 @@ export function useWorkspaceSessions(props: {
 	const sessionsById = computed(() => new Map(sessions.value.map((session) => [session.id, session])));
 	const connectionsLoaded = computed(() => connections.value?.loaded.value ?? false);
 	const connectionsReadFailed = ref(false);
-	let readConnections: (() => Promise<void>) | undefined;
 	let connectionsSignal: AbortSignal | undefined;
 	const confirmOpen = ref(false);
 	const suspendedClose = ref<SessionInfo>();
@@ -66,8 +66,6 @@ export function useWorkspaceSessions(props: {
 		resolveConfirmation = undefined;
 	}
 
-	let releasingWindow = false;
-	let deferredSnapshot: SessionInfo[] | undefined;
 	let foregroundId: string | undefined;
 
 	function rememberForeground() {
@@ -103,21 +101,36 @@ export function useWorkspaceSessions(props: {
 				event.preventDefault();
 				return;
 			}
-			releasingWindow = true;
-			const ids = tabs.value.map((tab) => tab.id);
-			const results = await Promise.allSettled(ids.map(releaseTab));
-			if (signal.aborted) return;
-			const released = new Set(ids.filter((_, index) => results[index].status === 'fulfilled'));
-			removeTabs(released);
-			const failure = results.find((result) => result.status === 'rejected');
-			if (failure) throw failure.reason;
+			// Confirmed ordinary sessions release when the view closes their WebSocket.
+			const releases = tabs.value
+				.filter(
+					({ state, attachmentId, markedForSuspend }) =>
+						state !== 'attached' || !attachmentId || markedForSuspend,
+				)
+				.map(({ id, attachmentId, markedForSuspend }) => ({
+					id,
+					attachmentId,
+					presentation: markedForSuspend ? props.prepareSuspend?.(id) : undefined,
+				}));
+			if (!releases.length) return;
+			const ctx = props.ctx;
+			const cancelRelease = props.view.onDispose(() => {
+				if (event.defaultPrevented || ctx.signal.aborted) return;
+				ctx.app.tasks.background('release-workspace-sessions', async (taskSignal) => {
+					const client = new WorkspaceClient(ctx, taskSignal);
+					const results = await Promise.allSettled(
+						releases.map(({ id, ...body }) => client.request('sessions/' + id + '/release', 'POST', body)),
+					);
+					const failure = results.find((result) => result.status === 'rejected');
+					if (failure) client.report(failure.reason);
+				});
+			});
+			// Reuse the current close result to remove this cleanup if a later check vetoes closure.
+			void props.view.requestClose().then(cancelRelease, cancelRelease);
 		} catch (cause) {
 			report(cause);
 			event.preventDefault();
 		} finally {
-			releasingWindow = false;
-			if (deferredSnapshot && !signal.aborted) reconcileSessions(deferredSnapshot);
-			deferredSnapshot = undefined;
 			closingWindow.value = false;
 		}
 	});
@@ -130,7 +143,6 @@ export function useWorkspaceSessions(props: {
 
 		function forgetConnection() {
 			if (connections.value !== client) return;
-			readConnections = undefined;
 			connectionsSignal = undefined;
 			connectionsReadFailed.value = false;
 			connections.value = undefined;
@@ -145,18 +157,19 @@ export function useWorkspaceSessions(props: {
 		});
 		connectionsSignal = readSignal;
 		connections.value = client;
-		readConnections = async () => {
-			if (readSignal.aborted) return;
+
+		async function readConnections() {
 			connectionsReadFailed.value = false;
 			try {
 				await client.refresh(readSignal);
 			} catch (cause) {
-				if (readSignal.aborted) return;
-				connectionsReadFailed.value = true;
-				report(cause);
+				if (!readSignal.aborted) connectionsReadFailed.value = true;
+				throw cause;
 			}
-		};
-		if (!client.loaded.value) void readConnections();
+		}
+
+		if (!client.loaded.value)
+			void readWithRetry(props.ctx.app.log, readSignal, 'WORKSPACE_CONNECTIONS_READ_FAILED', readConnections);
 	});
 
 	const stopCredentials = props.ctx.use({ credentials: ['@nexus-terminal/credentials', 'credentials'] }, (scope) => {
@@ -177,15 +190,7 @@ export function useWorkspaceSessions(props: {
 		credentials.value = client;
 	});
 
-	function retryConnections(): void {
-		void readConnections?.();
-	}
-
 	function reconcileSessions(items: SessionInfo[]) {
-		if (releasingWindow) {
-			deferredSnapshot = items;
-			return;
-		}
 		sessions.value = items;
 		tabs.value = tabs.value.flatMap((tab) => {
 			const current = sessionsById.value.get(tab.id);
@@ -275,6 +280,8 @@ export function useWorkspaceSessions(props: {
 	async function connect() {
 		const connectionId = selected.value;
 		if (!connectionId || opening.value || closingWindow.value || suspending.value) return;
+		const connection = savedConnections.value.find(({ id }) => id === connectionId);
+		const address = connection && { host: connection.host, port: connection.port };
 		const attempt = new AbortController();
 		const requestSignal = AbortSignal.any([signal, attempt.signal]);
 		opening.value = attempt;
@@ -296,7 +303,7 @@ export function useWorkspaceSessions(props: {
 				return;
 			}
 			if (value.state === 'confirm-host') {
-				host.value = value;
+				host.value = address ? { ...value, address } : value;
 				return;
 			}
 			host.value = undefined;
@@ -474,7 +481,6 @@ export function useWorkspaceSessions(props: {
 		credentials,
 		connectionsLoaded,
 		connectionsReadFailed,
-		retryConnections,
 		savedConnections,
 		suspended,
 		markedSessions,

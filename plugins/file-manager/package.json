@@ -1,6 +1,6 @@
 {
   "name": "@nexus-terminal/file-manager",
-  "version": "0.0.2-dev.1",
+  "version": "0.0.2",
   "type": "module",
   "displayName": "File Manager",
   "description": "Browse and transfer files on saved SSH connections",
@@ -8,7 +8,7 @@
     "dist"
   ],
   "peerDependencies": {
-    "nexus-terminal": "^0.0.1"
+    "nexus-terminal": "~0.0.1"
   },
   "engines": {
     "node": ">=26.13.1"
@@ -27,9 +27,9 @@
       "backend": "dist/node/index.js"
     },
     "dependsOn": {
-      "@nexus-terminal/connections": "^0.0.2-dev.1",
-      "@nexus-terminal/credentials": "^0.0.1",
-      "@nexus-terminal/remote-tools": "^0.0.1"
+      "@nexus-terminal/connections": "~0.0.2",
+      "@nexus-terminal/credentials": "~0.0.1",
+      "@nexus-terminal/remote-tools": "~0.0.1"
     },
     "i18n": {
       "zh-CN": {

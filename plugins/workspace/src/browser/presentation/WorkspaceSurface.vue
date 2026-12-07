@@ -13,10 +13,13 @@
 	import QuickCommands from '../commands/QuickCommands.vue';
 	import ServerStatus from '../status/ServerStatus.vue';
 	import TerminalAppearance from '../appearance/TerminalAppearance.vue';
-	import TerminalConnectionStatus from '../terminal/TerminalConnectionStatus.vue';
 	import TerminalKeyboard from '../terminal/TerminalKeyboard.vue';
 	const props = defineProps<{ context: PresentationContext }>();
-	const presentation = usePresentation(() => props.context);
+	const predictionEnabled = ref(false);
+	const presentation = usePresentation(
+		() => props.context,
+		() => predictionEnabled.value,
+	);
 	const {
 		config,
 		toolOpen,
@@ -32,15 +35,10 @@
 		minimumSize,
 		keyboardAvailable,
 		notePointer,
-		connectionStatusOpen,
 	} = presentation;
 	const focused = computed(() => props.context.active && props.context.view.state.value.focused);
 	const searchTrigger = ref<HTMLElement>();
 	const statusTitle = ref<HTMLElement>();
-	const predictionEnabled = ref(false);
-	watch(focused, (value) => {
-		if (!value) connectionStatusOpen.value = false;
-	});
 
 	function bindStatusTitle(node: Element | ComponentPublicInstance | null) {
 		statusTitle.value = node instanceof HTMLElement ? node : undefined;
@@ -170,13 +168,13 @@
 				(item.id !== 'keyboard' || keyboardAvailable.value),
 		),
 	);
-	useResizeObserver(root, ([entry]) => {
-		if (entry) resize(entry.contentRect.width);
-	});
 	useResizeObserver(
-		dockViewport,
-		([entry]) => {
-			const box = entry?.borderBoxSize[0];
+		[root, dockViewport],
+		(entries) => {
+			const surface = entries.find(({ target }) => target === root.value);
+			if (surface) resize(surface.contentRect.width);
+			const viewport = entries.find(({ target }) => target === dockViewport.value);
+			const box = viewport?.borderBoxSize[0];
 			if (box) resizeViewport(box.inlineSize, box.blockSize);
 		},
 		{ box: 'border-box' },
@@ -286,12 +284,5 @@
 				class="workspace-bottom-tool"
 			/>
 		</template>
-		<TerminalConnectionStatus
-			:open="focused && connectionStatusOpen"
-			:transport="context.transport"
-			:i18n="context.i18n"
-			:prediction-enabled="predictionEnabled"
-			@update:open="connectionStatusOpen = $event"
-		/>
 	</section>
 </template>

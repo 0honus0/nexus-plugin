@@ -286,6 +286,7 @@ export class WorkspaceTransfers {
 							task.updatedAt = Date.now();
 							this.#changed(id);
 							this.#prune();
+							if (task.state === 'completed' && task.kind !== 'download' && !task.batchId) this.#flush();
 						} catch (cause) {
 							fail(cause);
 							throw cause;

@@ -57,7 +57,7 @@ it('invalidates displayed results immediately when the search text changes and i
 	}
 });
 
-it('invalidates results when refreshing the same query and never retains them after a failed refresh', async () => {
+it('keeps results for a background refresh and clears them for a manual refresh', async () => {
 	const scope = effectScope();
 	const signal = new AbortController().signal;
 	const json = vi.fn();
@@ -75,6 +75,17 @@ it('invalidates results when refreshing the same query and never retains them af
 		json.mockResolvedValueOnce(result('old.txt', true));
 		search.query.value = 'txt';
 		await search.search();
+		const background = Promise.withResolvers<FileSearchResult>();
+		json.mockReturnValueOnce(background.promise);
+		const updating = search.refresh();
+		expect(search.searching.value).toBe(false);
+		expect(search.entries.value).toEqual(result('old.txt', true).entries);
+		expect(search.truncated.value).toBe(true);
+		background.resolve(result('latest.txt'));
+		await updating;
+		expect(search.entries.value).toEqual(result('latest.txt').entries);
+		expect(search.truncated.value).toBe(false);
+
 		const refresh = Promise.withResolvers<FileSearchResult>();
 		json.mockReturnValueOnce(refresh.promise);
 		const pending = search.search();

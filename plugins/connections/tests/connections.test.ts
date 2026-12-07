@@ -118,9 +118,11 @@ test(
 			await expect(tile.locator('.connections-tile__arc')).toHaveCount(3);
 			const rows = await groups.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().top));
 			expect(Math.max(...rows) - Math.min(...rows)).toBeLessThan(1);
-			const title = await tile.locator('.connections-tile__title').boundingBox();
+			const identityStart = await tile
+				.locator(width === 2 ? '.connections-tile__icon' : '.connections-tile__title')
+				.boundingBox();
 			const sshLabel = await groups.filter({ hasText: 'SSH' }).getByText('SSH').boundingBox();
-			expect(title!.x).toBeCloseTo(sshLabel!.x, 1);
+			expect(identityStart!.x).toBeCloseTo(sshLabel!.x, 1);
 		}
 		const sideSizes = await tile
 			.locator('.connections-tile__icon, .connections-tile__ring')

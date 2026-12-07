@@ -40,24 +40,6 @@
 	background: var(--ui-surface);
 	overflow: auto;
 }
-.workspace-tool-group {
-	display: inline-flex;
-	flex: none;
-	align-items: center;
-	gap: 1px;
-	padding: 1px;
-	border: 1px solid var(--workspace-panel-edge);
-	border-radius: var(--workspace-control-radius);
-	background: color-mix(in srgb, var(--ui-text) 3%, var(--ui-surface));
-}
-.workspace-tool-group .ui-button {
-	--ui-button-height: calc(var(--workspace-control-height) - 4px);
-	--ui-button-radius: calc(var(--workspace-control-radius) - 2px);
-}
-.workspace-tool-group .ui-button:is([data-state='open'], [aria-pressed='true']) {
-	--ui-button-background: color-mix(in srgb, var(--ui-primary) 14%, var(--ui-surface));
-	--ui-button-text: var(--ui-primary);
-}
 .workspace-file-list {
 	flex: 1 0 72px;
 	min-height: 72px;

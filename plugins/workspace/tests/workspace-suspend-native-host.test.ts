@@ -110,9 +110,9 @@ it.skipIf(!process.env.NEXUS_TEST_NATIVE_IMAGE)(
 		await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 		await page
 			.locator('[data-tile="@nexus-terminal/workspace:applications:main"]')
-			.getByRole('button', { name: 'Workspace', exact: true })
+			.getByRole('button', { name: 'Remote Terminal', exact: true })
 			.click();
-		const workspace = page.getByRole('region', { name: 'Workspace', exact: true }).first();
+		const workspace = page.getByRole('region', { name: 'Remote Terminal', exact: true }).first();
 		await workspace.getByRole('button', { name: 'Retained SSH', exact: true }).click();
 		await page.getByRole('button', { name: 'Trust and connect', exact: true }).click();
 		const tab = workspace.getByRole('tab', { name: 'Retained SSH', exact: true });

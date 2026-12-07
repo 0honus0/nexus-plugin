@@ -1,6 +1,7 @@
 import { PluginHttpError, type PluginContextApi, type PluginViewApi } from 'nexus-terminal/browser';
 import { readonly, ref, shallowRef } from 'vue';
 import { z } from 'zod';
+import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
 import {
 	CredentialInputSchema,
@@ -60,8 +61,15 @@ export class CredentialsClient implements CredentialsClientApi {
 			this.#context.app.state.subscribe('credentials', CredentialsRevisionSchema, {
 				updated: ({ revision }) => {
 					this.#revision = revision;
-					if (!this.#reading && (this.#snapshotRevision ?? -1) < revision)
+					if (this.#reading || (this.#snapshotRevision ?? -1) >= revision) return;
+					if (this.#loaded.value) {
+						const { app, signal } = this.#context;
+						void readWithRetry(app.log, signal, 'CREDENTIALS_CATALOG_UNAVAILABLE', () =>
+							this.refresh(signal),
+						);
+					} else {
 						void this.refresh().catch((cause) => this.report(cause, undefined, false));
+					}
 				},
 
 				unconfirmed: () => {

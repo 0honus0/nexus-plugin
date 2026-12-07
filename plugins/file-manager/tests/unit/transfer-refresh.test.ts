@@ -58,6 +58,10 @@ it('refreshes once per mutation event, never for read-only downloads or repeated
 		send([task('move')]);
 		expect(refresh).toHaveBeenCalledTimes(2);
 		expect(store.history.value).toHaveLength(5);
+		const partialCopy = { ...task('copy'), state: 'unknown' as const };
+		send([partialCopy]);
+		send([partialCopy]);
+		expect(refresh).toHaveBeenCalledTimes(3);
 	} finally {
 		store.dispose();
 	}

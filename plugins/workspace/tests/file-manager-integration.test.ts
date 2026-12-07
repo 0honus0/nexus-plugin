@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'vitest';
 import { promisify } from 'node:util';
-import { expect } from '@playwright/test';
+import { expect, type WebSocketRoute } from '@playwright/test';
 import ssh2 from 'ssh2';
 import { CredentialSchema } from '../../credentials/src/shared/credentials-types.js';
 import { collectBrowserErrors } from '../../test/tests/browser-checks.js';
@@ -378,7 +378,7 @@ test(
 		await page.getByRole('option', { name: 'Separate by session', exact: true }).click();
 		await editorSettings.getByRole('button', { name: 'Close', exact: true }).last().click();
 		await launcher('workspace').press('Enter');
-		const workspace = page.getByRole('region', { name: 'Workspace', exact: true }).first();
+		const workspace = page.getByRole('region', { name: 'Remote Terminal', exact: true }).first();
 		await workspace.getByRole('button', { name: 'Test files', exact: true }).click();
 		await workspace.getByRole('button', { name: 'fixture.json', exact: true }).focus();
 		await page.keyboard.press('ArrowDown');
@@ -495,6 +495,20 @@ test(
 		});
 		const errors = collectBrowserErrors(page);
 		const sockets: URL[] = [];
+		let stateSocket: WebSocketRoute | undefined;
+		let delayRuntime = false;
+		const restoreRuntime = Promise.withResolvers<void>();
+		resources.defer(restoreRuntime.resolve);
+		await page.routeWebSocket('**/api/state/ws', (socket) => {
+			stateSocket = socket;
+			const server = socket.connectToServer();
+			if (!delayRuntime) return;
+			server.onMessage(async (message) => {
+				if (typeof message === 'string' && JSON.parse(message).topic?.name === 'plugin.runtime')
+					await restoreRuntime.promise;
+				socket.send(message);
+			});
+		});
 		const terminalModules = new Set<string>();
 		const fileSessionsPath = api('file-manager') + '/sessions';
 		const directoryRequests: URL[] = [];
@@ -591,8 +605,17 @@ test(
 		assert.equal(usesSocket(fileSession.id, '/terminal'), false);
 
 		await launcher('workspace').press('Enter');
-		const workspace = page.getByRole('region', { name: 'Workspace', exact: true });
+		const workspace = page.getByRole('region', { name: 'Remote Terminal', exact: true });
 		await page.setViewportSize({ width: 390, height: 844 });
+		await expect(workspace.getByRole('button', { name: 'Terminal SSH', exact: true })).toBeVisible();
+		assert.ok(stateSocket);
+		delayRuntime = true;
+		await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+		await stateSocket.close({ code: 4002 });
+		await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow')));
+		await expect(workspace.getByRole('status', { name: 'Restoring the connection service…' })).toBeVisible();
+		await expect(workspace.getByText('The connection service is temporarily unavailable.')).toHaveCount(0);
+		restoreRuntime.resolve();
 		await workspace.getByRole('button', { name: 'Terminal SSH', exact: true }).click();
 		await expect(trust).toBeVisible();
 		await expect.poll(() => terminalModules.has('SessionPane')).toBe(true);
@@ -696,8 +719,34 @@ test(
 			return url.pathname === loadedDirectory.pathname && (path === initialPath || path === '/');
 		});
 		assert.equal(initialDirectoryRequests.length, 1);
+		const allowRelease = Promise.withResolvers<void>();
+		resources.defer(allowRelease.resolve);
+		let releaseRequests = 0;
+		await page.route('**' + api('workspace') + '/sessions/*/release', async (route) => {
+			releaseRequests++;
+			await allowRelease.promise;
+			await route.continue();
+		});
 		await workspace.getByRole('button', { name: 'Close application', exact: true }).press('Enter');
+		await expect(workspace).toHaveCount(0);
 		await expect.poll(() => terminalServer.peers.size).toBe(0);
+		assert.deepEqual(await sessions(), []);
+		assert.equal(releaseRequests, 0);
+
+		await launcher('workspace').press('Enter');
+		await workspace.getByRole('button', { name: 'Terminal SSH', exact: true }).click();
+		const tab = workspace.getByRole('tab', { name: 'Terminal SSH', exact: true });
+		await expect(tab).toHaveAttribute('aria-description', 'Connected');
+		await tab.click({ button: 'right' });
+		await page.getByRole('menuitem', { name: 'Mark for suspend', exact: true }).click();
+		await expect(tab).toHaveAttribute('aria-description', 'Marked for suspend');
+		await workspace.getByRole('button', { name: 'Close application', exact: true }).press('Enter');
+		await expect(workspace).toHaveCount(0);
+		await expect.poll(() => releaseRequests).toBe(1);
+		await expect.poll(async () => (await sessions())[0]?.state).toBe('disconnected');
+		allowRelease.resolve();
+		await expect.poll(async () => (await sessions())[0]?.state).toBe('suspended');
+		assert.ok((await sessions())[0]?.presentation);
 		assert.deepEqual(errors, []);
 	},
 );

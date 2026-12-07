@@ -1,6 +1,6 @@
 {
   "name": "@nexus-terminal/connections",
-  "version": "0.0.2-dev.1",
+  "version": "0.0.2",
   "type": "module",
   "description": "Manage SSH, RDP and VNC connections",
   "displayName": "Connections",
@@ -16,8 +16,8 @@
     }
   },
   "peerDependencies": {
-    "@nexus-terminal/ssh": "^0.0.1",
-    "nexus-terminal": "^0.0.1",
+    "@nexus-terminal/ssh": "~0.0.1",
+    "nexus-terminal": "~0.0.1",
     "vue": "^3.5.45",
     "zod": "^4.6.7"
   },
@@ -38,8 +38,8 @@
       "frontend": "dist/browser/index.js"
     },
     "dependsOn": {
-      "@nexus-terminal/credentials": "^0.0.1",
-      "@nexus-terminal/ssh": "^0.0.1"
+      "@nexus-terminal/credentials": "~0.0.1",
+      "@nexus-terminal/ssh": "~0.0.1"
     },
     "i18n": {
       "zh-CN": {

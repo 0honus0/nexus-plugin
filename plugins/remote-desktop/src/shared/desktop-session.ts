@@ -60,3 +60,8 @@ export const DesktopSessionResponseSchema = z.strictObject({
 		}),
 	]),
 });
+
+export type DesktopCertificate = Extract<
+	z.infer<typeof DesktopSessionResponseSchema>['result'],
+	{ kind: 'certificate' }
+>;

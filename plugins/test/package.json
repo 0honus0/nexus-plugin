@@ -8,7 +8,7 @@
     "dist"
   ],
   "peerDependencies": {
-    "nexus-terminal": "^0.0.1"
+    "nexus-terminal": "~0.0.1"
   },
   "nexus": {
     "kind": "application",
@@ -17,7 +17,7 @@
       "frontend": "dist/browser/index.js"
     },
     "dependsOn": {
-      "@nexus-terminal/test-provider": "0.0.1"
+      "@nexus-terminal/test-provider": "~0.0.1"
     }
   },
   "scripts": {

@@ -10,9 +10,15 @@ import type { FileEntry, RemoteDirectory } from '../shared/workspace-file-types'
 import type { FileMutation } from '../shared/workspace-file-http-types';
 import { searchRemoteFiles, type DirectorySearchOptions, type DirectorySearchResult } from './workspace-file-search';
 import { WorkspaceError } from './workspace-error';
-import { transferWorkspaceFiles, removeWorkspaceTree } from './workspace-file-transfer';
+import { transferWorkspaceFiles, removeWorkspaceTree, optionalStat } from './workspace-file-transfer';
 import type { FileTransfer } from '../shared/workspace-file-operation-types';
-import { isDirectoryChild, isSftpClosed, visitSftpDirectory } from './workspace-sftp-directory';
+import {
+	isDirectoryChild,
+	isSftpClosed,
+	resolveSftpEntries,
+	runSftpBatches,
+	visitSftpDirectory,
+} from './workspace-sftp-directory';
 
 const editorWrites = new Map<string, Promise<void>>();
 
@@ -28,13 +34,7 @@ function projectEntry(parent: string, { filename, attrs }: FileEntryWithStats): 
 }
 
 async function occupied(sftp: SFTPWrapper, path: string) {
-	try {
-		await promisify(sftp.lstat.bind(sftp))(path);
-		return true;
-	} catch (error) {
-		if ((error as { code?: number }).code === 2) return false;
-		throw error;
-	}
+	return (await optionalStat(sftp, path)) !== undefined;
 }
 
 async function absent(sftp: SFTPWrapper, path: string) {
@@ -169,13 +169,21 @@ export class WorkspaceFiles {
 		);
 	}
 
-	async chmod(paths: string[], mode: number) {
+	async chmod(paths: string[], mode: number, signal: AbortSignal) {
+		signal.throwIfAborted();
 		const sftp = await this.#client();
-		const resolve = promisify(sftp.realpath.bind(sftp));
-		const targets = new Set<string>();
-		for (const path of paths) targets.add(await resolve(path));
+		const targets = new Set(await runSftpBatches(sftp, paths, promisify(sftp.realpath.bind(sftp)), signal));
+		const levels = new Map<number, string[]>();
+		for (const target of targets) {
+			const depth = target.split('/').filter(Boolean).length;
+			const siblings = levels.get(depth);
+			if (siblings) siblings.push(target);
+			else levels.set(depth, [target]);
+		}
 		const chmod = promisify(sftp.chmod.bind(sftp));
-		for (const target of targets) await chmod(target, mode);
+		// Finish children before changing permissions on their ancestors.
+		for (const [, level] of [...levels].sort(([a], [b]) => b - a))
+			await runSftpBatches(sftp, level, (target) => chmod(target, mode), signal);
 	}
 
 	async resolveEntry(path: string, signal: AbortSignal): Promise<FileEntry> {
@@ -189,12 +197,13 @@ export class WorkspaceFiles {
 	}
 
 	async remove(paths: string[], signal: AbortSignal) {
+		signal.throwIfAborted();
 		const sftp = await this.#client();
-		for (const path of paths) {
-			signal.throwIfAborted();
-			if (posix.resolve(path) === '/') throw new WorkspaceError('WORKSPACE_INVALID_REQUEST');
-			await removeWorkspaceTree(sftp, path);
-		}
+		const targets = [...new Set(await resolveSftpEntries(sftp, paths, signal, true))];
+		const roots = targets.filter(
+			(path) => !targets.some((parent) => parent !== path && path.startsWith(parent + '/')),
+		);
+		await runSftpBatches(sftp, roots, (path) => removeWorkspaceTree(sftp, path, signal), signal);
 	}
 
 	async #readDirectory<Result>(
@@ -236,26 +245,31 @@ export class WorkspaceFiles {
 		});
 	}
 
-	hasDirectoryMatch(
-		path: string,
-		matches: (name: string, directory: boolean) => boolean,
-		signal?: AbortSignal,
+	async hasDestinationConflict(
+		directory: string,
+		sources: readonly string[],
+		{ signal, mergeDirectories = false }: { signal: AbortSignal | undefined; mergeDirectories?: boolean },
 	): Promise<boolean> {
-		return this.#readDirectory(path, signal, async (sftp, location) => {
-			let found = false;
-			await visitSftpDirectory(
-				sftp,
-				location,
-				(entries) => {
-					found = entries.some(
-						({ filename, attrs }) => isDirectoryChild(filename) && matches(filename, attrs.isDirectory()),
-					);
-					return found;
-				},
-				signal,
-			);
-			return found;
-		});
+		signal?.throwIfAborted();
+		const sftp = await this.#client();
+		signal?.throwIfAborted();
+		if (isSftpClosed(sftp)) throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
+		const root = await promisify(sftp.stat.bind(sftp))(directory);
+		if (!root.isDirectory()) throw new WorkspaceError('WORKSPACE_NOT_A_DIRECTORY');
+		const prefix = directory.replace(/\/+$/, '') + '/';
+		const names = [...new Set(sources.map((path) => posix.basename(path)))].filter(isDirectoryChild);
+		let conflict = false;
+		await runSftpBatches(
+			sftp,
+			names,
+			async (name) => {
+				if (conflict) return;
+				const entry = await optionalStat(sftp, prefix + name);
+				conflict ||= !!entry && (!mergeDirectories || !entry.isDirectory());
+			},
+			signal,
+		);
+		return conflict;
 	}
 
 	search(path: string, query: string, signal: AbortSignal) {
@@ -303,8 +317,11 @@ export class WorkspaceFiles {
 		});
 	}
 
-	async mutate(input: FileMutation) {
+	async mutate(input: FileMutation, signal: AbortSignal) {
+		signal.throwIfAborted();
 		const sftp = await this.#client();
+		signal.throwIfAborted();
+		if (isSftpClosed(sftp)) throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
 		if (input.operation === 'mkdir') await promisify(sftp.mkdir.bind(sftp))(input.path);
 		else if (input.operation === 'file') {
 			const handle = await new Promise<Buffer>((resolve, reject) => {
@@ -313,11 +330,14 @@ export class WorkspaceFiles {
 			await promisify(sftp.close.bind(sftp))(handle);
 		} else if (input.operation === 'rename') {
 			await absent(sftp, input.destination);
+			signal.throwIfAborted();
 			await promisify(sftp.rename.bind(sftp))(input.path, input.destination);
 		} else {
-			const attrs = await promisify(sftp.lstat.bind(sftp))(input.path);
-			if (attrs.isDirectory()) await promisify(sftp.rmdir.bind(sftp))(input.path);
-			else await promisify(sftp.unlink.bind(sftp))(input.path);
+			const path = (await resolveSftpEntries(sftp, [input.path], signal))[0]!;
+			const attrs = await promisify(sftp.lstat.bind(sftp))(path);
+			signal.throwIfAborted();
+			if (attrs.isDirectory()) await promisify(sftp.rmdir.bind(sftp))(path);
+			else await promisify(sftp.unlink.bind(sftp))(path);
 		}
 	}
 

@@ -124,9 +124,9 @@ it('reconnects routed SSH in place, preserves scrollback and supports cancellati
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 	await page
 		.locator('[data-tile="@nexus-terminal/workspace:applications:main"]')
-		.getByRole('button', { name: 'Workspace', exact: true })
+		.getByRole('button', { name: 'Remote Terminal', exact: true })
 		.click();
-	const workspace = page.getByRole('region', { name: 'Workspace', exact: true }).first();
+	const workspace = page.getByRole('region', { name: 'Remote Terminal', exact: true }).first();
 	await workspace.getByRole('button', { name: 'Recoverable SSH', exact: true }).click();
 	await page.getByRole('button', { name: 'Trust and connect', exact: true }).click();
 	const tab = workspace.getByRole('tab', { name: 'Recoverable SSH', exact: true });
@@ -272,10 +272,10 @@ it('reconnects routed SSH in place, preserves scrollback and supports cancellati
 	await touch.goto(origin);
 	await touch
 		.locator('[data-tile="@nexus-terminal/workspace:applications:main"]')
-		.getByRole('button', { name: 'Workspace', exact: true })
+		.getByRole('button', { name: 'Remote Terminal', exact: true })
 		.and(touch.locator('button:not([aria-busy="true"])'))
 		.tap();
-	const landscape = touch.getByRole('region', { name: 'Workspace', exact: true }).first();
+	const landscape = touch.getByRole('region', { name: 'Remote Terminal', exact: true }).first();
 	await landscape.getByRole('button', { name: 'Recoverable SSH', exact: true }).tap();
 	await browserExpect(landscape.getByRole('tab', { name: 'Recoverable SSH', exact: true })).toHaveAttribute(
 		'aria-description',

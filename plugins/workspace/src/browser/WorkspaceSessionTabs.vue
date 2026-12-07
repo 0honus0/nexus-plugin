@@ -16,7 +16,7 @@
 		i18n: WorkspaceI18n;
 		terminalPane: typeof SessionPane;
 	}>();
-	const hosts = computed(() => new Map(props.connections.map(({ id, host }) => [id, host])));
+	const addresses = computed(() => new Map(props.connections.map(({ id, host, port }) => [id, { host, port }])));
 	const emit = defineEmits<{ attachment: [id: string, value: AttachmentStatus] }>();
 
 	provideWorkspaceDisplay();
@@ -33,7 +33,7 @@
 		<component
 			:is="terminalPane"
 			:session="tab"
-			:host="hosts.get(tab.connectionId)"
+			:address="addresses.get(tab.connectionId)"
 			:active="active === tab.id"
 			:ctx="ctx"
 			:view="view"

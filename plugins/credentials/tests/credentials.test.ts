@@ -89,8 +89,16 @@ test(
 		const page = await browser.newPage({ locale: 'en-US', reducedMotion: 'reduce' });
 		const browserErrors = collectBrowserErrors(page);
 		let catalogRequests = 0;
-		page.on('request', (request) => {
-			if (request.method() === 'GET' && new URL(request.url()).pathname === path) catalogRequests++;
+		let catalogAvailable = false;
+		await page.route('**' + path, async (route) => {
+			if (route.request().method() === 'GET') {
+				catalogRequests++;
+				if (!catalogAvailable) {
+					await route.fulfill({ status: 503, json: { code: 'CREDENTIALS_OPERATION_FAILED' } });
+					return;
+				}
+			}
+			await route.continue();
 		});
 		await page.goto(host.origin);
 		await page.getByRole('textbox', { name: 'Username' }).fill('owner');
@@ -102,8 +110,13 @@ test(
 		assert.equal(catalogRequests, 0);
 		await launch.press('Enter');
 		const app = page.getByRole('region', { name: 'Credentials', exact: true });
+		const toast = page.locator('[data-ui=toast]');
+		await expect(toast.getByText('Could not load credentials.')).toBeVisible();
+		const initialRequests = catalogRequests;
+		catalogAvailable = true;
+		await toast.getByRole('button', { name: 'Retry', exact: true }).click();
 		await expect(app.getByText('Renamed fixture')).toBeVisible();
-		assert.ok(catalogRequests > 0);
+		assert.ok(catalogRequests > initialRequests);
 		await expect(app.getByText('SSH key fixture')).toBeVisible();
 		for (const [name, type, icon] of [
 			['Renamed fixture', 'Password', 'lock-keyhole'],
@@ -137,12 +150,7 @@ test(
 				.evaluate((icon) => getComputedStyle(icon).color);
 
 		expect(await iconColor('password')).not.toBe(await iconColor('privateKey'));
-		const refresh = app
-			.locator('[data-ui="input"]')
-			.getByRole('button', { name: 'Refresh credentials', exact: true });
-		const initialRequests = catalogRequests;
-		await refresh.click();
-		await expect.poll(() => catalogRequests).toBeGreaterThan(initialRequests);
+		await expect(app.getByRole('button', { name: 'Refresh credentials', exact: true })).toHaveCount(0);
 
 		const addCredential = app.getByRole('button', { name: 'Add credential', exact: true });
 		await expect(addCredential).toHaveText('');

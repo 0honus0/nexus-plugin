@@ -6,6 +6,7 @@ import { readSftpFile, writeSftpFile } from './workspace-sftp-streams';
 import type { TransferProgress } from './workspace-transfers';
 import type { SFTPWrapper } from 'ssh2';
 import { WorkspaceError } from './workspace-error';
+import { isDirectoryChild, isSftpClosed, resolveSftpEntries, runSftpBatches } from './workspace-sftp-directory';
 
 /** Every transport writes a private stage. Verify before publishing; only confirmed pre-dispatch failures may relay. */
 export async function transferWorkspaceFiles(
@@ -34,20 +35,21 @@ export async function transferWorkspaceFiles(
 	if (paths.some((path) => !posix.isAbsolute(path) || path.split('/').some((part) => part === '.' || part === '..')))
 		throw new WorkspaceError('WORKSPACE_INVALID_REQUEST');
 	paths = paths.map((path) => posix.normalize(path));
+	if (paths.some((path) => posix.resolve(path) === '/')) throw new WorkspaceError('WORKSPACE_INVALID_REQUEST');
 	progress?.update({ state: 'preparing' });
-	let root: string;
-	try {
-		root = await promisify(destination.realpath.bind(destination))(directory);
-	} catch (cause) {
-		if ((cause as { code?: number }).code !== 2) throw cause;
-		throw new WorkspaceError('WORKSPACE_NOT_A_DIRECTORY', 404);
-	}
+	const directMove = move && source === destination && !options.requireNative;
+	const [root, sources] = await readSftpPair(
+		promisify(destination.realpath.bind(destination))(directory).catch((cause: unknown) => {
+			if ((cause as { code?: number })?.code !== 2) throw cause;
+			throw new WorkspaceError('WORKSPACE_NOT_A_DIRECTORY', 404);
+		}),
+		directMove ? resolveSftpEntries(source, paths, signal) : Promise.resolve(paths),
+	);
+	signal.throwIfAborted();
 	const rootAttributes = await promisify(destination.lstat.bind(destination))(root);
 	if (!rootAttributes.isDirectory()) throw new WorkspaceError('WORKSPACE_NOT_A_DIRECTORY');
-	if (paths.some((p) => posix.resolve(p) === '/')) throw new WorkspaceError('WORKSPACE_INVALID_REQUEST');
-	const selected = [...new Set(paths)].filter(
-		(p) => !paths.some((parent) => parent !== p && p.startsWith(parent + '/')),
-	);
+	const unique = [...new Set(sources)];
+	const selected = unique.filter((p) => !unique.some((parent) => parent !== p && p.startsWith(parent + '/')));
 	if (new Set(selected.map((p) => posix.basename(p))).size !== selected.length)
 		throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
 	if (
@@ -55,6 +57,7 @@ export async function transferWorkspaceFiles(
 		selected.some((p) => root === p || root.startsWith(p + '/') || posix.join(root, posix.basename(p)) === p)
 	)
 		throw new WorkspaceError('WORKSPACE_TRANSFER_SAME_PATH', 409);
+	if (directMove && (await renameWorkspaceFiles(source, selected, root, signal, progress))) return;
 	const plan: { from: string; relative: string; attrs: Awaited<ReturnType<typeof stat>>; link?: string }[] = [];
 
 	const scanning = new PQueue({ concurrency: 8 });
@@ -96,9 +99,11 @@ export async function transferWorkspaceFiles(
 			throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
 		plan.push({ from, relative, attrs, link });
 		if (attrs.isDirectory())
-			for (const e of await promisify(source.readdir.bind(source))(from))
-				if (e.filename !== '.' && e.filename !== '..')
-					schedule(posix.join(from, e.filename), posix.join(relative, e.filename));
+			for (const { filename } of await promisify(source.readdir.bind(source))(from)) {
+				if (filename === '.' || filename === '..') continue;
+				if (!isDirectoryChild(filename)) throw new WorkspaceError('WORKSPACE_INVALID_REQUEST');
+				schedule(posix.join(from, filename), posix.join(relative, filename));
+			}
 	}
 
 	// Copy follows a selected link as content. Recursive copies preserve their own link entries.
@@ -110,8 +115,24 @@ export async function transferWorkspaceFiles(
 	if (options.requireNative && !nativeTransfer)
 		throw new WorkspaceError('WORKSPACE_TRANSFER_METHOD_UNAVAILABLE', 409);
 	let preserveStage = false;
+	let published = false;
 	const createdDirectories: { path: string; mode: number }[] = [];
 	const stage = posix.join(root, '.nexus-copy-' + randomUUID());
+	const rename = promisify(destination.rename.bind(destination));
+	const unlink = promisify(destination.unlink.bind(destination));
+
+	async function publishRename(from: string, to: string) {
+		try {
+			await rename(from, to);
+		} catch (cause) {
+			if (!isSftpClosed(destination) && typeof (cause as { code?: unknown } | null)?.code === 'number')
+				throw cause;
+			// The server may already have moved the previous destination into the stage.
+			preserveStage = true;
+			throw new WorkspaceError('WORKSPACE_TRANSFER_UNKNOWN', 409);
+		}
+	}
+
 	await mkdir(destination, stage);
 	try {
 		const totalBytes = plan.reduce((sum, item) => sum + (item.attrs.isFile() ? item.attrs.size : 0), 0);
@@ -176,25 +197,28 @@ export async function transferWorkspaceFiles(
 			if (failure) throw failure;
 		}
 		// Native tools and relay share the same verification/publication semantics.
-		for (const item of plan) {
-			signal.throwIfAborted();
-			const target = posix.join(stage, item.relative);
-			const after = await stat(source, item.from),
-				copied = await stat(destination, target);
-			if (
-				(item.link && (await promisify(source.realpath.bind(source))(item.link)) !== item.from) ||
-				after.size !== item.attrs.size ||
-				after.mtime !== item.attrs.mtime ||
-				copied.isDirectory() !== item.attrs.isDirectory() ||
-				copied.isSymbolicLink() !== item.attrs.isSymbolicLink() ||
-				(item.attrs.isFile() && copied.size !== item.attrs.size)
-			)
-				throw new WorkspaceError('WORKSPACE_TRANSFER_SOURCE_CHANGED', 409);
-			if (item.attrs.isFile()) {
-				await promisify(destination.chmod.bind(destination))(target, item.attrs.mode & 0o777);
-				await promisify(destination.utimes.bind(destination))(target, item.attrs.atime, item.attrs.mtime);
-			}
-		}
+		await runSftpBatches(
+			destination,
+			plan,
+			async (item) => {
+				const target = posix.join(stage, item.relative);
+				const [after, copied] = await readSftpPair(stat(source, item.from), stat(destination, target));
+				if (
+					(item.link && (await promisify(source.realpath.bind(source))(item.link)) !== item.from) ||
+					after.size !== item.attrs.size ||
+					after.mtime !== item.attrs.mtime ||
+					copied.isDirectory() !== item.attrs.isDirectory() ||
+					copied.isSymbolicLink() !== item.attrs.isSymbolicLink() ||
+					(item.attrs.isFile() && copied.size !== item.attrs.size)
+				)
+					throw new WorkspaceError('WORKSPACE_TRANSFER_SOURCE_CHANGED', 409);
+				if (item.attrs.isFile()) {
+					await promisify(destination.chmod.bind(destination))(target, item.attrs.mode & 0o777);
+					await promisify(destination.utimes.bind(destination))(target, item.attrs.atime, item.attrs.mtime);
+				}
+			},
+			signal,
+		);
 		progress?.update({ state: 'committing', bytes: totalBytes, completedItems: plan.length });
 
 		// Publish only after every source has been completely staged.
@@ -206,6 +230,7 @@ export async function transferWorkspaceFiles(
 				if (previous && !previous.isDirectory()) throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
 				if (!previous) {
 					await mkdir(destination, target);
+					published = true;
 					createdDirectories.push({ path: target, mode: item.attrs.mode & 0o777 });
 				}
 				continue;
@@ -213,13 +238,13 @@ export async function transferWorkspaceFiles(
 			if (previous && (!overwrite || previous.isDirectory()))
 				throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
 			const backup = posix.join(stage, '.replace-' + randomUUID());
-			if (previous) await promisify(destination.rename.bind(destination))(target, backup);
+			if (previous) await publishRename(target, backup);
 			try {
-				await promisify(destination.rename.bind(destination))(posix.join(stage, item.relative), target);
+				await publishRename(posix.join(stage, item.relative), target);
 			} catch (cause) {
-				if (previous) {
+				if (previous && !preserveStage) {
 					try {
-						await promisify(destination.rename.bind(destination))(backup, target);
+						await rename(backup, target);
 					} catch {
 						preserveStage = true;
 						throw new WorkspaceError('WORKSPACE_TRANSFER_ROLLBACK_FAILED', 409);
@@ -227,26 +252,32 @@ export async function transferWorkspaceFiles(
 				}
 				throw cause;
 			}
-			if (previous) await promisify(destination.unlink.bind(destination))(backup);
+			published = true;
+			if (previous) await unlink(backup);
 		}
 		for (const item of createdDirectories.reverse())
 			await promisify(destination.chmod.bind(destination))(item.path, item.mode);
 		if (move) {
 			// Verify again before deleting any source. Changed sources are retained.
-			for (const item of plan) {
-				signal.throwIfAborted();
-				const now = await stat(source, item.from);
-				if (
-					now.isDirectory() !== item.attrs.isDirectory() ||
-					now.isSymbolicLink() !== item.attrs.isSymbolicLink() ||
-					(!now.isDirectory() && (now.size !== item.attrs.size || now.mtime !== item.attrs.mtime))
-				)
-					throw new WorkspaceError('WORKSPACE_TRANSFER_SOURCE_CHANGED', 409);
-			}
+			await runSftpBatches(
+				source,
+				plan,
+				async (item) => {
+					const now = await stat(source, item.from);
+					if (
+						now.isDirectory() !== item.attrs.isDirectory() ||
+						now.isSymbolicLink() !== item.attrs.isSymbolicLink() ||
+						(!now.isDirectory() && (now.size !== item.attrs.size || now.mtime !== item.attrs.mtime))
+					)
+						throw new WorkspaceError('WORKSPACE_TRANSFER_SOURCE_CHANGED', 409);
+				},
+				signal,
+			);
 			for (const item of [...plan].reverse()) {
 				signal.throwIfAborted();
 				if (item.attrs.isDirectory()) await promisify(source.rmdir.bind(source))(item.from);
 				else await promisify(source.unlink.bind(source))(item.from);
+				published = true;
 			}
 		}
 	} catch (cause) {
@@ -256,17 +287,102 @@ export async function transferWorkspaceFiles(
 			)
 		)
 			preserveStage = true;
+		if (published && !preserveStage) throw new WorkspaceError('WORKSPACE_TRANSFER_UNKNOWN', 409);
 		throw cause;
 	} finally {
 		if (!preserveStage) await removeWorkspaceTree(destination, stage).catch(() => {});
 	}
 }
 
+async function renameWorkspaceFiles(
+	sftp: SFTPWrapper,
+	paths: string[],
+	root: string,
+	signal: AbortSignal,
+	progress?: TransferProgress,
+): Promise<boolean> {
+	const moves = await runSftpBatches(
+		sftp,
+		paths,
+		async (from) => {
+			const to = posix.join(root, posix.basename(from));
+			const [attrs, existing] = await readSftpPair(stat(sftp, from), optionalStat(sftp, to));
+			if (!attrs.isFile() && !attrs.isDirectory() && !attrs.isSymbolicLink())
+				throw new WorkspaceError('WORKSPACE_FILE_KIND_UNSUPPORTED');
+			return { from, to, attrs, existing };
+		},
+		signal,
+	);
+	if (moves.some(({ existing }) => existing)) return false;
+	signal.throwIfAborted();
+	const rename = promisify(sftp.rename.bind(sftp));
+	const moved: typeof moves = [];
+	let pending: (typeof moves)[number] | undefined;
+	progress?.update({ state: 'committing', method: 'sftp', totalBytes: 0, totalItems: moves.length });
+	try {
+		for (const item of moves) {
+			signal.throwIfAborted();
+			pending = item;
+			await rename(item.from, item.to);
+			pending = undefined;
+			moved.push(item);
+			progress?.update({ completedItems: moved.length });
+		}
+		return true;
+	} catch (cause) {
+		const code = (cause as { code?: unknown } | null)?.code;
+		if (pending && (isSftpClosed(sftp) || (typeof code !== 'number' && code !== 'EXDEV')))
+			throw new WorkspaceError('WORKSPACE_TRANSFER_UNKNOWN', 409);
+		try {
+			for (const { from, to, attrs } of moved.reverse()) {
+				if (isSftpClosed(sftp)) throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
+				const [original, destination] = await readSftpPair(optionalStat(sftp, from), optionalStat(sftp, to));
+				if (original || !matchesMoveEntry(attrs, destination))
+					throw new WorkspaceError('WORKSPACE_TRANSFER_UNKNOWN', 409);
+				await rename(to, from);
+			}
+		} catch {
+			throw new WorkspaceError('WORKSPACE_TRANSFER_UNKNOWN', 409);
+		}
+		progress?.update({ completedItems: 0 });
+		// SFTP v3 commonly reports a cross-filesystem rename as a generic failure.
+		if (pending && (code === 4 || code === 'EXDEV')) {
+			signal.throwIfAborted();
+			const [original, destination] = await readSftpPair(
+				optionalStat(sftp, pending.from),
+				optionalStat(sftp, pending.to),
+			);
+			if (!matchesMoveEntry(pending.attrs, original)) throw new WorkspaceError('WORKSPACE_TRANSFER_UNKNOWN', 409);
+			if (!destination) {
+				progress?.update({ state: 'preparing', totalBytes: null });
+				return false;
+			}
+		}
+		throw cause;
+	}
+}
+
+function matchesMoveEntry(
+	expected: Awaited<ReturnType<typeof stat>>,
+	actual: Awaited<ReturnType<typeof optionalStat>>,
+): boolean {
+	return (
+		!!actual && actual.mode === expected.mode && actual.size === expected.size && actual.mtime === expected.mtime
+	);
+}
+
+async function readSftpPair<Left, Right>(left: Promise<Left>, right: Promise<Right>): Promise<[Left, Right]> {
+	const [first, second] = await Promise.allSettled([left, right]);
+	if (first.status === 'rejected') throw first.reason;
+	if (second.status === 'rejected') throw second.reason;
+	return [first.value, second.value];
+}
+
 async function stat(sftp: SFTPWrapper, path: string) {
 	return promisify(sftp.lstat.bind(sftp))(path);
 }
 
-async function optionalStat(sftp: SFTPWrapper, path: string) {
+export async function optionalStat(sftp: SFTPWrapper, path: string) {
 	try {
 		return await stat(sftp, path);
 	} catch (cause) {
@@ -275,15 +391,40 @@ async function optionalStat(sftp: SFTPWrapper, path: string) {
 	}
 }
 
-export async function removeWorkspaceTree(sftp: SFTPWrapper, path: string): Promise<void> {
+export async function removeWorkspaceTree(sftp: SFTPWrapper, path: string, signal?: AbortSignal): Promise<void> {
+	signal?.throwIfAborted();
+	if (isSftpClosed(sftp)) throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
 	const attrs = await optionalStat(sftp, path);
 	if (!attrs) return;
-	if (attrs.isDirectory()) {
-		for (const e of await promisify(sftp.readdir.bind(sftp))(path))
-			if (e.filename !== '.' && e.filename !== '..')
-				await removeWorkspaceTree(sftp, posix.join(path, e.filename));
-		await promisify(sftp.rmdir.bind(sftp))(path);
-	} else await promisify(sftp.unlink.bind(sftp))(path);
+	signal?.throwIfAborted();
+	const unlink = promisify(sftp.unlink.bind(sftp));
+
+	async function unlinkIfPresent(entry: string): Promise<void> {
+		try {
+			await unlink(entry);
+		} catch (cause) {
+			if ((cause as { code?: number }).code !== 2) throw cause;
+		}
+	}
+
+	if (!attrs.isDirectory()) return unlinkIfPresent(path);
+	const canonical = await promisify(sftp.realpath.bind(sftp))(path);
+	if (canonical !== path) throw new WorkspaceError('WORKSPACE_INVALID_REQUEST');
+	signal?.throwIfAborted();
+	const entries = (await promisify(sftp.readdir.bind(sftp))(path)).filter(
+		({ filename }) => filename !== '.' && filename !== '..',
+	);
+	if (entries.some(({ filename }) => !isDirectoryChild(filename)))
+		throw new WorkspaceError('WORKSPACE_INVALID_REQUEST');
+	const leaves: string[] = [];
+	const nested: string[] = [];
+	for (const { filename, attrs } of entries)
+		(attrs.isFile() || attrs.isSymbolicLink() ? leaves : nested).push(posix.join(path, filename));
+	await runSftpBatches(sftp, leaves, unlinkIfPresent, signal);
+	for (const child of nested) await removeWorkspaceTree(sftp, child, signal);
+	signal?.throwIfAborted();
+	if (isSftpClosed(sftp)) throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
+	await promisify(sftp.rmdir.bind(sftp))(path);
 }
 
 function mkdir(sftp: SFTPWrapper, path: string) {

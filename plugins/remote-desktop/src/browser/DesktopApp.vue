@@ -1,8 +1,7 @@
 <script setup lang="ts">
-	import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, useId, watch } from 'vue';
+	import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue';
 	import { useStorage } from '@vueuse/core';
 	import {
-		ChevronDown,
 		CircleAlert,
 		Clipboard,
 		ClipboardType,
@@ -15,7 +14,6 @@
 		Pin,
 		Plus,
 		Pointer,
-		RefreshCw,
 		Search,
 		Touchpad,
 		Unplug,
@@ -27,7 +25,6 @@
 	import {
 		UiActionCard,
 		UiButton,
-		UiDialog,
 		UiEmptyState,
 		UiInput,
 		UiLoadingTiles,
@@ -35,13 +32,14 @@
 	} from 'nexus-terminal/browser/ui';
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
+	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 	import ConnectionEndpoint from '../../../../shared/browser/connections/ConnectionEndpoint.vue';
 	import ConnectionGroups from '../../../../shared/browser/connections/ConnectionGroups.vue';
-	import FingerprintRows from '../../../../shared/browser/connections/FingerprintRows.vue';
 	import { groupConnections } from '../../../../shared/browser/connections/group-connections.mjs';
 	import {
 		DesktopDisplaySchema,
 		DesktopSessionResponseSchema,
+		type DesktopCertificate,
 		type DesktopDisplay,
 		type DesktopMode,
 		type DesktopSessionInput,
@@ -55,6 +53,7 @@
 		RemoteTouchMode,
 	} from './desktop-peer';
 	import FileClipboardDialog from './FileClipboardDialog.vue';
+	import RdpCertificateDialog from './RdpCertificateDialog.vue';
 	import TextClipboardDialog from './TextClipboardDialog.vue';
 	import CreateDesktopConnection from './CreateDesktopConnection.vue';
 	import { messages } from './messages';
@@ -90,6 +89,8 @@
 	const guacamole = ref(false);
 	const modesReady = ref(false);
 	const loadingCatalog = ref(false);
+	const catalogScope = new AbortController();
+	const catalogSignal = AbortSignal.any([props.view.signal, catalogScope.signal]);
 	const state = ref<RemoteDesktopState>('idle');
 	const toolbarPinned = useStorage('nexus.remote-desktop.toolbar-pinned', false, undefined, {
 		onError: () => undefined,
@@ -127,28 +128,7 @@
 	];
 	const heldModifiers = ref(new Set<string>());
 	const fileClipboard = shallowRef<RemoteDesktopPeer['fileClipboard']>();
-	type Certificate = Extract<z.infer<typeof DesktopSessionResponseSchema>['result'], { kind: 'certificate' }>;
-	const certificate = ref<Certificate>();
-	const certificateWarningId = useId();
-	const certificateEndpoint = computed(() => {
-		if (!certificate.value) return '';
-		const { host, port } = certificate.value;
-		return `${displayHost(host)}:${port}`;
-	});
-	const certificateChanged = computed(
-		() =>
-			!!certificate.value?.previousFingerprint &&
-			certificate.value.previousFingerprint !== certificate.value.fingerprint,
-	);
-	const certificateFingerprints = computed(() => {
-		const current = certificate.value;
-		if (!current) return [];
-		const fingerprints = [{ label: t('certificateFingerprint'), value: current.fingerprint }];
-		if (certificateChanged.value && current.previousFingerprint) {
-			fingerprints.push({ label: t('previousFingerprint'), value: current.previousFingerprint });
-		}
-		return fingerprints;
-	});
+	const certificate = ref<DesktopCertificate>();
 	let peer: RemoteDesktopPeer | undefined;
 	let attempt: AbortController | undefined;
 	let connectionTimer: ReturnType<typeof setTimeout> | undefined;
@@ -218,16 +198,12 @@
 		return credentialId ? keyCredentials.value.has(credentialId) : type === 'rdp';
 	}
 
-	async function refreshCatalog(): Promise<void> {
-		const { signal } = props.view;
-		if (loadingCatalog.value || signal.aborted) return;
+	async function loadCatalog(): Promise<void> {
 		loadingCatalog.value = true;
 		try {
-			await props.connections.refresh(signal);
-		} catch {
-			report('DESKTOP_CATALOG_UNAVAILABLE');
+			await props.connections.refresh(catalogSignal);
 		} finally {
-			if (!signal.aborted) loadingCatalog.value = false;
+			if (!catalogSignal.aborted) loadingCatalog.value = false;
 		}
 	}
 
@@ -554,8 +530,12 @@
 		document.addEventListener('fullscreenchange', fullscreenChanged);
 		window.addEventListener('blur', releaseVirtualKeys);
 		window.addEventListener('pagehide', rememberDisplay);
-		void refreshCatalog();
-		if (!props.credentials.loaded.value) void props.credentials.refresh(props.view.signal).catch(() => undefined);
+		const { log } = props.context.app;
+		if (!catalog.value.loaded) void readWithRetry(log, catalogSignal, 'DESKTOP_CATALOG_UNAVAILABLE', loadCatalog);
+		if (!props.credentials.loaded.value)
+			void readWithRetry(log, catalogSignal, 'DESKTOP_CREDENTIALS_UNAVAILABLE', () =>
+				props.credentials.refresh(catalogSignal),
+			);
 		void props.context.app.http
 			.json('/modes', z.strictObject({ guacamole: z.boolean() }), { signal: props.view.signal })
 			.then((result) => {
@@ -573,6 +553,7 @@
 	});
 
 	onScopeDispose(() => {
+		catalogScope.abort();
 		document.removeEventListener('fullscreenchange', fullscreenChanged);
 		window.removeEventListener('blur', releaseVirtualKeys);
 		window.removeEventListener('pagehide', rememberDisplay);
@@ -752,7 +733,11 @@
 			</div>
 			<UiTransition preset="fade" :appear="false">
 				<div v-if="state !== 'connected'" class="remote-desktop-setup-frame">
-					<section class="remote-desktop-setup" :aria-label="t('connection')">
+					<section
+						class="remote-desktop-setup"
+						:aria-label="t('connection')"
+						:aria-busy="!catalog.loaded && loadingCatalog"
+					>
 						<div class="remote-desktop-setup__toolbar">
 							<UiInput
 								v-model="search"
@@ -762,21 +747,6 @@
 								:disabled="!connections.length || state === 'connecting' || !!certificate"
 							>
 								<template #leading><Search :size="16" aria-hidden="true" /></template>
-								<template #trailing>
-									<UiButton
-										class="remote-desktop-setup__refresh"
-										appearance="ghost"
-										icon-only
-										:aria-label="t('refreshConnections')"
-										:title="t('refreshConnections')"
-										:loading="loadingCatalog"
-										loading-animation="icon"
-										loading-focusable
-										:disabled="state === 'connecting' || !!certificate"
-										@click="refreshCatalog"
-										><RefreshCw :size="15" aria-hidden="true"
-									/></UiButton>
-								</template>
 							</UiInput>
 							<div class="remote-desktop-mode" role="group" :aria-label="t('mode')">
 								<UiButton
@@ -873,8 +843,12 @@
 							class="remote-desktop-setup__loading"
 							:label="t('loadingConnections')"
 						/>
-						<UiEmptyState v-else-if="!connections.length" :icon="Monitor" :title="t('empty')">
-							<UiButton v-if="catalog.loaded" tone="primary" appearance="soft" @click="createOpen = true">
+						<UiEmptyState
+							v-else-if="catalog.loaded && !connections.length"
+							:icon="Monitor"
+							:title="t('empty')"
+						>
+							<UiButton tone="primary" appearance="soft" @click="createOpen = true">
 								<template #leading><Plus :size="16" aria-hidden="true" /></template
 								>{{ t('addConnection') }}
 							</UiButton>
@@ -907,56 +881,6 @@
 			@report="report"
 			@close-auto-focus="focusRemote"
 		/>
-		<UiDialog
-			:open="!!certificate"
-			:title="t('certificate')"
-			:description="certificateEndpoint"
-			:aria-describedby="certificateChanged ? certificateWarningId : undefined"
-			:resizable="false"
-			:close-label="t('cancel')"
-			class="fingerprint-dialog remote-desktop-certificate-dialog"
-			@update:open="!$event && stop('idle')"
-		>
-			<div v-if="certificate" class="remote-desktop-certificate">
-				<p v-if="certificateChanged" :id="certificateWarningId" class="remote-desktop-certificate__warning">
-					{{ t('certificateChanged') }}
-				</p>
-				<FingerprintRows :rows="certificateFingerprints" split-octets />
-				<details v-if="certificate.subject || certificate.issuer" class="remote-desktop-certificate__details">
-					<summary>{{ t('certificateDetails') }}<ChevronDown :size="15" aria-hidden="true" /></summary>
-					<dl class="remote-desktop-certificate__identity">
-						<template v-if="certificate.subject">
-							<dt>
-								{{
-									t(
-										certificate.subject === certificate.issuer
-											? 'certificateSubjectAndIssuer'
-											: 'certificateSubject',
-									)
-								}}
-							</dt>
-							<dd>{{ certificate.subject }}</dd>
-						</template>
-						<template v-if="certificate.issuer && certificate.subject !== certificate.issuer">
-							<dt>{{ t('certificateIssuer') }}</dt>
-							<dd>{{ certificate.issuer }}</dd>
-						</template>
-					</dl>
-				</details>
-			</div>
-			<template #footer>
-				<UiButton class="remote-desktop-certificate__action" @click="stop('idle')">{{ t('cancel') }}</UiButton>
-				<UiButton class="remote-desktop-certificate__action" @click="trustCertificate(true)">{{
-					t('acceptPermanently')
-				}}</UiButton>
-				<UiButton
-					class="remote-desktop-certificate__action"
-					tone="primary"
-					appearance="solid"
-					@click="trustCertificate(false)"
-					>{{ t('accept') }}</UiButton
-				>
-			</template>
-		</UiDialog>
+		<RdpCertificateDialog :certificate="certificate" :t="t" @cancel="stop('idle')" @trust="trustCertificate" />
 	</section>
 </template>

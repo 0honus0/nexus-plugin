@@ -107,8 +107,4 @@ export class DirectoryCache {
 		this.#entries = 0;
 		this.#bytes = 0;
 	}
-
-	idle() {
-		return !this.#pending;
-	}
 }

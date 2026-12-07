@@ -68,12 +68,13 @@ async function exported(page: Page, trigger: Locator, filename: string) {
 export async function verifyWorkspaceAppearance(page: Page, workspace: Locator, host: Host): Promise<void> {
 	const connectionStatus = workspace.getByRole('button', { name: 'Terminal connection status', exact: true });
 	const sessionOptions = workspace.getByRole('button', { name: 'Session options', exact: true });
-	await connectionStatus.click();
-	const status = page.getByRole('dialog', { name: 'Terminal connection status', exact: true });
-	await expect(status.locator('dd').filter({ hasText: /^\d[\d,]* ms$/u })).toHaveCount(2);
-	await expect(status.getByText('Predictive echo', { exact: true })).toBeVisible();
-	await status.getByRole('button', { name: /^Close$/u }).click();
+	await connectionStatus.hover();
+	const status = page.getByRole('tooltip').filter({ hasText: 'Predictive echo:' });
+	await expect(status).toContainText(/Client to deployment host: \d[\d,]* ms/u);
+	await expect(status).toContainText(/Deployment host to SSH server: \d[\d,]* ms/u);
+	await expect(status).toContainText(/Predictive echo: (?:Enabled|Inactive|Auto · (?:On|Off))/u);
 	await sessionOptions.click();
+	await expect(status).toBeHidden();
 	await page.getByRole('menuitem', { name: 'Terminal settings', exact: true }).click();
 	const settings = page.getByRole('dialog', { name: 'Terminal settings', exact: true });
 	const terminal = workspace.locator('.workspace-terminal-frame');
@@ -318,6 +319,25 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 	await expect(status).toContainText('Server status');
 	await expect(status.locator('.metric-row')).toHaveCount(5);
 	const metricTrack = status.locator('.metric-track').first();
+	const paint = await metricTrack.evaluate((track) => {
+		const surface = track.closest<HTMLElement>('.status-surface')!;
+		// The development host serves native theme CSS beside the already-built plugin stylesheet.
+		surface.style.setProperty('--lightningcss-light', 'initial');
+		surface.style.setProperty('--lightningcss-dark', 'initial');
+		try {
+			return {
+				track: getComputedStyle(track).backgroundColor,
+				fill: getComputedStyle(track.querySelector('i')!).backgroundImage,
+				label: getComputedStyle(track.querySelector('.metric-track-label')!).color,
+			};
+		} finally {
+			surface.style.removeProperty('--lightningcss-light');
+			surface.style.removeProperty('--lightningcss-dark');
+		}
+	});
+	expect(paint.track).not.toBe('rgba(0, 0, 0, 0)');
+	expect(paint.fill).not.toBe('none');
+	expect(paint.label).not.toBe('rgba(0, 0, 0, 0)');
 	const originalStyle = await status.evaluate((element) => {
 		const previous = { width: element.style.width, height: element.style.height };
 		element.style.width = '250px';
@@ -364,6 +384,7 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 	await status.evaluate((element, styles) => Object.assign(element.style, styles), originalStyle);
 	await status.locator('.metric-row').first().click();
 	await expect(status.locator('canvas')).toBeVisible();
+	await status.getByRole('button', { name: 'Close history', exact: true }).click();
 
 	const layout = workspace.getByRole('button', { name: 'Session options', exact: true });
 	await layout.click();
@@ -769,6 +790,7 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 			const status = page.getByRole('dialog', { name: /^Server status\b/u });
 			await expect(status.locator('.workspace-status-panel')).toHaveAttribute('data-status-scale', '1.20');
 			await expect(status.locator('.metric-row')).toHaveCount(5);
+			await expect(status.locator('.metric-track:visible')).toHaveCount(4);
 			await expect(status.locator('.monitor-header > strong')).toBeHidden();
 			const address = status
 				.locator('.workspace-status-title')
@@ -1085,7 +1107,7 @@ export async function verifyFileMutations(page: Page, workspace: Locator, direct
 		await expect(permissions).toHaveCount(0);
 		expect((await stat(join(directory, 'qa-folder', 'renamed.txt'))).mode & 0o777).toBe(0o600);
 		await refreshStarted.promise;
-		await expect(list).toHaveAttribute('aria-busy', 'true');
+		await expect(list).toHaveAttribute('aria-busy', 'false');
 		await entry('renamed.txt').click();
 		await entry('renamed.txt').press('Delete');
 		await expect(deletion).toBeVisible();

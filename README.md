@@ -10,7 +10,7 @@
 | ---------------------------------------------- | -------- |
 | [认证管理](plugins/credentials/README.md)      | 应用     |
 | [连接管理](plugins/connections/README.md)      | 应用     |
-| [连接空间](plugins/workspace/README.md)        | 应用     |
+| [远程终端](plugins/workspace/README.md)        | 应用     |
 | [文件管理器](plugins/file-manager/README.md)   | 应用     |
 | [远程桌面](plugins/remote-desktop/README.md)   | 应用     |
 | [OpenID Connect](plugins/oidc/README.md)       | 应用     |

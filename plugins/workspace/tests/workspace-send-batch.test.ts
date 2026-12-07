@@ -93,8 +93,8 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 	await page.getByLabel('Username', { exact: true }).fill('owner');
 	await page.getByLabel('Password', { exact: true }).fill('sdk-fixture-password');
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-	await page.getByRole('button', { name: 'Workspace', exact: true }).first().click();
-	const workspace = page.getByRole('region', { name: 'Workspace', exact: true }).first();
+	await page.getByRole('button', { name: 'Remote Terminal', exact: true }).first().click();
+	const workspace = page.getByRole('region', { name: 'Remote Terminal', exact: true }).first();
 	const identity = page.getByRole('dialog', { name: 'Verify server identity', exact: true });
 	await workspace.getByRole('button', { name: 'Transfer source', exact: true }).click();
 	await identity.getByRole('button', { name: 'Trust and connect', exact: true }).click();

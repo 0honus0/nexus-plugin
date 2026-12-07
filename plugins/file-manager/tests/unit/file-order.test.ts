@@ -45,6 +45,22 @@ it('keeps directories first, natural name ties stable, and compares full file si
 	expect([...orderedFileIndices(fileSortKeys(rows, { field: 'modified', direction: 'desc' }))]).toEqual([2, 1, 0, 3]);
 });
 
+it('groups file suffixes without regard to case and keeps directories first in either direction', () => {
+	const rows = [
+		entry('photo.PNG'),
+		entry('10.TXT'),
+		entry('2.txt'),
+		entry('docs.pdf', 'directory'),
+		entry('.env'),
+		entry('archive.tar.gz'),
+		entry('single.gz'),
+	];
+	const keys = fileSortKeys(rows, { field: 'type', direction: 'asc' });
+	expect(keys.suffixes).toEqual(['.png', '.txt', '.txt', '', '', '.tar.gz', '.gz']);
+	expect([...orderedFileIndices(keys)]).toEqual([3, 4, 6, 0, 5, 2, 1]);
+	expect([...orderedFileIndices({ ...keys, direction: 'desc' })]).toEqual([3, 2, 1, 5, 0, 6, 4]);
+});
+
 it('rejects late sorts after navigation and recovers when the current worker cannot load', async () => {
 	const scope = effectScope();
 	const rows = shallowRef(Array.from({ length: 5000 }, (_, i) => entry(i + '.txt')));
@@ -54,6 +70,7 @@ it('rejects late sorts after navigation and recovers when the current worker can
 	try {
 		const first = workers.at(-1)!;
 		expect(view.sorting.value).toBe(true);
+		expect(view.showSortLoading.value).toBe(true);
 		directory.value = '/new';
 		rows.value = [entry('new')];
 		await nextTick();
@@ -66,6 +83,7 @@ it('rejects late sorts after navigation and recovers when the current worker can
 		await nextTick();
 		const second = workers.at(-1)!;
 		expect(second.keys?.values?.at(-1)).toBe(4999);
+		expect(view.showSortLoading.value).toBe(true);
 		expect(view.ordered.value.map((row) => row.name)).toEqual(['new']);
 		second.onerror!({ preventDefault() {} });
 		expect(view.sorting.value).toBe(false);
@@ -78,6 +96,13 @@ it('rejects late sorts after navigation and recovers when the current worker can
 		third.onmessage!({ data: orderedFileIndices(third.keys!) });
 		expect(view.ordered.value[0]).toBe(rows.value[0]);
 		expect(third.terminate).toHaveBeenCalledOnce();
+
+		const previousOrder = view.ordered.value;
+		rows.value = [...rows.value].reverse();
+		await nextTick();
+		expect(view.sorting.value).toBe(true);
+		expect(view.showSortLoading.value).toBe(false);
+		expect(view.ordered.value).toBe(previousOrder);
 	} finally {
 		scope.stop();
 	}

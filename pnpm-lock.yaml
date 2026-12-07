@@ -1748,7 +1748,7 @@ packages:
     engines: {node: '>=18'}
 
   nexus-terminal@file:vendor/nexus-terminal-0.0.1.tgz:
-    resolution: {integrity: sha512-ZrERcx+GEqrEWPjQZGKBRnrsqUao3rVXzfI9vGrxql0wHkY7Jc/AASQmKDpkC82XFgqql2Sb6NmeAMMciyZmmQ==, tarball: file:vendor/nexus-terminal-0.0.1.tgz}
+    resolution: {integrity: sha512-OEEar3IbHHCfEZVrf0A/nfRSmZKIkFlo5+X1eIpuzVBlE1ebkl9G5zR3QJX4wyKqOS9oh6MYFvwpyz8miV42gQ==, tarball: file:vendor/nexus-terminal-0.0.1.tgz}
     version: 0.0.1
     engines: {node: '>=26.13.1'}
     peerDependencies:

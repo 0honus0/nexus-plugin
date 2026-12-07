@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 import type { PluginContextApi, PluginWindowApi, PluginWsClientOptions } from 'nexus-terminal/browser';
 import { shallowRef } from 'vue';
 import { expect, it, vi } from 'vitest';
@@ -55,7 +56,8 @@ function fixture() {
 	const preferences = new FilePreferences(ctx);
 	preferences.loaded.value = true;
 	const preview = vi.fn<(file: FileManagerFile) => boolean>().mockReturnValue(true);
-	const window = new FileManagerWindow(ctx, view, pending.signal, preferences, preview, shallowRef());
+	const connections = shallowRef<ConnectionsClientApi>();
+	const window = new FileManagerWindow(ctx, view, pending.signal, preferences, preview, connections);
 	const peer = {} as WebSocket;
 
 	async function connect() {
@@ -76,6 +78,7 @@ function fixture() {
 		sockets,
 		request,
 		preview,
+		connections,
 		peer,
 		connect,
 		connectSocket,
@@ -232,12 +235,16 @@ it('releases a late successful dial when the consumer binding has ended', async 
 
 it('keeps preview operations attached to the file session and cancels them when the owner closes', async () => {
 	const f = fixture();
+	const host = '192.0.2.10';
+	f.connections.value = {
+		catalog: shallowRef({ connections: [{ id: f.session.connectionId, host, port: 22 }] }),
+	} as unknown as ConnectionsClientApi;
 	try {
 		await f.connect();
 		const entry = { kind: 'file', name: 'readme', path: '/readme', size: 5, modifiedAt: 0, mode: 0o644 } as const;
 		expect(f.window.openFile('tab', f.session.id, entry, 'reuse')).toBe(true);
 		const [[file]] = f.preview.mock.calls;
-		expect(file).toMatchObject({ connectionName: f.session.name, path: entry.path, sessionId: f.session.id });
+		expect(file).toMatchObject({ serverLabel: host, path: entry.path, sessionId: f.session.id });
 		const editorSignal = new AbortController().signal;
 		expect(new TextDecoder().decode(await file.read(100, editorSignal))).toBe('hello');
 		const [, options] = f.request.mock.calls[0];

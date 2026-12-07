@@ -9,7 +9,7 @@
     "README.md"
   ],
   "peerDependencies": {
-    "nexus-terminal": "^0.0.1",
+    "nexus-terminal": "~0.0.1",
     "vue": "^3.5.45",
     "vue-i18n": "^11.4.22"
   },

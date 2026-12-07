@@ -87,7 +87,7 @@ export function registerWorkspaceFilesHttp(
 
 			handler: (input: z.output<typeof postSessionsIdFilesPermissionsInput>, signal: AbortSignal) =>
 				workspaceHttp(log, signal, async () => {
-					await service.files(input.id).chmod(input.paths, input.mode);
+					await service.files(input.id).chmod(input.paths, input.mode, signal);
 
 					return {};
 				}),
@@ -119,17 +119,18 @@ export function registerWorkspaceFilesHttp(
 				workspaceHttp(log, signal, async () => {
 					const { id, ...body } = input;
 					const session = service.sessionFiles(id);
-					if (!input.overwrite) {
-						const name = posix.basename(input.destination);
-						if (
-							await session.files.hasDirectoryMatch(
-								posix.dirname(input.destination),
-								(entry) => entry === name,
+					if (
+						!input.overwrite &&
+						(await session.files.hasDestinationConflict(
+							posix.dirname(input.destination),
+							[input.destination],
+							{
 								signal,
-							)
-						)
-							throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
-					}
+							},
+						))
+					)
+						throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
+					signal.throwIfAborted();
 					const task = service.transfers.start(
 						{
 							kind: 'compress',
@@ -235,7 +236,7 @@ export function registerWorkspaceFilesHttp(
 			handler: (input: z.output<typeof FileMutationRequestSchema>, signal: AbortSignal) =>
 				workspaceHttp(log, signal, async () => {
 					const { id, mutation } = input;
-					await service.files(id).mutate(mutation);
+					await service.files(id).mutate(mutation, signal);
 
 					return {};
 				}),

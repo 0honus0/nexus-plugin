@@ -1,13 +1,24 @@
 <script setup lang="ts">
 	import { useWindowSize } from '@vueuse/core';
 	import { Terminal, Home, Pause, Play, ArrowDownUp } from '@lucide/vue';
-	import { UiButton, UiDialog, UiField, UiInput, UiTransition } from 'nexus-terminal/browser/ui';
+	import { UiButton, UiDialog, UiField, UiInput } from 'nexus-terminal/browser/ui';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
 	import type { WorkspaceI18n } from './workspace-i18n';
 	import type { FileManagerWindowApi } from '@nexus-terminal/file-manager/file-manager-api';
 	import { workspaceFileWindowKey } from './workspace-file-window.js';
-	import { computed, inject, onScopeDispose, provide, defineComponent, h, ref, shallowRef, watch } from 'vue';
+	import {
+		computed,
+		inject,
+		onScopeDispose,
+		provide,
+		defineComponent,
+		h,
+		ref,
+		shallowRef,
+		useTemplateRef,
+		watch,
+	} from 'vue';
 	import { LayoutProfiles } from '../shared/layout-types.js';
 	import { workspaceSessionTabsKey } from './workspace-session-tabs-key';
 	import WorkspaceHome from '../../../../shared/browser/connections/ConnectionDirectory.vue';
@@ -18,6 +29,7 @@
 	import { useWorkspaceSessions } from './use-workspace-sessions';
 	import { sessionTabStatus, type AttachmentStatus } from './session-tab-status';
 	import { workspaceLayoutStateKey } from './presentation/workspace-layout-state';
+	import { resolveLayoutProfile } from './layout-profile.js';
 	import { SessionRenameSchema, type SessionInfo } from '../shared/workspace-types';
 	const props = defineProps<
 		PluginWindowProps & {
@@ -28,6 +40,7 @@
 	const { t } = props.i18n;
 	const layouts = inject(workspaceLayoutStateKey)!;
 	onScopeDispose(layouts.saveInBackground);
+	const root = useTemplateRef<HTMLElement>('root');
 	const { component: WorkspaceSessionTabs, preload: preloadTabs } = inject(workspaceSessionTabsKey)!;
 	const fileWindow = shallowRef<FileManagerWindowApi>();
 	provide(workspaceFileWindowKey, fileWindow);
@@ -55,7 +68,6 @@
 		credentials,
 		connectionsLoaded,
 		connectionsReadFailed,
-		retryConnections,
 		savedConnections,
 		suspended,
 		markedSessions,
@@ -141,7 +153,9 @@
 
 	function resumeSuspended(session: SessionInfo) {
 		add(session);
-		if (active.value === session.id) suspendedOpen.value = false;
+		if (active.value !== session.id) return;
+		suspendedOpen.value = false;
+		prepareSession();
 	}
 
 	function requestRename(session: SessionInfo) {
@@ -173,13 +187,37 @@
 		if (connectNow) start(connection.id);
 	}
 
+	function preloadSessionTabs(): void {
+		if (!props.view.signal.aborted) void preloadTabs().catch(() => undefined);
+	}
+
+	function prepareSession(): void {
+		const width = root.value?.clientWidth;
+		if (width) void layouts.load(resolveLayoutProfile(width));
+		preloadSessionTabs();
+	}
+
 	watch(
-		connecting,
-		(pending) => {
-			if (pending) void preloadTabs().catch(() => undefined);
+		() =>
+			active.value === 'home' &&
+			props.view.state.value.focused &&
+			props.ctx.app.lifecycle.state.value.online &&
+			props.ctx.app.lifecycle.state.value.foreground &&
+			(suspended.value.some(({ terminal }) => terminal === 'running') ||
+				savedConnections.value.some(({ credentialId }) => !!credentialId)),
+		(available, _, onCleanup) => {
+			if (!available) return;
+			if (typeof window.requestIdleCallback === 'function') {
+				const id = window.requestIdleCallback(preloadSessionTabs);
+				onCleanup(() => window.cancelIdleCallback(id));
+			} else {
+				const id = window.setTimeout(preloadSessionTabs, 0);
+				onCleanup(() => window.clearTimeout(id));
+			}
 		},
-		{ flush: 'sync' },
+		{ immediate: true, flush: 'post' },
 	);
+	watch(connecting, (pending) => pending && prepareSession(), { flush: 'sync' });
 
 	const sessionsOpened = ref(false);
 	watch(
@@ -278,20 +316,21 @@
 	);
 </script>
 <template>
-	<section class="workspace-app workspace-connection-view" data-ui-selection="none">
+	<section ref="root" class="workspace-app workspace-connection-view" data-ui-selection="none">
 		<WorkspaceHome
 			v-show="active === 'home'"
 			:connections="savedConnections"
 			:connections-available="!!connections"
 			:connections-loaded="connectionsLoaded"
 			:connections-read-failed="connectionsReadFailed"
+			:connections-starting="!ctx.signal.aborted && ctx.self.backend?.runtime === 'starting'"
+			:offline="!ctx.app.lifecycle.state.value.online"
 			:selected="selected"
 			:connecting="connecting"
 			:i18n="i18n"
 			@connect="start"
 			@cancel="cancelConnect"
 			@create="openCreate"
-			@retry="retryConnections"
 		>
 			<template #suspended>
 				<section v-if="suspended.length" class="workspace-suspended" :aria-label="t('sessions')">
@@ -310,19 +349,17 @@
 				</section>
 			</template>
 		</WorkspaceHome>
-		<UiTransition preset="fade" :appear="false">
-			<div v-if="sessionsOpened" v-show="active !== 'home'" class="workspace-sessions">
-				<WorkspaceSessionTabs
-					:tabs="tabs"
-					:active="active"
-					:connections="savedConnections"
-					:ctx="ctx"
-					:view="view"
-					:i18n="i18n"
-					@attachment="(id, value) => (attachment[id] = value)"
-				/>
-			</div>
-		</UiTransition>
+		<div v-if="sessionsOpened" v-show="active !== 'home'" class="workspace-sessions">
+			<WorkspaceSessionTabs
+				:tabs="tabs"
+				:active="active"
+				:connections="savedConnections"
+				:ctx="ctx"
+				:view="view"
+				:i18n="i18n"
+				@attachment="(id, value) => (attachment[id] = value)"
+			/>
+		</div>
 	</section>
 
 	<component v-if="fileWindow" :is="fileWindow.transferCenter" :narrow="narrowTransfers" />

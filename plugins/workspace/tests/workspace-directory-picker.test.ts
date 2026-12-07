@@ -62,8 +62,8 @@ it('keeps the destination list bounded and reaches folders by keyboard and touch
 	await page.getByLabel('Username', { exact: true }).fill('owner');
 	await page.getByLabel('Password', { exact: true }).fill('sdk-fixture-password');
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-	await page.getByRole('button', { name: 'Workspace', exact: true }).first().click();
-	const workspace = page.getByRole('region', { name: 'Workspace', exact: true }).first();
+	await page.getByRole('button', { name: 'Remote Terminal', exact: true }).first().click();
+	const workspace = page.getByRole('region', { name: 'Remote Terminal', exact: true }).first();
 	await workspace.getByRole('button', { name: 'Directory picker', exact: true }).click();
 	await page
 		.getByRole('dialog', { name: 'Verify server identity' })

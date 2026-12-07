@@ -18,11 +18,6 @@
 	grid-area: 1 / 2;
 }
 
-.connections-app .plugin-catalog__add {
-	--ui-button-height: 36px;
-	--ui-button-radius: 9px;
-}
-
 .connections-list.plugin-catalog__list {
 	grid-template-columns: minmax(0, 1fr);
 	padding-block-start: 14px;
@@ -104,10 +99,9 @@
 }
 
 .connections-app .connections-card.ui-card .ui-card__actions {
-	--ui-button-height: clamp(29px, 9.8cqi, 32px);
 	--ui-button-radius: 8px;
-	--ui-button-background: var(--ui-surface-input, var(--ui-surface));
-	--ui-button-border: color-mix(in srgb, var(--ui-card-border) 85%, transparent);
+	--ui-button-background: light-dark(transparent, var(--ui-surface-input, var(--ui-surface)));
+	--ui-button-border: light-dark(transparent, color-mix(in srgb, var(--ui-card-border) 85%, transparent));
 	--ui-button-hover-background: color-mix(in srgb, var(--_protocol-tone) 9%, var(--ui-surface));
 	--ui-button-shadow: none;
 	gap: clamp(4px, 1.5cqi, 5px);

@@ -961,7 +961,7 @@
 		background: color-mix(in srgb, var(--ui-window-header, var(--ui-surface)) 35%, var(--ui-surface));
 	}
 	.workspace-file-tools {
-		--workspace-file-action-size: 28px;
+		--workspace-file-action-size: var(--ui-control-height-compact, 28px);
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
@@ -971,7 +971,7 @@
 	.workspace-file-tools > :deep(.ui-button) {
 		--ui-button-height: var(--workspace-file-action-size);
 		--ui-button-radius: calc(var(--workspace-control-radius) - 2px);
-		--ui-button-border: var(--workspace-panel-edge);
+		--ui-button-border: light-dark(transparent, var(--workspace-panel-edge));
 		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 25%, var(--ui-border));
 		flex: none;
 	}
@@ -980,11 +980,12 @@
 		--ui-button-text: var(--ui-primary);
 	}
 	.workspace-files:not([data-files-only]) .workspace-file-tools {
+		--workspace-file-columns: 5;
 		display: grid;
-		grid-template-columns: repeat(5, minmax(0, 1fr));
+		grid-template-columns: repeat(var(--workspace-file-columns), minmax(0, 1fr));
 	}
 	.workspace-files:not([data-files-only]) .workspace-file-tools:has(> button:nth-of-type(11)) {
-		grid-template-columns: repeat(6, minmax(0, 1fr));
+		--workspace-file-columns: 6;
 	}
 	.workspace-files:not([data-files-only]) .workspace-file-tools > :deep(.ui-button) {
 		inline-size: 100%;
@@ -1027,7 +1028,6 @@
 		opacity: 1;
 	}
 	[data-files-only] .workspace-file-tools {
-		--workspace-file-action-size: var(--workspace-control-height);
 		gap: 6px;
 	}
 	[data-files-only] .workspace-file-header {
@@ -1075,18 +1075,18 @@
 	/* A single row needs 28px per button, 4px between buttons and 18px of toolbar padding. */
 	@container file-pane (min-width: 334px) {
 		.workspace-files:not([data-files-only]) .workspace-file-tools:not(:has(> button:nth-of-type(11))) {
-			grid-template-columns: repeat(10, minmax(0, 1fr));
+			--workspace-file-columns: 10;
 		}
 	}
 	@container file-pane (min-width: 366px) {
 		.workspace-files:not([data-files-only])
 			.workspace-file-tools:has(> button:nth-of-type(11)):not(:has(> button:nth-of-type(12))) {
-			grid-template-columns: repeat(11, minmax(0, 1fr));
+			--workspace-file-columns: 11;
 		}
 	}
 	@container file-pane (min-width: 398px) {
 		.workspace-files:not([data-files-only]) .workspace-file-tools:has(> button:nth-of-type(12)) {
-			grid-template-columns: repeat(12, minmax(0, 1fr));
+			--workspace-file-columns: 12;
 		}
 	}
 	@container file-pane (max-width: 610px) {
@@ -1103,8 +1103,15 @@
 	}
 	@container file-pane (max-width: 345px) {
 		[data-files-only] .workspace-file-tools {
-			--workspace-file-action-size: 28px;
 			gap: 4px;
+		}
+	}
+	@media (pointer: coarse) {
+		.workspace-file-tools {
+			--workspace-file-action-size: var(--ui-control-height-touch, 44px);
+		}
+		.workspace-files:not([data-files-only]) .workspace-file-tools {
+			grid-template-columns: repeat(auto-fit, minmax(var(--workspace-file-action-size), 1fr));
 		}
 	}
 	.workspace-file-drop {

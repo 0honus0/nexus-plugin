@@ -388,7 +388,7 @@
 	<UiDialog
 		:open="!!renameTarget"
 		:title="t('suspendedSession.rename')"
-		:close-label="t('cancel')"
+		:close-label="t('close')"
 		:close-disabled="renaming"
 		@update:open="(value) => !value && !renaming && (renameTarget = undefined)"
 	>
@@ -426,7 +426,7 @@
 				name: suspendedClose?.name ?? '',
 			})
 		"
-		:close-label="t('cancel')"
+		:close-label="t('close')"
 		:close-disabled="removingSuspended"
 		@update:open="(value) => !value && cancelCloseSuspended()"
 	>
@@ -442,7 +442,7 @@
 		:open="confirmOpen"
 		:title="t('stopTransfers')"
 		:description="t('stopTransfersHint')"
-		:close-label="t('cancel')"
+		:close-label="t('close')"
 		@update:open="
 			(value) => {
 				if (!value) answer(false);

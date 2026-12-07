@@ -235,7 +235,7 @@
 		:open="confirmOpen"
 		:title="t('stopTransfers')"
 		:description="t('stopTransfersHint')"
-		:close-label="t('cancel')"
+		:close-label="t('close')"
 		@update:open="!$event && answer(false)"
 	>
 		<template #footer>

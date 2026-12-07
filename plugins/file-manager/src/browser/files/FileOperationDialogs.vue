@@ -82,9 +82,7 @@
 		:title="title"
 		:description="description"
 		:close-label="t('close')"
-		:show-close="!busy"
-		:close-on-escape="!busy"
-		:close-on-interact-outside="!busy"
+		:close-disabled="busy"
 		@update:open="!$event && !destinationHost && operations.close()"
 	>
 		<template v-if="s.kind === 'send'" #title>
@@ -259,10 +257,8 @@
 		:open="s.overwrite"
 		:title="t('filesMenu.overwrite')"
 		:description="t('filesMenu.overwriteHint')"
-		:close-label="t('cancel')"
-		:show-close="!busy"
-		:close-on-escape="!busy"
-		:close-on-interact-outside="!busy"
+		:close-label="t('close')"
+		:close-disabled="busy"
 		@update:open="!$event && operations.cancelOverwrite()"
 		><template #footer
 			><UiButton :disabled="busy" @click="operations.cancelOverwrite()">{{ t('cancel') }}</UiButton

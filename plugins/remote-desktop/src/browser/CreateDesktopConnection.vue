@@ -146,7 +146,7 @@
 	<UiDialog
 		:open="true"
 		:title="t('addConnection')"
-		:close-label="t('cancel')"
+		:close-label="t('close')"
 		:close-disabled="saving"
 		:close-on-interact-outside="false"
 		@update:open="(open) => !open && emit('close')"

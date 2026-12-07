@@ -180,7 +180,8 @@
 	<UiDialog
 		:open="editing"
 		:title="t('tools.editFavorite')"
-		:close-label="t('cancel')"
+		:close-label="t('close')"
+		:close-disabled="saving"
 		@update:open="!saving && (editing = $event)"
 	>
 		<div class="workspace-editor-form">

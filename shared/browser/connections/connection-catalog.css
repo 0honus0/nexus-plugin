@@ -239,20 +239,39 @@
 .workspace-key-field p {
 	font-size: 11px;
 }
+.workspace-create-import > label {
+	--ui-text: var(--ui-muted);
+}
 .workspace-create-import .ui-input {
 	--ui-input-height: 36px;
 	--ui-control-gap: 7px;
 	padding-inline-end: 4px;
 	background: var(--ui-surface-subtle, var(--ui-background));
 }
+.workspace-create-import .ui-input:not(:focus-within, [data-invalid]) {
+	border-color: transparent;
+}
 .workspace-create-import .ui-button {
-	--ui-button-height: 28px;
+	--ui-button-height: var(--ui-control-height-compact, 28px);
 	--ui-button-radius: 7px;
 	--ui-button-padding-inline: 10px;
 	--ui-button-font-size: 12px;
+	--ui-button-text: var(--ui-primary);
+	--ui-button-disabled-text: var(--ui-muted);
+	--ui-button-disabled-background: transparent;
+	--ui-button-disabled-border: transparent;
+	--ui-button-disabled-backdrop-filter: none;
 }
 .workspace-create-import [role='status'] {
 	color: var(--ui-danger);
+}
+@media (pointer: coarse) {
+	.workspace-create-import .ui-input {
+		--ui-input-height: calc(var(--ui-control-height-touch, 44px) + 2px);
+	}
+	.workspace-create-import .ui-button {
+		--ui-button-height: var(--ui-control-height-touch, 44px);
+	}
 }
 .workspace-inline-key {
 	display: block;

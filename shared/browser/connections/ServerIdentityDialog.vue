@@ -26,7 +26,6 @@
 		:close-on-interact-outside="closeOnInteractOutside"
 		:aria-describedby="[warning && warningId, hint && hintId].filter(Boolean).join(' ') || undefined"
 		:resizable="false"
-		:show-close="false"
 		class="server-identity-dialog"
 		@update:open="!$event && emit('cancel')"
 	>

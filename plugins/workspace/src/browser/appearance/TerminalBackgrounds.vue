@@ -404,7 +404,7 @@
 	<UiDialog
 		:open="editing"
 		:title="t(copying ? 'tools.createCopy' : selected ? 'background.edit' : 'background.new')"
-		:close-label="t('cancel')"
+		:close-label="t('close')"
 		@update:open="editing = $event"
 	>
 		<div class="workspace-editor-form">

@@ -66,6 +66,7 @@ export const messages = {
 		certificateFingerprint: 'Current fingerprint',
 		previousFingerprint: 'Previous fingerprint',
 		cancel: 'Cancel',
+		close: 'Close',
 		files: {
 			title: 'File clipboard',
 			send: 'Send local files',
@@ -180,6 +181,7 @@ export const messages = {
 		certificateFingerprint: '当前指纹',
 		previousFingerprint: '原指纹',
 		cancel: '取消',
+		close: '关闭',
 		files: {
 			title: '文件剪贴板',
 			send: '发送本地文件',

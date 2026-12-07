@@ -451,7 +451,7 @@
 			</table>
 		</div>
 		<UiEmptyState v-else :title="copy.office.emptyWorksheet" :icon="Table2" />
-		<UiDialog v-model:open="settingsOpen" :title="copy.office.settings" :close-label="copy.cancel">
+		<UiDialog v-model:open="settingsOpen" :title="copy.office.settings" :close-label="copy.editor.close">
 			<div class="spreadsheet-preview__settings">
 				<UiField :label="copy.office.rowsPerPage" v-slot="{ id }">
 					<UiInput

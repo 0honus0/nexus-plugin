@@ -437,12 +437,7 @@
 			/>
 		</div>
 	</section>
-	<UiDialog
-		:open="editing"
-		:title="t('tools.editCommand')"
-		:close-label="t('cancel')"
-		@update:open="editing = $event"
-	>
+	<UiDialog :open="editing" :title="t('tools.editCommand')" :close-label="t('close')" @update:open="editing = $event">
 		<div class="workspace-editor-form">
 			<UiField :label="t('tools.name')" v-slot="field"><UiInput v-model="name" :id="field.id" /></UiField
 			><UiField :label="t('tools.command')" v-slot="field">
@@ -469,7 +464,7 @@
 	<UiDialog
 		:open="!!executing"
 		:title="executing?.name ?? t('tools.commands')"
-		:close-label="t('cancel')"
+		:close-label="t('close')"
 		@update:open="!$event && (executing = undefined)"
 	>
 		<div class="workspace-editor-form">
@@ -507,7 +502,8 @@
 		:open="!!removing"
 		:title="t('tools.removeCommand')"
 		:description="t('tools.removeCommandHint', { name: removing?.name ?? '' })"
-		:close-label="t('cancel')"
+		:close-label="t('close')"
+		:close-disabled="catalog.busy.value"
 		@update:open="!$event && !catalog.busy.value && (removing = undefined)"
 	>
 		<template #footer

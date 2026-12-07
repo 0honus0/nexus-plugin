@@ -684,7 +684,7 @@
 		<UiDialog
 			v-model:open="reloadPrompt"
 			:title="pendingEncoding ? copy.reopenEncoding : copy.refresh"
-			:close-label="copy.cancel"
+			:close-label="copy.editor.close"
 		>
 			<p>{{ copy.discardQuestion }}</p>
 			<template #footer>

@@ -41,7 +41,7 @@
 	<ServerIdentityDialog
 		:open="!!certificate"
 		:title="t('certificate')"
-		:close-label="t('cancel')"
+		:close-label="t('close')"
 		:address="certificate && { host: certificate.host, port: certificate.port, label: t('certificateAddress') }"
 		:fingerprints="fingerprints"
 		:warning="previous ? t('certificateChanged') : undefined"

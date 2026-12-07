@@ -237,7 +237,7 @@
 			:label="copy.previewStatus.loading"
 		/>
 		<p v-if="!tabs.length" class="file-preview-window__empty" role="status">{{ copy.empty }}</p>
-		<UiDialog v-model:open="discardOpen" :title="copy.unsaved" :close-label="copy.cancel">
+		<UiDialog v-model:open="discardOpen" :title="copy.unsaved" :close-label="copy.editor.close">
 			<p>
 				{{
 					discardTarget && 'resolve' in discardTarget

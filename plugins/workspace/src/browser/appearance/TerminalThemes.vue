@@ -241,7 +241,7 @@
 	<UiDialog
 		:open="editing"
 		:title="t(copying ? 'tools.createCopy' : selected ? 'tools.editTheme' : 'tools.newTheme')"
-		:close-label="t('cancel')"
+		:close-label="t('close')"
 		@update:open="editing = $event"
 	>
 		<div class="workspace-editor-form">

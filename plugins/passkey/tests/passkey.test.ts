@@ -153,9 +153,9 @@ it.each([
 		const dialog = page.getByRole('dialog', { name: 'Remove passkey?' });
 		try {
 			await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
-			const cancelButtons = dialog.getByRole('button', { name: 'Cancel', exact: true });
-			await expect(cancelButtons).toHaveCount(2);
-			for (const button of await cancelButtons.all()) await expect(button).toBeDisabled();
+			for (const name of ['Close', 'Cancel']) {
+				await expect(dialog.getByRole('button', { name, exact: true })).toBeDisabled();
+			}
 			await page.keyboard.press('Escape');
 			await expect(dialog).toBeVisible();
 		} finally {

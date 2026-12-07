@@ -296,7 +296,7 @@
 			size="sm"
 			:close-disabled="working"
 			:title="t('removeTitle')"
-			:close-label="t('cancel')"
+			:close-label="t('close')"
 			@update:open="confirming = $event"
 		>
 			<p class="oidc-clear-note">{{ t('removeDescription') }}</p>

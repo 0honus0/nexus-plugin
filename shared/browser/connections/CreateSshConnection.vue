@@ -311,7 +311,12 @@
 				>
 					<template #leading><Terminal :size="16" aria-hidden="true" /></template>
 					<template #trailing>
-						<UiButton type="button" :disabled="saving || !command.trim()" @click="importCommand">
+						<UiButton
+							type="button"
+							appearance="ghost"
+							:disabled="saving || !command.trim()"
+							@click="importCommand"
+						>
 							{{ t('quickConnect.applyCommand') }}
 						</UiButton>
 					</template>

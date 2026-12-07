@@ -243,7 +243,7 @@
 			size="sm"
 			:close-disabled="renaming"
 			:title="t('renameTitle')"
-			:close-label="t('cancel')"
+			:close-label="t('close')"
 			@update:open="!$event && (renameTarget = undefined)"
 		>
 			<form :id="renameFormId" @submit.prevent="rename">
@@ -281,7 +281,7 @@
 			size="sm"
 			:close-disabled="removing"
 			:title="t('removeTitle')"
-			:close-label="t('cancel')"
+			:close-label="t('close')"
 			@update:open="!$event && (selected = undefined)"
 		>
 			<div v-if="selected" class="passkey-remove-target">

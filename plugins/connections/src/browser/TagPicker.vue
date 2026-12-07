@@ -175,9 +175,7 @@
 		:description="pending ? t('tagDeleteDescription', { name: pending.name, count: pending.count }) : ''"
 		:close-label="t('close')"
 		size="sm"
-		:close-on-interact-outside="!deleting"
-		:close-on-escape="!deleting"
-		:show-close="!deleting"
+		:close-disabled="deleting"
 		@update:open="
 			(value) => {
 				if (!value && !deleting) pending = undefined;

@@ -5,9 +5,10 @@ import { computed, reactive, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { FileManagerWindow } from '../file-manager-window.js';
 import type { FileEntry } from '../../shared/workspace-file-types';
 import { RemoteNameSchema, RemotePathSchema, DirectorySchema } from '../../shared/workspace-file-types';
-import { workspaceFileBatchLimit } from '../../shared/workspace-file-operation-types';
+import { SendFilesSchema, workspaceFileBatchLimit, type SendFiles } from '../../shared/workspace-file-operation-types';
 import { WorkspaceClient } from '../workspace-client';
 import { useWorkspaceFilesState } from './workspace-files-state';
+import { useSendDirectory } from './use-send-directory';
 import { workspaceUuid } from '../workspace-uuid';
 
 export type FileOperation = 'mkdir' | 'file' | 'rename' | 'remove' | 'permissions' | 'compress' | 'extract' | 'send';
@@ -16,7 +17,7 @@ const batchOperations = new Set<FileOperation>(['remove', 'permissions', 'compre
 
 /** Dialog state captures a selection. Menu changes never retarget an in-flight operation. */
 export function useFileOperations(
-	manager: Pick<FileManagerWindow, 'context' | 'get' | 'openSession' | 'closeSession' | 'retry' | 'confirm'>,
+	manager: Pick<FileManagerWindow, 'context' | 'get' | 'openSession' | 'closeSession' | 'confirm'>,
 	sessionId: string,
 	signal: AbortSignal,
 	files: {
@@ -30,11 +31,7 @@ export function useFileOperations(
 	const lifetime = new AbortController();
 	signal = AbortSignal.any([signal, lifetime.signal]);
 	const { context: ctx } = manager;
-	const destinationOwner = workspaceUuid();
-	onScopeDispose(() => {
-		lifetime.abort();
-		void manager.closeSession(destinationOwner);
-	});
+	onScopeDispose(() => lifetime.abort());
 	const shared = useWorkspaceFilesState(),
 		client = new WorkspaceClient(ctx, signal);
 	let browseRequest: AbortController | undefined;
@@ -65,6 +62,7 @@ export function useFileOperations(
 		replaceExisting: false,
 		destination: '/',
 		targets: [] as string[],
+		targetDirectories: new Map<string, string>(),
 		method: 'auto' as SendMethod,
 		overwrite: false,
 		browsing: false,
@@ -75,16 +73,13 @@ export function useFileOperations(
 	let retry: (() => Promise<void>) | undefined;
 	let sendBatchId = workspaceUuid();
 	const sessions = computed(() => shared.sessions.value.filter((session) => session.id !== sessionId));
-	const destinationConnection = computed(() => manager.get(destinationOwner));
-	const destinationHost = computed(() => destinationConnection.value?.host);
-	const connectingDestination = computed(() => destinationConnection.value?.state === 'opening');
-	const destinationSession = computed(() => {
-		if (state.targets.length !== 1) return;
-		const [target] = state.targets;
-		const connection = destinationConnection.value;
-		if (connection?.connectionId === target && connection.state === 'connected') return connection.session;
-		return sessions.value.find((item) => item.connectionId === target);
-	});
+	const sendDirectory = useSendDirectory(manager, sessions, signal);
+	const sendTargets = computed(() =>
+		state.targets.map((connectionId) => ({
+			connectionId,
+			destination: state.targetDirectories.get(connectionId) ?? state.destination,
+		})),
+	);
 	const servers = computed(() => {
 		const source = shared.sessions.value.find((session) => session.id === sessionId)?.connectionId;
 		return shared.connections.value.filter((connection) => connection.type === 'ssh' && connection.id !== source);
@@ -94,9 +89,7 @@ export function useFileOperations(
 		if (state.kind === 'permissions') return /^[0-7]{3,4}$/.test(state.mode);
 		if (state.kind === 'send')
 			return (
-				state.targets.length > 0 &&
-				state.targets.length <= 128 &&
-				RemotePathSchema.safeParse(state.destination).success &&
+				SendFilesSchema.shape.targets.safeParse(sendTargets.value).success &&
 				state.targets.every((id) => servers.value.some((connection) => connection.id === id))
 			);
 		if (state.kind === 'extract') return state.destination.startsWith('/');
@@ -116,19 +109,16 @@ export function useFileOperations(
 		state.directories = [];
 	}
 
-	watch([() => state.targets, () => state.destination, () => destinationSession.value?.id], invalidateBrowse, {
-		flush: 'sync',
-	});
+	watch(() => state.destination, invalidateBrowse, { flush: 'sync' });
 	watch(
 		[() => state.kind, () => state.targets],
 		([kind, targets]) => {
-			const connection = destinationConnection.value;
-			if (connection && (kind !== 'send' || targets.length !== 1 || targets[0] !== connection.connectionId))
-				void manager.closeSession(destinationOwner);
+			const target = sendDirectory.target.value;
+			if (target && (kind !== 'send' || !targets.includes(target.connectionId))) sendDirectory.close();
 		},
 		{ flush: 'sync' },
 	);
-	watch([() => state.targets, () => state.destination, () => state.method], () => (sendBatchId = workspaceUuid()), {
+	watch([sendTargets, () => state.method], () => (sendBatchId = workspaceUuid()), {
 		flush: 'sync',
 	});
 
@@ -203,6 +193,7 @@ export function useFileOperations(
 			replaceExisting: false,
 			destination: directory,
 			targets: [],
+			targetDirectories: new Map<string, string>(),
 			method: 'auto',
 			overwrite: false,
 			browsing: false,
@@ -307,6 +298,7 @@ export function useFileOperations(
 			paths = value.entries.map((e) => e.path);
 		const target = value.directory.replace(/\/$/, '') + '/' + value.name;
 		const batchId = sendBatchId;
+		const targets = sendTargets.value;
 		const archive = value.kind === 'compress' || value.kind === 'extract';
 		await perform(
 			async (overwrite) => {
@@ -342,16 +334,11 @@ export function useFileOperations(
 						});
 						break;
 					case 'send': {
+						const input: SendFiles = { batchId, targets, paths, method: value.method };
 						const result = await client.request(
 							'sessions/' + sessionId + '/files/send',
 							'POST',
-							{
-								batchId,
-								targets: [...value.targets],
-								paths,
-								destination: value.destination,
-								method: value.method,
-							},
+							input,
 							z.object({ tasks: z.array(TransferTaskSchema) }),
 						);
 						if (result) transfers?.accept(result.tasks);
@@ -368,15 +355,14 @@ export function useFileOperations(
 	}
 
 	async function browse(directory = state.destination) {
-		const id = state.kind === 'send' ? destinationSession.value?.id : sessionId;
-		if (!id || state.reading || !['send', 'extract'].includes(state.kind ?? '')) return;
+		if (state.kind !== 'extract' || state.reading) return;
 		const request = new AbortController();
 		browseRequest = request;
 		const active = AbortSignal.any([signal, request.signal]);
 		state.reading = true;
 		try {
 			const result = await new WorkspaceClient(ctx, active).request(
-				'sessions/' + id + '/directory?' + new URLSearchParams({ path: directory }),
+				'sessions/' + sessionId + '/directory?' + new URLSearchParams({ path: directory }),
 				undefined,
 				undefined,
 				DirectorySchema,
@@ -404,19 +390,12 @@ export function useFileOperations(
 		if (!state.encrypted) state.password = '';
 	}
 
-	function connectDestination(): void {
-		if (signal.aborted || state.kind !== 'send' || state.targets.length !== 1 || destinationSession.value) return;
-		if (destinationConnection.value?.state === 'disconnected') void manager.retry(destinationOwner);
-		else manager.openSession(destinationOwner, state.targets[0], 'destination');
-	}
-
 	return {
 		setFormat,
 		state,
 		valid,
-		sessions,
 		servers,
-		destinationSession,
+		sendDirectory,
 		open,
 		save,
 		copy,
@@ -424,13 +403,6 @@ export function useFileOperations(
 		move,
 		submittingMove,
 		browse,
-		destinationHost,
-		connectingDestination,
-		connectDestination,
-
-		confirmDestination: () => manager.confirm(destinationOwner),
-
-		cancelDestination: () => manager.closeSession(destinationOwner),
 
 		close() {
 			if (!files.mutating.value) {

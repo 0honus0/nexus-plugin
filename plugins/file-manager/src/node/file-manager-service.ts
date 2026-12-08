@@ -273,14 +273,18 @@ export class FileManagerService {
 
 	async startSavedFileTransfer(sourceSessionId: string, input: SendFiles, signal: AbortSignal) {
 		signal.throwIfAborted();
-		const { batchId, targets, paths, destination, method } = input;
+		const { batchId, targets, paths, method } = input;
+		const destinations = targets
+			.toSorted((a, b) => a.connectionId.localeCompare(b.connectionId))
+			.map(({ connectionId, destination }) => [connectionId, destination]);
 		const identity = createHash('sha256')
-			.update(JSON.stringify([sourceSessionId, [...targets].sort(), paths, destination, method]))
+			.update(JSON.stringify([sourceSessionId, destinations, paths, method]))
 			.digest('hex');
 		const previous = this.transfers.replayBatch(batchId, identity);
 		if (previous) return previous;
 		const session = this.#get(sourceSessionId);
-		if (targets.includes(session.info.connectionId)) throw new WorkspaceError('WORKSPACE_TRANSFER_SAME_PATH', 409);
+		if (targets.some(({ connectionId }) => connectionId === session.info.connectionId))
+			throw new WorkspaceError('WORKSPACE_TRANSFER_SAME_PATH', 409);
 		const catalog = await this.connections.list();
 		signal.throwIfAborted();
 		this.#get(sourceSessionId);
@@ -288,7 +292,7 @@ export class FileManagerService {
 		return this.transfers.startBatch(
 			batchId,
 			identity,
-			targets.map((targetId) => ({
+			targets.map(({ connectionId: targetId, destination }) => ({
 				input: {
 					kind: 'copy',
 					label: paths[0].split('/').pop() ?? '',

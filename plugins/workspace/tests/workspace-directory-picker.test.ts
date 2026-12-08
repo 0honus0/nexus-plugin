@@ -149,22 +149,51 @@ it('keeps the destination list bounded and reaches folders by keyboard and touch
 	await workspace.locator('[data-file-path="/fixture.zip"]').click({ button: 'right' });
 	await page.getByRole('menuitem', { name: 'Send to server', exact: true }).click();
 	const send = page.getByRole('dialog', { name: 'Send to server', exact: true });
+	await page.setViewportSize({ width: 390, height: 740 });
+	await browserExpect(send.getByRole('tab', { name: 'Servers', exact: true })).toBeVisible();
+	await browserExpect(send.getByRole('textbox', { name: 'Shared directory', exact: true })).toHaveCount(0);
+	const initialHeight = (await send.boundingBox())!.height;
 	await send.getByRole('checkbox', { name: 'Transfer destination', exact: true }).check();
-	await send.getByRole('button', { name: 'Connect to browse directories', exact: true }).click();
+	await browserExpect(send.getByRole('button', { name: 'Send to 1', exact: true })).toBeEnabled();
+	await send.getByRole('tab', { name: 'Directories', exact: true }).click();
+	const sharedDirectory = send.getByRole('textbox', { name: 'Shared directory', exact: true });
+	const shared = await sharedDirectory.inputValue();
+	await send.getByRole('button', { name: 'Edit directory for Transfer destination', exact: true }).click();
+	await send.getByRole('textbox', { name: 'Individual directory', exact: true }).fill('/target');
+	await send.getByRole('button', { name: 'Browse directories', exact: true }).click();
 	await page
 		.getByRole('dialog', { name: 'Verify server identity' })
 		.getByRole('button', { name: 'Trust and connect', exact: true })
 		.click();
-	const sendDestination = send.getByRole('textbox', { name: 'Destination directory', exact: true });
-	await sendDestination.fill('/target');
-	await send.getByRole('button', { name: 'Browse directories', exact: true }).click();
 	const sendList = send.getByRole('listbox', { name: 'Subfolders', exact: true });
-	await browserExpect(sendList.getByRole('option', { name: folders[0].name })).toBeVisible();
+	const firstFolder = sendList.getByRole('option', { name: folders[0].name });
+	await browserExpect(firstFolder).toBeVisible();
+	const parentFolder = sendList.getByRole('option', { name: 'Parent directory', exact: true });
+	await browserExpect(parentFolder).toHaveText('..');
+	await browserExpect(parentFolder).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
 	expect(await sendList.getByRole('option').count()).toBeLessThan(25);
 	expect(browsedSessions.size).toBe(2);
+	const { height: browserHeight } = (await sendList.boundingBox())!;
+	const contentWidth = await sendList.evaluate((list) => {
+		const { paddingLeft, paddingRight } = getComputedStyle(list);
+		return list.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+	});
+	const firstRow = (await firstFolder.boundingBox())!;
+	expect(firstRow.width).toBeCloseTo(contentWidth, 0);
+	await firstFolder.tap({ position: { x: contentWidth - 10, y: firstRow.height / 2 } });
+	await browserExpect(send.getByText(firstPath, { exact: true })).toBeVisible();
+	await browserExpect(sendList.getByRole('option', { name: 'No subfolders', exact: true })).toBeVisible();
+	expect((await sendList.boundingBox())!.height).toBeCloseTo(browserHeight);
+	expect((await send.boundingBox())!.height).toBeCloseTo(initialHeight);
+	const selectDirectory = send.getByRole('button', { name: 'Select current directory', exact: true });
+	await browserExpect(selectDirectory).toHaveText('');
+	await selectDirectory.click();
+	await browserExpect(send.getByText(firstPath, { exact: true })).toBeVisible();
+	await browserExpect(sharedDirectory).toHaveValue(shared);
+	await browserExpect(send.getByRole('button', { name: 'Send to 1', exact: true })).toBeEnabled();
+	await browserExpect.poll(() => target.peers.size).toBe(0);
 	await send.getByRole('button', { name: 'Cancel', exact: true }).click();
 	await browserExpect(send).toHaveCount(0);
-	await browserExpect.poll(() => target.peers.size).toBe(0);
 	expect(target.terminalRequests).toEqual({ pty: 0, shell: 0, exec: 0 });
 	expect(errors).toEqual([]);
 }, 60_000);

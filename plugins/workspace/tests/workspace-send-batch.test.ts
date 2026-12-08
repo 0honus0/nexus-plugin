@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect as browserExpect } from '@playwright/test';
 import { expect, it, vi } from 'vitest';
+import type { SendFiles } from '../../file-manager/src/shared/workspace-file-operation-types';
 import { startBrowser } from '../../test/tests/browser-session.js';
 import { collectBrowserErrors } from '../../test/tests/browser-checks.js';
 import { pluginFixture, startHost } from '../../test/tests/host.js';
@@ -21,7 +22,9 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 		join(directory, name),
 	);
 	await Promise.all(
-		[source, join(first, 'out'), join(second, 'out'), missing].map((item) => mkdir(item, { recursive: true })),
+		[source, join(first, 'out'), join(second, 'out'), join(second, 'override'), missing].map((item) =>
+			mkdir(item, { recursive: true }),
+		),
 	);
 	await writeFile(join(source, 'send.txt'), 'same source bytes');
 	await writeFile(join(source, 'occupied-a.txt'), 'keep A');
@@ -109,19 +112,37 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 	await browserExpect(group).toHaveAttribute('aria-checked', 'mixed');
 	await group.click();
 	await browserExpect(group).toBeChecked();
-	await send.getByRole('textbox', { name: 'Destination directory' }).fill('/out');
+	await send.getByRole('textbox', { name: 'Shared directory' }).fill('/out');
+	await send.getByRole('button', { name: 'Edit directory for Second saved host' }).click();
+	await send.getByRole('textbox', { name: 'Individual directory' }).fill('/override');
+	await send.getByRole('button', { name: 'Apply', exact: true }).click();
 	await send.getByRole('combobox', { name: 'Transfer method' }).click();
 	await page.getByRole('option', { name: 'SFTP', exact: true }).click();
 	const accepted = page.waitForResponse((response) => response.url().endsWith('/files/send'));
-	await send.getByRole('button', { name: 'Send', exact: true }).click();
+	await send.getByRole('button', { name: 'Send to 3', exact: true }).click();
 	const response = await accepted;
 	expect(response.status(), await response.text()).toBe(202);
 	const body = await response.json();
 	expect(body.tasks).toHaveLength(3);
 	expect(new Set(body.tasks.map((task: { batchId: string }) => task.batchId)).size).toBe(1);
-	const replay = await page.request.post(response.url(), { data: response.request().postDataJSON() });
+	const request = response.request().postDataJSON() as SendFiles;
+	expect(
+		Object.fromEntries(request.targets.map(({ connectionId, destination }) => [connectionId, destination])),
+	).toEqual({
+		[connections.get('First saved host')!]: '/out',
+		[connections.get('Second saved host')!]: '/override',
+		[connections.get('Missing destination')!]: '/out',
+	});
+	const replay = await page.request.post(response.url(), {
+		data: { ...request, targets: request.targets.toReversed() },
+	});
 	expect(replay.status(), await replay.text()).toBe(202);
 	expect(await replay.json()).toEqual(body);
+	const changedTargets = request.targets.map((target, index) =>
+		index === 0 ? { ...target, destination: '/another' } : target,
+	);
+	const conflictResponse = await page.request.post(response.url(), { data: { ...request, targets: changedTargets } });
+	expect(conflictResponse.status()).toBe(409);
 	await browserExpect(send).toHaveCount(0);
 	const center = page.getByRole('dialog', { name: 'Transfers', exact: true });
 	const details = page.getByRole('dialog', { name: 'Transfer details', exact: true });
@@ -151,8 +172,9 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 	const issue = page.getByRole('dialog', { name: 'Missing destination', exact: true });
 	await browserExpect(issue).toContainText('The destination folder does not exist or the path is not a folder.');
 	await issue.press('Escape');
-	for (const target of [first, second])
-		expect(await readFile(join(target, 'out', 'send.txt'), 'utf8')).toBe('same source bytes');
+	expect(await readFile(join(first, 'out', 'send.txt'), 'utf8')).toBe('same source bytes');
+	expect(await readFile(join(second, 'override', 'send.txt'), 'utf8')).toBe('same source bytes');
+	expect(await readdir(join(second, 'out'))).toEqual([]);
 	await vi.waitFor(() => expect([firstSsh, secondSsh, missingSsh].map(({ peers }) => peers.size)).toEqual([0, 0, 0]));
 	for (const target of [firstSsh, secondSsh, missingSsh])
 		expect(target.terminalRequests).toEqual({ pty: 0, shell: 0, exec: 0 });
@@ -213,8 +235,7 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 			{
 				batchId: randomUUID(),
 				paths: ['/' + file],
-				targets: names.map((name) => connections.get(name)),
-				destination: '/out',
+				targets: names.map((name) => ({ connectionId: connections.get(name), destination: '/out' })),
 				method: 'sftp',
 			},
 			'POST',
@@ -252,7 +273,8 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 			.filter({ has: page.getByRole('img', { name: 'Canceled', exact: true }) });
 		await browserExpect(canceled.filter({ hasText: 'stop-a.txt' })).toBeVisible({ timeout: 15_000 });
 		await browserExpect(canceled.filter({ hasText: 'stop-b.txt' })).toBeVisible({ timeout: 15_000 });
-		for (const target of [first, second]) expect(await readdir(join(target, 'out'))).toEqual(['send.txt']);
+		expect(await readdir(join(first, 'out'))).toEqual(['send.txt']);
+		expect(await readdir(join(second, 'out'))).toEqual([]);
 	} finally {
 		releaseReads.resolve();
 	}

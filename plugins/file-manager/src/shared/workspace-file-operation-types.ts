@@ -14,13 +14,12 @@ export const FileTransferSchema = z.strictObject({
 
 export type FileTransfer = z.infer<typeof FileTransferSchema>;
 
-export const SendFilesSchema = FileTransferSchema.pick({ paths: true, destination: true }).extend({
+export const SendFilesSchema = FileTransferSchema.pick({ paths: true }).extend({
 	batchId: z.uuid(),
 	targets: z
-		.array(z.uuid())
+		.array(z.strictObject({ connectionId: z.uuid(), destination: RemotePathSchema }))
 		.min(1)
-		.max(128)
-		.refine((items) => new Set(items).size === items.length),
+		.refine((items) => new Set(items.map(({ connectionId }) => connectionId)).size === items.length),
 	method: SendMethodSchema.default('auto'),
 });
 

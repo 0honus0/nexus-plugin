@@ -425,35 +425,37 @@ it.skipIf(!process.env.NEXUS_TEST_NATIVE_IMAGE)(
 		const send = page.getByRole('dialog', { name: 'Send to server', exact: true });
 		await browserExpect(send.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
 		await send.getByRole('checkbox', { name: 'Native transfer target', exact: true }).check();
-		await browserExpect(send.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
-		await send.getByRole('button', { name: 'Connect to browse directories', exact: true }).click();
+		const sendOne = send.getByRole('button', { name: 'Send to 1', exact: true });
+		await browserExpect(sendOne).toBeEnabled();
+		await send.getByRole('button', { name: 'Edit directory for Native transfer target', exact: true }).click();
+		const draft = send.getByRole('textbox', { name: 'Individual directory', exact: true });
+		await draft.fill(directory);
+		const browse = send.getByRole('button', { name: 'Browse directories', exact: true });
+		await browse.click();
 		const identity = page.getByRole('dialog', { name: 'Verify server identity' });
 		await browserExpect(identity).toBeVisible();
 		await browserExpect(send).toHaveCount(0);
 		await identity.getByRole('button', { name: 'Cancel', exact: true }).click();
 		await browserExpect(send).toBeVisible();
-		await browserExpect(send.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
-		await send.getByRole('button', { name: 'Connect to browse directories', exact: true }).click();
+		await browserExpect(draft).toHaveValue(directory);
+		await browse.click();
 		await identity.getByRole('button', { name: 'Trust and connect' }).click();
 		await browserExpect(send).toBeVisible();
-		await browserExpect(send.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
-		await send.getByRole('textbox', { name: 'Destination directory' }).fill(directory);
-		await send.getByRole('button', { name: 'Browse directories', exact: true }).click();
 		await send.getByRole('option', { name: 'target', exact: true }).click();
-		await browserExpect(send.getByRole('textbox', { name: 'Destination directory' })).toHaveValue(
-			directory + '/target',
-		);
+		await browserExpect(send.getByText(directory + '/target', { exact: true })).toBeVisible();
+		await send.getByRole('button', { name: 'Select current directory', exact: true }).click();
+		await browserExpect(sendOne).toBeEnabled();
 		await send.getByRole('combobox', { name: 'Transfer method' }).click();
 		await page.getByRole('option', { name: 'rsync', exact: true }).click();
 		const sent = page.waitForResponse(
 			(response) => response.url().endsWith('/files/send') && response.request().method() === 'POST',
 		);
-		await send.getByRole('button', { name: 'Send', exact: true }).click();
+		await sendOne.click();
 		const accepted = await sent;
 		expect(accepted.status(), await accepted.text()).toBe(202);
 		expect(accepted.request().postDataJSON()).toMatchObject({
 			paths: [directory + '/source.txt'],
-			destination: directory + '/target',
+			targets: [{ destination: directory + '/target' }],
 			method: 'rsync',
 		});
 		await browserExpect(send).toHaveCount(0);

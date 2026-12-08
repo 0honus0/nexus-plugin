@@ -124,29 +124,33 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 	expect(await replay.json()).toEqual(body);
 	await browserExpect(send).toHaveCount(0);
 	const center = page.getByRole('dialog', { name: 'Transfers', exact: true });
-	await browserExpect(center.getByRole('tab', { name: 'History', exact: true })).toHaveAttribute(
-		'aria-selected',
-		'true',
-	);
-	const results = center.getByRole('list', { name: 'Individual transfer results', exact: true });
-	await browserExpect(results).toBeVisible();
+	const details = page.getByRole('dialog', { name: 'Transfer details', exact: true });
+	const results = details.getByRole('list', { name: 'Transfer route', exact: true });
+
+	const receiver = (name: string) => results.getByRole('listitem', { name: 'Receiver' }).filter({ hasText: name });
+
 	for (const [name, ssh, state] of [
 		['First saved host', firstSsh, 'Completed'],
 		['Second saved host', secondSsh, 'Completed'],
 		['Missing destination', missingSsh, 'Failed'],
 	] as const) {
-		await results.getByRole('button', { name: 'Verify server identity · ' + name, exact: true }).click();
+		await receiver(name)
+			.getByRole('button', { name: 'Failed · ' + name, exact: true })
+			.click();
+		await page
+			.getByRole('dialog', { name, exact: true })
+			.getByRole('button', { name: 'Verify server identity', exact: true })
+			.click();
 		await browserExpect(identity.getByLabel(ssh.fingerprint, { exact: true })).toBeVisible();
 		await identity.getByRole('button', { name: 'Trust and connect', exact: true }).click();
 		await browserExpect(identity).toHaveCount(0);
-		await browserExpect(results.getByRole('listitem').filter({ hasText: name })).toContainText(state);
+		await browserExpect(receiver(name)).toContainText(state);
 	}
-	await browserExpect(results.getByRole('listitem').filter({ hasText: 'First saved host' })).toContainText(
-		'Host relay · SFTP',
-	);
-	await browserExpect(results.getByRole('listitem').filter({ hasText: 'Missing destination' })).toContainText(
-		'The destination folder does not exist or the path is not a folder.',
-	);
+	await browserExpect(details.getByText(/SFTP relay/u)).toBeVisible();
+	await receiver('Missing destination').getByRole('button', { name: 'Failed · Missing destination' }).click();
+	const issue = page.getByRole('dialog', { name: 'Missing destination', exact: true });
+	await browserExpect(issue).toContainText('The destination folder does not exist or the path is not a folder.');
+	await issue.press('Escape');
 	for (const target of [first, second])
 		expect(await readFile(join(target, 'out', 'send.txt'), 'utf8')).toBe('same source bytes');
 	await vi.waitFor(() => expect([firstSsh, secondSsh, missingSsh].map(({ peers }) => peers.size)).toEqual([0, 0, 0]));
@@ -155,7 +159,7 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 	const sessions = (await host.json(path('file-manager') + '/sessions')) as { items: { id: string; name: string }[] };
 	expect(sessions.items.map(({ name }) => name)).toEqual(['Transfer source']);
 
-	await center.getByRole('button', { name: 'Collapse', exact: true }).click();
+	await details.getByRole('button', { name: 'Collapse', exact: true }).click();
 	const upload = workspace.locator('input[type="file"]:not([webkitdirectory])').first();
 	await upload.setInputFiles([
 		{ name: 'occupied-a.txt', mimeType: 'text/plain', buffer: Buffer.from('replace A') },
@@ -182,8 +186,9 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 		},
 	);
 	const conflictingUpload = center
-		.locator('.workspace-transfer-task[data-state="conflict"]')
-		.filter({ hasText: 'occupied-a.txt' });
+		.getByRole('article')
+		.filter({ has: page.getByRole('button', { name: 'occupied-a.txt', exact: true }) })
+		.filter({ hasText: 'Waiting for conflict decision' });
 	const viewUploadIssue = conflictingUpload.getByRole('button', { name: 'View issue', exact: true });
 	try {
 		await upload.setInputFiles([
@@ -231,20 +236,20 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 		await member.press('Enter');
 		await cancel.getByRole('button', { name: 'Cancel transfer', exact: true }).click();
 		expect((await cancelOne).postDataJSON()).toEqual({ ids: [batchA[0]] });
-		await browserExpect(results.getByRole('listitem').filter({ hasText: 'First saved host' })).toContainText(
-			/Canceling|Canceled/u,
-		);
-		await browserExpect(results.getByRole('listitem').filter({ hasText: 'Second saved host' })).toContainText(
-			'Transferring',
-		);
+		await browserExpect(receiver('First saved host')).toContainText(/Canceling|Canceled/u);
+		await browserExpect(receiver('Second saved host')).toContainText('Transferring');
+		await details.getByRole('button', { name: 'Back to Active', exact: true }).click();
 		const cancelGroups = page.waitForRequest((item) => item.url().endsWith('/transfers/cancel'));
-		await center.getByRole('button', { name: 'Cancel all transfers', exact: true }).click();
+		const cancelAll = center.getByRole('button', { name: 'Cancel all transfers', exact: true });
+		await cancelAll.click();
 		await cancel.getByRole('button', { name: 'Cancel transfer', exact: true }).click();
 		expect((await cancelGroups).postDataJSON().ids.sort()).toEqual([batchA[1], batchB[0]].sort());
-		await browserExpect(center.getByRole('button', { name: 'Cancel all transfers', exact: true })).toHaveCount(0);
+		await browserExpect(cancelAll).toBeDisabled();
 		releaseReads.resolve();
 		await center.getByRole('tab', { name: 'History', exact: true }).click();
-		const canceled = center.locator('.workspace-transfer-task[data-state="canceled"]');
+		const canceled = center
+			.getByRole('article')
+			.filter({ has: page.getByRole('img', { name: 'Canceled', exact: true }) });
 		await browserExpect(canceled.filter({ hasText: 'stop-a.txt' })).toBeVisible({ timeout: 15_000 });
 		await browserExpect(canceled.filter({ hasText: 'stop-b.txt' })).toBeVisible({ timeout: 15_000 });
 		for (const target of [first, second]) expect(await readdir(join(target, 'out'))).toEqual(['send.txt']);

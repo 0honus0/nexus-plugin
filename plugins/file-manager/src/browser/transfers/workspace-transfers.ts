@@ -335,7 +335,7 @@ export class WorkspaceTransfers {
 		const remote = directory.replace(/\/$/u, '') + '/';
 		this.#uploadTreePaths.set(
 			taskId,
-			entries.map(({ path }) => path),
+			entries.map(({ path, file }) => (file ? path : path + '/')),
 		);
 		this.#controllers.set(taskId, controller);
 		this.tasks.value.push({

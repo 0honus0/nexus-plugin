@@ -252,10 +252,10 @@ it.skipIf(!process.env.NEXUS_TEST_NATIVE_IMAGE)(
 		await browserExpect(conflict).toHaveCount(0);
 		await browserExpect(compress).toHaveCount(0);
 
-		const center = page.getByRole('dialog', { name: /^Transfers(?:\s*\d+)?$/u });
-		const completedArchives = center
-			.locator('.workspace-transfer-task[data-state="completed"]')
-			.filter({ hasText: 'qa.tar.gz' });
+		const center = page.getByRole('dialog', { name: 'Transfers', exact: true });
+		const details = page.getByRole('dialog', { name: 'Transfer details', exact: true });
+		const completed = center.getByRole('article').filter({ has: page.getByRole('img', { name: 'Completed' }) });
+		const completedArchives = completed.filter({ hasText: 'qa.tar.gz' });
 		await workspace.getByRole('button', { name: 'Transfers', exact: true }).click();
 		await center.getByRole('tab', { name: 'History', exact: true }).click();
 		await browserExpect(completedArchives).toHaveCount(2);
@@ -290,15 +290,17 @@ it.skipIf(!process.env.NEXUS_TEST_NATIVE_IMAGE)(
 		await workspace.getByRole('button', { name: 'Transfers', exact: true }).click();
 		await center.getByRole('tab', { name: 'History', exact: true }).click();
 		const failedArchive = center
-			.locator('.workspace-transfer-task[data-state="failed"]')
+			.getByRole('article')
+			.filter({ has: page.getByRole('img', { name: 'Failed', exact: true }) })
 			.filter({ hasText: 'qa.tar.gz' });
-		await failedArchive.getByRole('button', { name: 'View issue', exact: true }).click();
-		const archiveIssue = page.getByRole('dialog', { name: 'View issue', exact: true });
+		await failedArchive.getByRole('button', { name: 'qa.tar.gz', exact: true }).click();
+		await details.getByRole('button', { name: 'Failed · Native archive SSH', exact: true }).click();
+		const archiveIssue = page.getByRole('dialog', { name: 'Native archive SSH', exact: true });
 		await browserExpect(archiveIssue).toContainText('The destination already exists.');
 		expect((await docker('cat', directory + '/output/source.txt')).stdout).toBe('keep existing');
 		await archiveIssue.press('Escape');
 		await browserExpect(archiveIssue).toHaveCount(0);
-		await center.getByRole('button', { name: 'Collapse', exact: true }).click();
+		await details.getByRole('button', { name: 'Collapse', exact: true }).click();
 		await file('qa.tar.gz').click({ button: 'right' });
 		await page.getByRole('menuitem', { name: 'Extract to…', exact: true }).click();
 		await extract.getByRole('textbox', { name: 'Destination directory', exact: true }).fill(directory + '/output');
@@ -341,9 +343,7 @@ it.skipIf(!process.env.NEXUS_TEST_NATIVE_IMAGE)(
 		await workspace.getByRole('button', { name: 'Transfers', exact: true }).click();
 		await center.getByRole('tab', { name: 'History', exact: true }).click();
 		await browserExpect(completedArchives).toHaveCount(4);
-		await browserExpect(
-			center.locator('.workspace-transfer-task[data-state="completed"]').filter({ hasText: 'source.txt' }),
-		).toBeVisible();
+		await browserExpect(completed.filter({ hasText: 'source.txt' })).toBeVisible();
 		await center.getByRole('button', { name: 'Collapse', exact: true }).click();
 
 		// A multi-window native SFTP read must complete both the HTTP body and the transfer history.
@@ -390,11 +390,9 @@ it.skipIf(!process.env.NEXUS_TEST_NATIVE_IMAGE)(
 		}
 		await workspace.getByRole('button', { name: 'Transfers', exact: true }).click();
 		await center.getByRole('tab', { name: 'History', exact: true }).click();
-		const largeHistory = center.locator('.workspace-transfer-task').filter({ hasText: largeName });
+		const largeHistory = center.getByRole('article').filter({ hasText: largeName });
 		await browserExpect(largeHistory).toHaveCount(checkNativeSave ? 2 : 1);
-		await browserExpect(largeHistory.and(center.locator('[data-state="completed"]'))).toHaveCount(
-			checkNativeSave ? 2 : 1,
-		);
+		await browserExpect(largeHistory.and(completed)).toHaveCount(checkNativeSave ? 2 : 1);
 		await center.getByRole('button', { name: 'Collapse', exact: true }).click();
 
 		// Both directions must observe the actual interactive shell, not an exec-channel cwd.
@@ -463,15 +461,12 @@ it.skipIf(!process.env.NEXUS_TEST_NATIVE_IMAGE)(
 			'aria-selected',
 			'true',
 		);
-		await center.getByRole('tab', { name: 'History', exact: true }).click();
-		const completedCopy = center
-			.locator('.workspace-transfer-task[data-state="completed"]')
-			.filter({ hasText: 'Native transfer target' })
-			.filter({ hasText: 'source.txt' });
-		await browserExpect(completedCopy).toBeVisible({ timeout: 15000 });
-		const copyDetails = completedCopy.getByRole('button', { name: 'source.txt', exact: true });
-		await browserExpect(copyDetails).toHaveAttribute('aria-expanded', 'true');
-		await browserExpect(completedCopy.getByText('Direct · rsync', { exact: true })).toBeVisible();
+		await browserExpect(details.getByRole('heading', { name: 'source.txt', exact: true })).toBeVisible();
+		await browserExpect(details.getByText('Completed', { exact: true })).toBeVisible({ timeout: 15000 });
+		await browserExpect(details.getByText(/Direct rsync/u)).toBeVisible();
+		await browserExpect(details.getByRole('list', { name: 'Transfer route', exact: true })).toContainText(
+			'Native transfer target',
+		);
 		expect((await docker('cat', directory + '/target/source.txt')).stdout).toBe('native archive bytes');
 		expect((await docker('cat', directory + '/source.txt')).stdout).toBe('native archive bytes');
 		expect(errors).toEqual([]);

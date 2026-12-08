@@ -1,9 +1,12 @@
 import { expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { ref } from 'vue';
 import { WorkspaceTransfers } from '../../src/node/workspace-transfers';
 import { WorkspaceError } from '../../src/node/workspace-error';
 import { TransferEventSchema } from '../../src/shared/workspace-transfer-types';
 import { selectDownloadRange } from '../../src/node/workspace-download-range';
+import { FileManagerI18n } from '../../src/browser/file-manager-i18n';
+import { transferDisplayState, transferFileTree, transferRoute } from '../../src/browser/transfers/transfer-view';
 
 const input = () => ({
 	kind: 'copy' as const,
@@ -161,30 +164,70 @@ it('keeps completed upload members in a batch denominator until the entire batch
 	const { groupTransferTasks } = await import('../../src/browser/transfers/transfer-presentation');
 	const service = new WorkspaceTransfers(new AbortController().signal);
 	const batchId = randomUUID();
-	const first = service.start({ ...input(), kind: 'upload', batchId, totalBytes: 100 }, async (progress) => {
-		progress.update({ bytes: 100 });
-	});
+	const first = service.start(
+		{ ...input(), kind: 'upload', batchId, paths: ['/target/images/first.png'], totalBytes: 100 },
+		async (progress) => {
+			progress.update({ bytes: 100 });
+		},
+	);
 	await first.done;
 	let finish!: () => void;
-	const second = service.start({ ...input(), kind: 'upload', batchId, totalBytes: 100 }, async (progress) => {
-		progress.update({ state: 'transferring', bytes: 50 });
-		await new Promise<void>((resolve) => {
-			finish = resolve;
-		});
-	});
+	const second = service.start(
+		{ ...input(), kind: 'upload', batchId, paths: ['/target/docs/second.txt'], totalBytes: 100 },
+		async (progress) => {
+			progress.update({ state: 'transferring', bytes: 50 });
+			await new Promise<void>((resolve) => {
+				finish = resolve;
+			});
+		},
+	);
 	service.clear();
 	expect(service.list()).toHaveLength(2);
-	expect(groupTransferTasks(service.list()).groups[0]).toMatchObject({
+	const group = groupTransferTasks(service.list()).groups[0];
+	expect(group).toMatchObject({
 		state: 'transferring',
 		bytes: 150,
 		totalBytes: 200,
 	});
+	expect(transferFileTree(group.paths, 32, group, service.list())).toMatchObject([
+		{ name: 'images', children: [{ name: 'first.png', progress: 100 }] },
+		{ name: 'docs', children: [{ name: 'second.txt', progress: 50 }] },
+	]);
 	finish();
 	await second.done;
 	expect(groupTransferTasks(service.list()).groups[0].state).toBe('completed');
 	service.clear();
 	expect(service.list()).toEqual([]);
 	await service.dispose();
+});
+
+it('shows a partial failure while keeping each receiver path and the task state used for retry', async () => {
+	const { groupTransferTasks } = await import('../../src/browser/transfers/transfer-presentation');
+	const service = new WorkspaceTransfers(new AbortController().signal);
+	const i18n = new FileManagerI18n(ref('zh-CN'));
+	const batchId = randomUUID();
+	try {
+		const ok = service.start({ ...input(), batchId, destinationPath: '/archive' }, async () => {});
+		const failed = service.start(
+			{ ...input(), batchId, destination: 'C', destinationPath: '/backup' },
+			async () => {
+				throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
+			},
+		);
+		await Promise.allSettled([ok.done, failed.done]);
+		const { groups, membersById } = groupTransferTasks(service.list());
+		const [task] = groups;
+		const members = membersById.get(batchId)!;
+		expect(task.state).toBe('failed');
+		expect(transferDisplayState(task, members)).toBe('partial');
+		expect(transferRoute(task, members, i18n).receivers).toMatchObject([
+			{ name: 'B', path: '/archive/file', state: 'completed' },
+			{ name: 'C', path: '/backup/file', state: 'failed', members: [{ id: failed.task.id }] },
+		]);
+	} finally {
+		i18n.dispose();
+		await service.dispose();
+	}
 });
 
 it('replays each accepted batch once, and cancels only requested members across groups', async () => {

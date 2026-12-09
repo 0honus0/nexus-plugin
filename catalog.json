@@ -159,6 +159,63 @@
             "integrity": "sha512-jGCiPHOgyd3inOyZFWhMoI43aNLnof5MSOs5v4Amv0kOtAJot2zfoEgG0S75HtC3X/pxSkiyPou+BMrXmRSkOg=="
           }
         ]
+      },
+      {
+        "package": {
+          "name": "@nexus-terminal/credentials",
+          "version": "0.0.2",
+          "type": "module",
+          "description": "Manage usernames, passwords and SSH keys",
+          "displayName": "Credentials",
+          "files": [
+            "dist"
+          ],
+          "exports": {
+            "./credentials-api": {
+              "types": "./dist/types/node/credentials-contract.d.ts"
+            },
+            "./credentials-client-api": {
+              "types": "./dist/types/browser/credentials-client-contract.d.ts"
+            }
+          },
+          "peerDependencies": {
+            "nexus-terminal": ">=0.0.2",
+            "vue": "^3.5.45",
+            "zod": "^4.6.7"
+          },
+          "engines": {
+            "node": ">=26.13.1"
+          },
+          "nexus": {
+            "kind": "application",
+            "icon": "key-round",
+            "entry": {
+              "backend": "dist/node/index.js",
+              "frontend": "dist/browser/index.js"
+            },
+            "dependsOn": {
+              "@nexus-terminal/ssh": "~0.0.1"
+            },
+            "i18n": {
+              "zh-CN": {
+                "description": "管理用户名、密码和 SSH 密钥",
+                "displayName": "认证管理"
+              }
+            }
+          },
+          "scripts": {
+            "build": "node ../../scripts/build-plugin.mjs",
+            "test:setup": "playwright install --with-deps chromium",
+            "typecheck": "vue-tsc -p tsconfig.json --noEmit",
+            "test": "pnpm build && tsx --test tests/*.test.ts"
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/credentials/v0.0.2/credentials-0.0.2.tgz",
+            "integrity": "sha512-ai7gxTSxNf2qZANZ9y/YkfHpLzQ15ok2A1n2O6CC3LuouKZKdnaPQKITVPY1SaG8nGIa3dJfNAPSc3BimtZ+uw=="
+          }
+        ]
       }
     ]
   },

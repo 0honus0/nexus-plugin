@@ -408,6 +408,70 @@
             "integrity": "sha512-dlUU282JZQ8NFPWnZlCVlPK3uh8wqsyA3IO57xp2iBjMqX/u+1rAp6sSzRZEmfJNEm8Q6wfpx0W5EV/XyMltnQ=="
           }
         ]
+      },
+      {
+        "package": {
+          "name": "@nexus-terminal/remote-tools",
+          "version": "0.0.2",
+          "type": "module",
+          "description": "Run remote commands, manage archives and read server status",
+          "files": [
+            "dist",
+            "README.md"
+          ],
+          "exports": {
+            "./remote-tools-api": {
+              "types": "./dist/types/node/remote-tools-contract.d.ts"
+            },
+            "./remote-file-types": {
+              "types": "./dist/types/shared/remote-file-types.d.ts",
+              "import": "./dist/node/remote-file-types.js"
+            },
+            "./remote-tools-types": {
+              "types": "./dist/types/shared/remote-tools-types.d.ts",
+              "import": "./dist/node/remote-tools-types.js"
+            },
+            "./remote-transfer-types": {
+              "types": "./dist/types/shared/remote-transfer-types.d.ts",
+              "import": "./dist/node/remote-transfer-types.js"
+            }
+          },
+          "peerDependencies": {
+            "@nexus-terminal/ssh": "~0.0.1",
+            "nexus-terminal": ">=0.0.1",
+            "zod": "^4.6.7"
+          },
+          "nexus": {
+            "kind": "extension",
+            "icon": "wrench",
+            "entry": {
+              "backend": "dist/node/index.js"
+            },
+            "dependsOn": {
+              "@nexus-terminal/ssh": "~0.0.1"
+            },
+            "i18n": {
+              "zh-CN": {
+                "description": "执行远程命令、压缩解压文件、读取服务器状态"
+              }
+            }
+          },
+          "engines": {
+            "node": ">=26.13.1"
+          },
+          "scripts": {
+            "build": "node ../../scripts/build-plugin.mjs",
+            "typecheck": "tsc -p tsconfig.json",
+            "test:native": "bash ../../scripts/ci/native-transfer.sh remote-tools",
+            "test": "pnpm build && vitest run"
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/remote-tools/v0.0.2/remote-tools-0.0.2.tgz",
+            "integrity": "sha512-VgHAhr76zaT8RMbhjgRNQ6RzfeDak2pI+NYVRRyuyj6hwV2KMjjI97BltcqIO7sb90/qHhm+QJZFWLYjD3BuNA=="
+          }
+        ]
       }
     ]
   },

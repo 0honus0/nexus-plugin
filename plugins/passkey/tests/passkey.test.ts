@@ -67,9 +67,7 @@ it.each([
 		expect(catalogRequests).toBe(0);
 		try {
 			await launch.click();
-			const loading = manager.getByRole('status', { name: 'Loading passkeys…', exact: true });
-			await expect(loading).toBeVisible();
-			await expect(loading).toHaveText('');
+			await expect(manager.locator('.passkey-app')).toHaveAttribute('aria-busy', 'true');
 			await expect(manager.getByRole('button', { name: 'Add passkey', exact: true })).toHaveCount(0);
 		} finally {
 			response.resolve();

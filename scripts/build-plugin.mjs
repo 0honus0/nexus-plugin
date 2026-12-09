@@ -49,6 +49,10 @@ for (const [target, output] of Object.entries(targets)) {
 					isBuiltin(id) ||
 					id.startsWith('nexus-terminal/') ||
 					(browser && (id === 'vue' || id === 'vue-i18n')),
+
+				output: {
+					minify: browser ? { codegen: true } : { codegen: true, compress: false, mangle: false },
+				},
 			},
 		},
 	});

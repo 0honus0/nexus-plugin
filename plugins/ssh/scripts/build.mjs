@@ -23,6 +23,7 @@ await build({
 				isBuiltin(id) || id === 'nexus-terminal/node' || id === 'cpu-features' || id.endsWith('sshcrypto.node'),
 
 			output: {
+				minify: { codegen: true, compress: false, mangle: false },
 				entryFileNames: '[name].js',
 				banner: 'const __dirname = import.meta.dirname;',
 			},

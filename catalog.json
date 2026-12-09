@@ -522,6 +522,51 @@
             "integrity": "sha512-+wXKTivLKB+/cpfxBo0+y4rESi7KN2H9DokAK7dtsqBf0KmYLC0GkYdNfBl73sAwMVqH9x3/QZYj9u3Tn0/1hw=="
           }
         ]
+      },
+      {
+        "package": {
+          "name": "@nexus-terminal/oidc",
+          "version": "0.0.2",
+          "type": "module",
+          "description": "Sign in with an OpenID Connect provider",
+          "displayName": "OpenID Connect",
+          "files": [
+            "dist"
+          ],
+          "peerDependencies": {
+            "nexus-terminal": ">=0.0.2"
+          },
+          "engines": {
+            "node": ">=26.13.1"
+          },
+          "nexus": {
+            "kind": "application",
+            "icon": "shield-check",
+            "entry": {
+              "backend": "dist/node/index.js",
+              "frontend": "dist/browser/index.js"
+            },
+            "authMethods": true,
+            "i18n": {
+              "zh-CN": {
+                "description": "使用 OpenID Connect 身份提供方登录",
+                "displayName": "OpenID Connect"
+              }
+            }
+          },
+          "scripts": {
+            "build": "node ../../scripts/build-plugin.mjs",
+            "test:setup": "playwright install --with-deps chromium",
+            "typecheck": "vue-tsc --noEmit",
+            "test": "pnpm build && vitest run"
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/oidc/v0.0.2/oidc-0.0.2.tgz",
+            "integrity": "sha512-sZz14clD5fuqujfZWslT0WzgeSyAV0OtVSo+gWestf3vw489KPTMA1Ce/VRPGqWQRRYpGf48pZ0YRyJfRu+3lg=="
+          }
+        ]
       }
     ]
   },

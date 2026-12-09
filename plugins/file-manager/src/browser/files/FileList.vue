@@ -174,6 +174,7 @@
 			if (offset === undefined || !width || !enabled || !list.value?.clientHeight) return;
 			pendingOffset.value = undefined;
 			virtualizer.value.scrollToOffset(offset);
+			rememberScroll();
 		},
 		{ flush: 'post' },
 	);
@@ -181,6 +182,8 @@
 	async function focusEntry(index: number) {
 		pendingFocus.value = index;
 		virtualizer.value.scrollToIndex(index);
+		// Enter can open the editor before the browser delivers the scroll event.
+		rememberScroll();
 		await nextTick();
 		if (pendingFocus.value !== index) return;
 		list.value?.querySelector<HTMLButtonElement>(`[data-file-index="${index}"]`)?.focus({ preventScroll: true });

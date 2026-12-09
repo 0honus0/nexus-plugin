@@ -678,11 +678,25 @@ test(
 		await expect(sheet.getByRole('button', { name: 'folder-0', exact: true })).toBeVisible();
 		const mobileList = sheet.locator('.workspace-file-list');
 		const mobileFile = mobileList.getByRole('button', { name: 'proof.txt', exact: true });
-		await mobileList.press('End');
-		await expect(mobileFile).toBeFocused();
-		await mobileFile.press('Enter');
 		const editor = page.locator('.application-window').filter({ has: page.locator('.file-preview-window') });
-		await expect(editor.getByRole('tab', { name: 'proof.txt', exact: true })).toBeVisible();
+		const delayedScroll = await mobileList.evaluateHandle((element) => {
+			const stop = new AbortController();
+			// Opening the editor can hide the sheet before the browser dispatches a scroll event.
+			element.addEventListener('scroll', (event) => event.stopImmediatePropagation(), {
+				capture: true,
+				signal: stop.signal,
+			});
+			return stop;
+		});
+		try {
+			await mobileList.press('End');
+			await expect(mobileFile).toBeFocused();
+			await mobileFile.press('Enter');
+			await expect(editor.getByRole('tab', { name: 'proof.txt', exact: true })).toBeVisible();
+		} finally {
+			await delayedScroll.evaluate((stop) => stop.abort());
+			await delayedScroll.dispose();
+		}
 		await expect(sheet).toBeHidden();
 		await editor.getByRole('button', { name: 'Close application', exact: true }).click();
 		await expect(editor).toHaveCount(0);

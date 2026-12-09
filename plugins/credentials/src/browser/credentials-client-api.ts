@@ -86,7 +86,6 @@ export class CredentialsClient implements CredentialsClientApi {
 				const generation = this.#generation;
 				const data = await this.#context.app.http.json('/credentials', CredentialsSnapshotSchema, { signal });
 				signal.throwIfAborted();
-				if (generation !== this.#generation && this.#revision === undefined) return;
 				if (generation !== this.#generation || (this.#revision !== undefined && data.revision < this.#revision))
 					continue;
 				this.#snapshotRevision = data.revision;
@@ -130,6 +129,8 @@ export class CredentialsClient implements CredentialsClientApi {
 	) {
 		return this.#context.app.tasks.run(
 			async (signal) => {
+				const items = this.#items.value;
+				const generation = this.#generation;
 				const url = id ? '/credentials/' + encodeURIComponent(id) : '/credentials';
 				const item = await this.#context.app.http.json(url, CredentialSchema, {
 					method: id ? 'PATCH' : 'POST',
@@ -140,8 +141,16 @@ export class CredentialsClient implements CredentialsClientApi {
 				signal.throwIfAborted();
 				if (!options?.silent)
 					this.#context.app.log.report({ level: 'info', code: 'CREDENTIALS_SAVED', userVisible: true });
+				const catalogChanged = items !== this.#items.value || generation !== this.#generation;
 				this.#generation++;
-				this.#items.value = [...this.#items.value.filter(({ id }) => id !== item.id), item];
+				if (catalogChanged) {
+					const { app, signal: lifetime } = this.#context;
+					void readWithRetry(app.log, lifetime, 'CREDENTIALS_CATALOG_UNAVAILABLE', () =>
+						this.refresh(lifetime),
+					);
+				} else {
+					this.#items.value = [...items.filter(({ id }) => id !== item.id), item];
+				}
 				return item;
 			},
 			{ view, signal: options?.signal },

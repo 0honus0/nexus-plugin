@@ -1,0 +1,14 @@
+diff --git a/web/pdf_viewer.mjs b/web/pdf_viewer.mjs
+--- a/web/pdf_viewer.mjs
++++ b/web/pdf_viewer.mjs
+@@ -1578,6 +1578,9 @@
+     this.eventBus.on("textlayerrendered", evt => {
+       if (evt.pageNumber === pageNumber) {
+-        evt.source.textLayer.div.focus();
+         ac.abort();
++        // Text can finish rendering after the user navigates to another page.
++        if (this.pdfViewer.currentPageNumber === pageNumber) {
++          evt.source.textLayer.div.focus({ preventScroll: true });
++        }
+       }
+     }, {

@@ -124,6 +124,7 @@ export const fileErrors = {
 	'zh-CN': {
 		WORKSPACE_INVALID_REQUEST: '文件名、路径或传输信息无效。',
 		WORKSPACE_TRANSFER_LIMIT: '所选文件太多，或传输队列已满。',
+		WORKSPACE_TRANSFER_UNKNOWN: '文件操作结果未确认，请先检查服务器上的目标文件。',
 		WORKSPACE_TRANSFER_ROLLBACK_FAILED: '文件替换未完成，已保留远程临时目录中的原文件，请检查服务器。',
 		REMOTE_TOOLS_SHELL_DIRECTORY_INVALID: '无法读取终端当前目录。',
 		REMOTE_TOOLS_SHELL_UNAVAILABLE: '此终端无法安全同步目录。',
@@ -152,6 +153,8 @@ export const fileErrors = {
 	en: {
 		WORKSPACE_INVALID_REQUEST: 'The file name, path, or transfer data is invalid.',
 		WORKSPACE_TRANSFER_LIMIT: 'Too many files are selected, or the transfer queue is full.',
+		WORKSPACE_TRANSFER_UNKNOWN:
+			'The file operation could not be confirmed. Check the destination on the server first.',
 		WORKSPACE_TRANSFER_ROLLBACK_FAILED:
 			'File replacement could not be completed. Original files are retained in the remote staging directory.',
 		REMOTE_TOOLS_SHELL_DIRECTORY_INVALID: 'The terminal directory could not be read.',

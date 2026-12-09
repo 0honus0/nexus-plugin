@@ -111,21 +111,34 @@ async function verifyCertificateDialog(dialog: Locator, endpoint: string): Promi
 	await expect(dialog.getByText(endpoint, { exact: true })).toBeVisible();
 	const actions = dialog.locator('.ui-dialog__footer button');
 	await expect(actions).toHaveText(['Cancel', 'Always trust', 'Trust once']);
-	const buttons = await actions.evaluateAll((elements) =>
-		elements.map((element) => {
-			const { top, width, height } = element.getBoundingClientRect();
-			const style = getComputedStyle(element);
-			return { top, width, height, border: style.borderTopWidth, color: style.borderTopColor };
-		}),
-	);
-	const [first] = buttons;
-	assert.ok(first);
-	for (const button of buttons) {
-		assert.ok(Math.abs(button.width - first.width) <= 1);
-		assert.equal(button.height, first.height);
-		assert.equal(button.top, first.top);
-		assert.ok(Number.parseFloat(button.border) > 0 && button.color !== 'transparent');
-	}
+	await expect(async () => {
+		const buttons = await actions.evaluateAll((elements) =>
+			elements.map((element) => {
+				const { top, width, height } = element.getBoundingClientRect();
+				const style = getComputedStyle(element);
+				return {
+					top,
+					width,
+					height,
+					label: element.textContent?.trim(),
+					border: style.borderTopWidth,
+					color: style.borderTopColor,
+				};
+			}),
+		);
+		assert.equal(buttons.length, 3);
+		const [first] = buttons;
+		assert.ok(first.width > 0 && first.height > 0);
+		for (const button of buttons) {
+			assert.ok(Math.abs(button.width - first.width) <= 1);
+			assert.equal(button.height, first.height);
+			assert.equal(button.top, first.top);
+			assert.ok(
+				Number.parseFloat(button.border) > 0 && button.color !== 'transparent',
+				`${button.label} border ${button.border} ${button.color}`,
+			);
+		}
+	}).toPass({ timeout: 5000 });
 }
 
 async function waitForPixels(canvas: Locator): Promise<void> {
@@ -158,6 +171,42 @@ async function waitForRdpLogin(canvas: Locator): Promise<void> {
 			{ timeout: 15000 },
 		)
 		.toBe(true);
+}
+
+async function verifyVncFitDuringWindowMotion(window: Locator, canvas: Locator): Promise<void> {
+	const motion = await window
+		.getByRole('button', { name: 'Maximize', exact: true })
+		.evaluateHandle(async (button) => {
+			const frame = button.closest('.application-window')!;
+			(button as HTMLElement).click();
+			await new Promise(requestAnimationFrame);
+			const animation = frame.getAnimations()[0]!;
+			animation.pause();
+			animation.currentTime = 0;
+			return animation;
+		});
+
+	const fits = () =>
+		canvas.evaluate((element: HTMLCanvasElement) => {
+			const screen = element.parentElement!;
+			const scale = Math.min(screen.clientWidth / element.width, screen.clientHeight / element.height);
+			return (
+				Math.abs(element.clientWidth - element.width * scale) <= 1 &&
+				Math.abs(element.clientHeight - element.height * scale) <= 1
+			);
+		});
+
+	try {
+		await expect.poll(fits).toBe(true);
+	} finally {
+		await motion.evaluate((animation) => animation.finish());
+		await motion.dispose();
+	}
+	await expect.poll(fits).toBe(true);
+	await window.getByRole('button', { name: 'Restore window', exact: true }).click();
+	await window.evaluate((element) =>
+		Promise.allSettled(element.getAnimations().map((animation) => animation.finished)),
+	);
 }
 
 async function waitForMarker(server: string, marker: string): Promise<void> {
@@ -592,6 +641,30 @@ test(
 		await expect(certificate).toHaveCount(0);
 		assert.equal(opened, 0);
 
+		await t.test('hovering a tooltip keeps the floating toolbar open', async () => {
+			await connectionCard(desktop, 'VNC fixture').click();
+			await waitForPixels(canvas);
+			const toolbar = desktop.locator('.remote-desktop-toolbar');
+			try {
+				await expect(toolbar).toBeHidden();
+				await revealToolbar(page, desktop);
+				await button('Disconnect').hover();
+				const tip = page.getByRole('tooltip', { name: 'Disconnect', exact: true });
+				await expect(tip).toBeVisible();
+				await tip.hover();
+				await expect(toolbar).toBeVisible();
+				await expect(tip).toBeVisible();
+				await page.mouse.move(15, 400);
+				await expect(tip).toHaveCount(0);
+				await expect(toolbar).toBeHidden();
+			} finally {
+				await revealToolbar(page, desktop);
+				await button('Disconnect').click();
+				await expect(canvas).toHaveCount(0);
+				await expect.poll(() => closed).toBe(opened);
+			}
+		});
+
 		for (const [protocol, mode] of combinations) {
 			await t.test(protocol + ' / ' + mode, async (scenario) => {
 				scenario.after(async () => {
@@ -617,8 +690,10 @@ test(
 					await certificate.getByRole('button', { name: 'Trust once' }).click();
 				}
 				await waitForPixels(canvas);
-				if (protocol === 'VNC' && mode === 'Native')
+				if (protocol === 'VNC' && mode === 'Native') {
 					await expect(desktop.locator('.remote-desktop-toolbar')).toBeHidden();
+					await verifyVncFitDuringWindowMotion(desktop, canvas);
+				}
 				await pinVisibleToolbar(page, desktop);
 				await expect(button('Touchpad mode')).toHaveCount(0);
 				const remoteDisplay = await verifyInput(page, canvas, server, protocol === 'RDP' && mode === 'Native');
@@ -794,8 +869,11 @@ test(
 				for (const width of [320, 390]) {
 					await phone.setViewportSize({ ...portrait, width });
 					await connectionCard(window, 'RDP fixture').tap();
-					await verifyCertificateDialog(mobileCertificate, `${checked.host}:${checked.port}`);
-					await mobileCertificate.getByRole('button', { name: 'Cancel', exact: true }).tap();
+					try {
+						await verifyCertificateDialog(mobileCertificate, `${checked.host}:${checked.port}`);
+					} finally {
+						await mobileCertificate.getByRole('button', { name: 'Cancel', exact: true }).tap();
+					}
 				}
 			} finally {
 				await phone.setViewportSize(portrait);

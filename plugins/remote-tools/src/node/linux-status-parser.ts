@@ -32,17 +32,13 @@ export class LinuxStatusParser {
 		if (!sections.get('MEMINFO') || !this.parseCpu(sections.get('PROC_STAT') ?? '')) {
 			throw new RemoteToolsError('REMOTE_TOOLS_STATUS_UNAVAILABLE');
 		}
-		const initialNetwork = this.parseNet(sections.get('NET_DEV') ?? '');
-		const info = {
-			osName: this.parseOs(sections.get('OS_RELEASE') ?? ''),
-			cpuModel: (sections.get('CPU_MODEL') ?? '').trim() || undefined,
-			netInterface: this.defaultInterface(sections.get('NET_ROUTE') ?? '', initialNetwork),
-		};
+		const net = this.parseNet(sections.get('NET_DEV') ?? '');
+		const netInterface = this.defaultInterface(sections.get('NET_ROUTE') ?? '', net);
 		const status: MachineStatus = {
 			timestamp,
-			osName: info.osName,
-			cpuModel: info.cpuModel,
-			netInterface: info.netInterface,
+			osName: this.parseOs(sections.get('OS_RELEASE') ?? ''),
+			cpuModel: (sections.get('CPU_MODEL') ?? '').trim() || undefined,
+			netInterface,
 		};
 		const mem = sections.get('MEMINFO');
 		if (mem) {
@@ -70,15 +66,8 @@ export class LinuxStatusParser {
 		if (loads.length === 3 && loads.every(Number.isFinite)) {
 			status.loadAvg = loads;
 		}
-		const net = this.parseNet(sections.get('NET_DEV') ?? '');
-		let netInterface = info.netInterface;
-		if (!netInterface || !net[netInterface]) {
-			netInterface = Object.keys(net).find((n) => n !== 'lo');
-			info.netInterface = netInterface;
-			status.netInterface = netInterface;
-		}
-		const current = netInterface ? net[netInterface] : undefined;
-		if (current) {
+		if (netInterface) {
+			const current = net[netInterface];
 			const previous = this.previousNet;
 			if (
 				previous &&
@@ -92,7 +81,7 @@ export class LinuxStatusParser {
 				status.netRxRate = seconds > 0 ? Math.max(0, Math.round((current.rx - previous.rx) / seconds)) : 0;
 				status.netTxRate = seconds > 0 ? Math.max(0, Math.round((current.tx - previous.tx) / seconds)) : 0;
 			}
-			this.previousNet = { ...current, timestamp, name: netInterface! };
+			this.previousNet = { ...current, timestamp, name: netInterface };
 		} else this.previousNet = undefined;
 		return ServerStatusSchema.parse(status);
 	}
@@ -155,13 +144,18 @@ export class LinuxStatusParser {
 	}
 
 	private defaultInterface(route: string, net: NetworkStats) {
+		let selected: string | undefined;
+		let bestMetric = Infinity;
 		for (const line of route.split('\n').slice(1)) {
 			const fields = line.trim().split(/\s+/);
-			if (fields.length >= 4 && fields[1] === '00000000') {
-				return fields[0];
-			}
+			const [name, destination, , flags] = fields;
+			const metric = Number(fields[6]);
+			if (destination !== '00000000' || !(Number.parseInt(flags, 16) & 1) || !Object.hasOwn(net, name)) continue;
+			if (!Number.isFinite(metric) || metric >= bestMetric) continue;
+			selected = name;
+			bestMetric = metric;
 		}
-		return Object.keys(net).find((name) => name !== 'lo');
+		return selected ?? Object.keys(net).find((name) => name !== 'lo');
 	}
 
 	private parseNet(output: string): NetworkStats {

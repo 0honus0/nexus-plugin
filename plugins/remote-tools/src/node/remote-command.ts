@@ -95,9 +95,9 @@ export class RemoteCommandExecutor {
 			}
 		}
 
-		void this.connection
-			.exec(command)
-			.then((stream) => {
+		void (async () => {
+			try {
+				const stream = await this.connection.exec(command);
 				channel = stream;
 				stream.on('error', fail);
 				stream.stderr.on('error', fail);
@@ -117,8 +117,10 @@ export class RemoteCommandExecutor {
 					// ssh2 的 close 同样携带退出状态，短命令可能先于监听器收到 exit。
 					result.resolve(exit ?? { code: code ?? null, signal: reason });
 				});
-			}, fail)
-			.catch(fail);
+			} catch (cause) {
+				fail(cause);
+			}
+		})();
 
 		return result.promise;
 	}

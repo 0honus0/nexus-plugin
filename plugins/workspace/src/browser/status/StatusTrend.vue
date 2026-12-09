@@ -1,6 +1,6 @@
 <script setup lang="ts">
-	import { computed, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue';
-	import { useMutationObserver, useEventListener } from '@vueuse/core';
+	import { computed, onDeactivated, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
+	import { useMutationObserver, useEventListener, useTimeoutFn } from '@vueuse/core';
 	import type { WorkspaceI18n } from '../workspace-i18n';
 	import { Line } from 'vue-chartjs';
 	import {
@@ -43,16 +43,21 @@
 		left: string;
 		top: string;
 	} | null>(null);
-	watch(
-		() => [props.scale, props.metric, props.rangeMinutes],
-		() => {
-			tooltip.value = null;
-		},
-		{ flush: 'post' },
-	);
-	onDeactivated(() => {
+	const tooltipContent = useTemplateRef('tooltipContent');
+	const closeTimer = useTimeoutFn(dismissTooltip, 180, { immediate: false });
+
+	function dismissTooltip(): void {
+		closeTimer.stop();
 		tooltip.value = null;
-	});
+	}
+
+	function closeTooltipSoon(): void {
+		if (tooltip.value && !tooltipContent.value?.matches(':hover') && !closeTimer.isPending.value)
+			closeTimer.start();
+	}
+
+	watch(() => [props.scale, props.metric, props.rangeMinutes], dismissTooltip, { flush: 'post' });
+	onDeactivated(dismissTooltip);
 	const rangeMs = computed(() => Math.max(1, props.rangeMinutes) * 60_000);
 	const windowEnd = computed(() => props.sampleTimestamp);
 	const windowStart = computed(() => windowEnd.value - rangeMs.value);
@@ -166,15 +171,14 @@
 		};
 	};
 
-	const handleViewportChange = () => {
-		tooltip.value = null;
-	};
-
 	onMounted(readTheme);
 	watch(() => props.metric, readTheme, { flush: 'post' });
 	useMutationObserver(document.documentElement, readTheme, { attributes: true });
-	useEventListener(window, 'resize', handleViewportChange);
-	useEventListener(window, 'scroll', handleViewportChange, { capture: true });
+	useEventListener(window, ['resize', 'blur'], dismissTooltip);
+	useEventListener(window, 'scroll', dismissTooltip, { capture: true });
+	useEventListener(window, 'keydown', (event) => {
+		if (event.key === 'Escape') dismissTooltip();
+	});
 
 	const pad2 = (value: number) => String(value).padStart(2, '0');
 
@@ -227,11 +231,13 @@
 	};
 
 	const showTooltip = ({ chart, tooltip: model }: { chart: ChartJS; tooltip: TooltipModel<'line'> }): void => {
+		if (tooltipContent.value?.matches(':hover')) return;
 		const sampleTime = model.dataPoints?.[0]?.parsed.x;
 		if (!model.opacity || !model.dataPoints?.length || sampleTime == null) {
-			tooltip.value = null;
+			closeTooltipSoon();
 			return;
 		}
+		closeTimer.stop();
 		const rect = chart.canvas.getBoundingClientRect();
 		const date = new Date(sampleTime);
 		const pointerX = rect.left + (model.caretX / chart.width) * rect.width;
@@ -406,16 +412,20 @@
 		:data-window-start="windowStart"
 		:data-window-end="windowEnd"
 		:data-visible-start="visibleStartTime"
-		@mouseleave="tooltip = null"
+		@pointerleave="closeTooltipSoon"
 	>
 		<Line :data="data" :options="options" />
 	</div>
 	<Teleport to="body">
 		<div
 			v-if="tooltip"
+			ref="tooltipContent"
 			role="tooltip"
 			class="status-history-tooltip"
 			:style="{ left: tooltip.left, top: tooltip.top }"
+			@pointerenter="closeTimer.stop()"
+			@pointerleave="closeTooltipSoon"
+			@pointerdown.stop
 		>
 			<strong>{{ tooltip.time }}</strong>
 			<div v-for="entry in tooltip.entries" :key="entry.label">{{ entry.label }}: {{ entry.value }}</div>
@@ -439,7 +449,7 @@
 		box-shadow: 0 4px 20px #0002;
 		font-size: 12px;
 		line-height: 24px;
-		pointer-events: none;
+		pointer-events: auto;
 	}
 
 	.status-history-chart {

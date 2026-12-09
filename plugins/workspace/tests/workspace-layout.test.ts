@@ -41,18 +41,19 @@ it('validates panel references and rejects arbitrary component names', () => {
 	missing.dock.grid.root.data[0]!.data.views = ['files'];
 	expect(WorkspaceLayoutSchema.safeParse(missing).success).toBe(false);
 });
-it('drops runtime panel params and never persists popouts', () => {
+it('keeps saved layouts independent of runtime panel options and popouts', () => {
 	const input = layout();
 	const parsed = WorkspaceLayoutSchema.parse({
 		...input,
 		dock: {
 			...input.dock,
 			popoutGroups: [{ url: 'https://example.test' }],
-			panels: { terminal: { ...input.dock.panels.terminal, params: { sessionId: 'secret' } } },
+			panels: {
+				terminal: { ...input.dock.panels.terminal, renderer: 'always', params: { sessionId: 'secret' } },
+			},
 		},
 	});
-	expect(parsed.dock.panels.terminal).not.toHaveProperty('params');
-	expect(parsed.dock.panels.terminal).not.toHaveProperty('title');
+	expect(parsed.dock.panels.terminal).toEqual(input.dock.panels.terminal);
 	expect(parsed.dock).not.toHaveProperty('popoutGroups');
 });
 it('backs up terminal layouts, settings and commands', () => {

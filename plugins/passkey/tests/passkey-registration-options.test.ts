@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PluginContextApi } from 'nexus-terminal/node';
-import { PasskeyService } from '../src/node/passkey-service';
+import { PasskeyService, passkeyCeremonyLifetime } from '../src/node/passkey-service';
 import { PasskeyStorage } from '../src/node/passkey-storage';
 
 function fixture(username = 'test-user') {
@@ -14,7 +14,10 @@ function fixture(username = 'test-user') {
 	return { service, controller, getAccount };
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+});
 
 it('uses the real account name for both display fields and preserves the existing opaque user handle', async () => {
 	const handle = Buffer.alloc(32, 7).toString('base64url');
@@ -51,4 +54,29 @@ it('does not issue options after cancellation', async () => {
 		name: 'AbortError',
 	});
 	expect(storage).not.toHaveBeenCalled();
+});
+
+it('rejects an expired sign-in challenge before reading a credential and can immediately start again', async () => {
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime(1000);
+	vi.spyOn(PasskeyStorage.prototype, 'has').mockResolvedValue(true);
+	const credential = vi.spyOn(PasskeyStorage.prototype, 'credential');
+	const { service, controller } = fixture();
+	const origin = 'https://nexus.example';
+	const expired = await service.startAuthentication(origin, controller.signal);
+	vi.setSystemTime(1000 + passkeyCeremonyLifetime);
+	const response = {
+		id: 'AA',
+		rawId: 'AA',
+		type: 'public-key' as const,
+		clientExtensionResults: {},
+		response: { clientDataJSON: '', authenticatorData: '', signature: '', userHandle: '' },
+	};
+	await expect(service.verifyAuthentication(expired.transaction, response, controller.signal)).rejects.toMatchObject({
+		code: 'PASSKEY_CHALLENGE_EXPIRED',
+	});
+	expect(credential).not.toHaveBeenCalled();
+	const fresh = await service.startAuthentication(origin, controller.signal);
+	expect(fresh.transaction).not.toBe(expired.transaction);
+	expect(fresh.options.challenge).not.toBe(expired.options.challenge);
 });

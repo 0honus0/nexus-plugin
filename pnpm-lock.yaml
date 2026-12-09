@@ -163,7 +163,10 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  guacamole-common-js@1.6.0: ba3345f318cf5ac78440447010199885182566d4c154db8bffff8e5af005855f
+  '@novnc/novnc@1.7.0': 2ebf10ec2d0f400143a621b62cc0b84765f5d915431a2f7658989c5d35feeff6
+  '@xterm/xterm@6.0.0': f3e86b339287f60c4f83d72e07b824b169be240c457788bb05f031f890f0896c
+  guacamole-common-js@1.6.0: 6c8a1e0b915005f311745a1b19bf1c1c8b60001f0217baf7c4b6eb7f14d9c399
+  pdfjs-dist@6.5.438: e1a70e152b96c3b3e4e701f7645bdc90a7cc818048b7c569ffc8ab0b8c69350e
   ssh2@1.17.0: 11ea924be8556aa09f01d6b8e072861c0d3e7fdca7af3e0b16b4854427286e40
 
 importers:
@@ -184,7 +187,7 @@ importers:
         version: 2.4.0
       '@novnc/novnc':
         specifier: 1.7.0
-        version: 1.7.0
+        version: 1.7.0(patch_hash=2ebf10ec2d0f400143a621b62cc0b84765f5d915431a2f7658989c5d35feeff6)
       '@playwright/test':
         specifier: ^1.65.1
         version: 1.65.1
@@ -241,7 +244,7 @@ importers:
         version: 6.0.0
       '@xterm/xterm':
         specifier: ^6.0.0
-        version: 6.0.0
+        version: 6.0.0(patch_hash=f3e86b339287f60c4f83d72e07b824b169be240c457788bb05f031f890f0896c)
       '@zip.js/zip.js':
         specifier: 2.25.1
         version: 2.25.1
@@ -268,7 +271,7 @@ importers:
         version: 1.7.0
       guacamole-common-js:
         specifier: 1.6.0
-        version: 1.6.0(patch_hash=ba3345f318cf5ac78440447010199885182566d4c154db8bffff8e5af005855f)
+        version: 1.6.0(patch_hash=6c8a1e0b915005f311745a1b19bf1c1c8b60001f0217baf7c4b6eb7f14d9c399)
       guacamole-lite:
         specifier: 1.2.0
         version: 1.2.0
@@ -285,8 +288,8 @@ importers:
         specifier: 0.57.0
         version: 0.57.0
       nexus-terminal:
-        specifier: file:vendor/nexus-terminal-0.0.1.tgz
-        version: file:vendor/nexus-terminal-0.0.1.tgz(@floating-ui/vue@2.0.1(vue@3.5.45(typescript@6.0.3)))(@lucide/vue@1.72.0(vue@3.5.45(typescript@6.0.3)))(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(interactjs@1.10.28)(kysely@0.29.9)(motion-v@2.12.0(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3)))(neverthrow@8.2.0)(reka-ui@2.11.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3))(zod@4.6.7)
+        specifier: file:vendor/nexus-terminal-0.0.2.tgz
+        version: file:vendor/nexus-terminal-0.0.2.tgz(@floating-ui/vue@2.0.1(vue@3.5.45(typescript@6.0.3)))(@lucide/vue@1.72.0(vue@3.5.45(typescript@6.0.3)))(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(interactjs@1.10.28)(kysely@0.29.9)(motion-v@2.12.0(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3)))(neverthrow@8.2.0)(reka-ui@2.11.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3))(zod@4.6.7)
       openid-client:
         specifier: 6.9.0
         version: 6.9.0
@@ -298,7 +301,7 @@ importers:
         version: 5.7.1
       pdfjs-dist:
         specifier: 6.5.438
-        version: 6.5.438
+        version: 6.5.438(patch_hash=e1a70e152b96c3b3e4e701f7645bdc90a7cc818048b7c569ffc8ab0b8c69350e)
       reka-ui:
         specifier: ^2.11.0
         version: 2.11.0(vue@3.5.45(typescript@6.0.3))
@@ -1747,9 +1750,9 @@ packages:
     resolution: {integrity: sha512-kOCT/1MCPAxY5iUV3wytNFUMUolzuwd/VF/1KCx7kf6CutrOsTie+84zTGTpgQycjvfLdBBdvBvFLqFD2c0wkQ==}
     engines: {node: '>=18'}
 
-  nexus-terminal@file:vendor/nexus-terminal-0.0.1.tgz:
-    resolution: {integrity: sha512-OEEar3IbHHCfEZVrf0A/nfRSmZKIkFlo5+X1eIpuzVBlE1ebkl9G5zR3QJX4wyKqOS9oh6MYFvwpyz8miV42gQ==, tarball: file:vendor/nexus-terminal-0.0.1.tgz}
-    version: 0.0.1
+  nexus-terminal@file:vendor/nexus-terminal-0.0.2.tgz:
+    resolution: {integrity: sha512-RWGeFLTxqLArpT0QPH1WPxX+RQLO6/Jmfzj1lcerrxIhLYraC7w9AjJqbfo8QKvDGQFc0N9gHg9tDZpOOCAUfg==, tarball: file:vendor/nexus-terminal-0.0.2.tgz}
+    version: 0.0.2
     engines: {node: '>=26.13.1'}
     peerDependencies:
       '@floating-ui/vue': 2.0.1
@@ -2505,7 +2508,7 @@ snapshots:
 
   '@noble/hashes@2.4.0': {}
 
-  '@novnc/novnc@1.7.0': {}
+  '@novnc/novnc@1.7.0(patch_hash=2ebf10ec2d0f400143a621b62cc0b84765f5d915431a2f7658989c5d35feeff6)': {}
 
   '@oxc-project/types@0.156.0': {}
 
@@ -3009,7 +3012,7 @@ snapshots:
 
   '@xterm/headless@6.0.0': {}
 
-  '@xterm/xterm@6.0.0': {}
+  '@xterm/xterm@6.0.0(patch_hash=f3e86b339287f60c4f83d72e07b824b169be240c457788bb05f031f890f0896c)': {}
 
   '@zip.js/zip.js@2.25.1': {}
 
@@ -3290,7 +3293,7 @@ snapshots:
     dependencies:
       is-glob: 4.0.3
 
-  guacamole-common-js@1.6.0(patch_hash=ba3345f318cf5ac78440447010199885182566d4c154db8bffff8e5af005855f): {}
+  guacamole-common-js@1.6.0(patch_hash=6c8a1e0b915005f311745a1b19bf1c1c8b60001f0217baf7c4b6eb7f14d9c399): {}
 
   guacamole-lite@1.2.0:
     dependencies:
@@ -3498,7 +3501,7 @@ snapshots:
     optionalDependencies:
       '@rollup/rollup-linux-x64-gnu': 4.68.5
 
-  nexus-terminal@file:vendor/nexus-terminal-0.0.1.tgz(@floating-ui/vue@2.0.1(vue@3.5.45(typescript@6.0.3)))(@lucide/vue@1.72.0(vue@3.5.45(typescript@6.0.3)))(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(interactjs@1.10.28)(kysely@0.29.9)(motion-v@2.12.0(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3)))(neverthrow@8.2.0)(reka-ui@2.11.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3))(zod@4.6.7):
+  nexus-terminal@file:vendor/nexus-terminal-0.0.2.tgz(@floating-ui/vue@2.0.1(vue@3.5.45(typescript@6.0.3)))(@lucide/vue@1.72.0(vue@3.5.45(typescript@6.0.3)))(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(interactjs@1.10.28)(kysely@0.29.9)(motion-v@2.12.0(@vueuse/core@15.0.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3)))(neverthrow@8.2.0)(reka-ui@2.11.0(vue@3.5.45(typescript@6.0.3)))(vue@3.5.45(typescript@6.0.3))(zod@4.6.7):
     dependencies:
       '@floating-ui/vue': 2.0.1(vue@3.5.45(typescript@6.0.3))
       '@lucide/vue': 1.72.0(vue@3.5.45(typescript@6.0.3))
@@ -3560,7 +3563,7 @@ snapshots:
 
   path-key@3.1.1: {}
 
-  pdfjs-dist@6.5.438:
+  pdfjs-dist@6.5.438(patch_hash=e1a70e152b96c3b3e4e701f7645bdc90a7cc818048b7c569ffc8ab0b8c69350e):
     optionalDependencies:
       '@napi-rs/canvas': 1.2.1
 

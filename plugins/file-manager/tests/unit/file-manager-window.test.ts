@@ -5,6 +5,7 @@ import { shallowRef } from 'vue';
 import { expect, it, vi } from 'vitest';
 import type { z } from 'zod';
 import { FileManagerWindow } from '../../src/browser/file-manager-window.js';
+import { FileManagerResume } from '../../src/browser/file-manager-resume.js';
 import { FilePreferences } from '../../src/browser/file-preferences.js';
 import type { FileManagerFile } from '../../src/browser/file-document-types.js';
 
@@ -57,7 +58,12 @@ function fixture() {
 	preferences.loaded.value = true;
 	const preview = vi.fn<(file: FileManagerFile) => boolean>().mockReturnValue(true);
 	const connections = shallowRef<ConnectionsClientApi>();
-	const window = new FileManagerWindow(ctx, view, pending.signal, preferences, preview, connections);
+	const resuming = new FileManagerResume(ctx);
+
+	const createWindow = () =>
+		new FileManagerWindow(ctx, view, pending.signal, preferences, preview, connections, resuming);
+
+	const window = createWindow();
 	const peer = {} as WebSocket;
 
 	async function connect() {
@@ -82,6 +88,7 @@ function fixture() {
 		peer,
 		connect,
 		connectSocket,
+		createWindow,
 
 		resume: () => resume?.(),
 	};
@@ -101,6 +108,35 @@ it('reattaches a live SFTP session after a background disconnect', async () => {
 		expect(f.release).not.toHaveBeenCalled();
 	} finally {
 		await f.window.dispose();
+	}
+});
+
+it('shares one resume read across windows and keeps it alive when one window closes', async () => {
+	const f = fixture();
+	const other = f.createWindow();
+	const session = { ...f.session, id: randomUUID() };
+	const pending = Promise.withResolvers<{ items: (typeof f.session)[] }>();
+	try {
+		await f.connect();
+		f.dial.mockResolvedValueOnce({ result: { ...f.opened.result, session } });
+		other.openSession('tab', session.connectionId);
+		await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+		f.sockets[1].onConnected?.(f.peer);
+		for (const socket of f.sockets) socket.onDisconnected?.(f.peer, new CloseEvent('close', { code: 1006 }));
+		f.list.mockReturnValueOnce(pending.promise);
+		const resumed = f.resume();
+		expect(f.list).toHaveBeenCalledOnce();
+		await f.window.dispose();
+		expect(f.list.mock.calls[0][0]?.aborted).toBe(false);
+		pending.resolve({ items: [session] });
+		await resumed;
+		expect(f.sockets).toHaveLength(3);
+		f.sockets[2].onConnected?.(f.peer);
+		expect(other.get('tab')).toMatchObject({ state: 'connected', session });
+		expect(f.dial).toHaveBeenCalledTimes(2);
+	} finally {
+		pending.resolve({ items: [session] });
+		await Promise.all([f.window.dispose(), other.dispose()]);
 	}
 });
 

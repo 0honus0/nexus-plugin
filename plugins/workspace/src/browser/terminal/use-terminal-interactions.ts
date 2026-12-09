@@ -22,7 +22,7 @@ export function useTerminalInteractions(options: {
 	report(code: string): void;
 }) {
 	const size = ref(options.fontSize?.() ?? defaultTerminalFontSize),
-		menu = ref<Point>(),
+		menu = ref(false),
 		selected = ref(false);
 	const selection = new TerminalSelection(options.terminal, () => options.frame.value);
 	const { copy: writeClipboard } = useClipboard({ legacy: true });
@@ -59,15 +59,14 @@ export function useTerminalInteractions(options: {
 	}
 
 	function close(clear = true) {
-		menu.value = undefined;
+		menu.value = false;
 		if (clear) selection.clear();
 		restoreKeyboard();
 	}
 
 	function showMenu() {
-		const box = options.frame.value?.getBoundingClientRect();
-		if (!box) return;
-		menu.value = { x: box.width / 2, y: Math.min(40, box.height / 2) };
+		if (!options.frame.value) return;
+		menu.value = true;
 		selected.value = !!options.terminal()?.hasSelection();
 	}
 
@@ -109,7 +108,7 @@ export function useTerminalInteractions(options: {
 
 		onChange(size) {
 			selection.clear();
-			menu.value = undefined;
+			menu.value = false;
 			options.onFontSizeChange?.(size);
 			options.resize();
 		},
@@ -224,7 +223,7 @@ export function useTerminalInteractions(options: {
 		event.preventDefault();
 		event.stopPropagation();
 		suppressKeyboard();
-		menu.value = undefined;
+		menu.value = false;
 		const element = event.currentTarget as HTMLElement;
 		drag = {
 			pointer: event.pointerId,

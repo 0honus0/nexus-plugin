@@ -6,7 +6,13 @@ import { readSftpFile, writeSftpFile } from './workspace-sftp-streams';
 import type { TransferProgress } from './workspace-transfers';
 import type { SFTPWrapper } from 'ssh2';
 import { WorkspaceError } from './workspace-error';
-import { isDirectoryChild, isSftpClosed, resolveSftpEntries, runSftpBatches } from './workspace-sftp-directory';
+import {
+	confirmedSftpStatus,
+	isDirectoryChild,
+	isSftpClosed,
+	resolveSftpEntries,
+	runSftpBatches,
+} from './workspace-sftp-directory';
 
 /** Every transport writes a private stage. Verify before publishing; only confirmed pre-dispatch failures may relay. */
 export async function transferWorkspaceFiles(
@@ -125,8 +131,7 @@ export async function transferWorkspaceFiles(
 		try {
 			await rename(from, to);
 		} catch (cause) {
-			if (!isSftpClosed(destination) && typeof (cause as { code?: unknown } | null)?.code === 'number')
-				throw cause;
+			if (confirmedSftpStatus(destination, cause) !== undefined) throw cause;
 			// The server may already have moved the previous destination into the stage.
 			preserveStage = true;
 			throw new WorkspaceError('WORKSPACE_TRANSFER_UNKNOWN', 409);
@@ -331,7 +336,7 @@ async function renameWorkspaceFiles(
 		return true;
 	} catch (cause) {
 		const code = (cause as { code?: unknown } | null)?.code;
-		if (pending && (isSftpClosed(sftp) || (typeof code !== 'number' && code !== 'EXDEV')))
+		if (pending && (isSftpClosed(sftp) || (code !== 'EXDEV' && confirmedSftpStatus(sftp, cause) === undefined)))
 			throw new WorkspaceError('WORKSPACE_TRANSFER_UNKNOWN', 409);
 		try {
 			for (const { from, to, attrs } of moved.reverse()) {

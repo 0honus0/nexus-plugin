@@ -988,6 +988,7 @@
 		--workspace-file-columns: 6;
 	}
 	.workspace-files:not([data-files-only]) .workspace-file-tools > :deep(.ui-button) {
+		--ui-button-border: var(--workspace-panel-edge);
 		inline-size: 100%;
 		min-inline-size: 0;
 	}

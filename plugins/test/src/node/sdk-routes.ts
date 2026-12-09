@@ -53,6 +53,24 @@ export function registerSdkRoutes(context: PluginContextApi): void {
 	app.http.register([
 		binary,
 		{
+			method: 'delete',
+			path: '/empty',
+			input: EmptySchema,
+			output: EmptySchema,
+			status: 204,
+
+			handler: () => ({}),
+		},
+		{
+			method: 'post',
+			path: '/reset-content',
+			input: EmptySchema,
+			output: EmptySchema,
+			status: 205,
+
+			handler: () => ({}),
+		},
+		{
 			method: 'head',
 			path: '/binary',
 			input: EmptySchema,

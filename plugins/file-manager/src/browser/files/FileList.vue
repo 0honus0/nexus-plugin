@@ -425,6 +425,7 @@
 		column-gap: var(--file-column-gap);
 		width: 100%;
 		border: 0;
+		border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 70%, transparent);
 		background: transparent;
 		color: var(--ui-text);
 		font: inherit;
@@ -605,7 +606,6 @@
 	}
 	.workspace-file-viewport:is([data-files-only], :not([data-file-layout='compact'])) .workspace-file-row {
 		padding-inline: calc(var(--file-cell-padding) / var(--workspace-file-scale, 1));
-		border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 70%, transparent);
 		border-radius: 0;
 	}
 	[data-file-layout='full'] .workspace-file-column-resizer {

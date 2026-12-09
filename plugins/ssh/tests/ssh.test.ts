@@ -366,6 +366,24 @@ it('consumer cancel only closes its connection and rejects a pending channel', {
 	await assert.rejects(ssh.connect({ ...options(), signal: consumer.signal }), { code: 'SSH_OPERATION_CANCELLED' });
 });
 
+it('reports rejected async state observers without waiting for them to close the connection', async () => {
+	const connection = await ssh.connect(options());
+	const listener = Promise.withResolvers<void>();
+	const states: string[] = [];
+	connection.onStateChange(({ state }) => {
+		states.push(state);
+		if (state === 'closing') return listener.promise;
+	});
+	const closed = connection.close();
+	assert.deepEqual(states, ['closing']);
+	await closed;
+	listener.reject(new Error('async-listener-secret'));
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.deepEqual(states, ['closing', 'closed']);
+	assert.equal(logs.filter(({ code }) => code === 'SSH_STATE_LISTENER_FAILED').length, 1);
+	assert.doesNotMatch(JSON.stringify(logs), /async-listener-secret/u);
+});
+
 it('discards a host verification answer after the consumer cancels', { timeout: 8000 }, async () => {
 	const consumer = new AbortController();
 	const verifying = Promise.withResolvers<(accepted: boolean) => void>();
@@ -385,6 +403,30 @@ it('discards a host verification answer after the consumer cancels', { timeout: 
 	await pending;
 	answer(true);
 });
+
+it(
+	'settles a pending SFTP channel when its peer disconnects and keeps the other transport usable',
+	{ timeout: 8000 },
+	async () => {
+		const first = await ssh.connect(options());
+		const [peer] = peers;
+		assert.ok(peer);
+		const second = await ssh.connect(options());
+		const shell = await first.shell();
+		const shellClosed = once(shell.resume(), 'close');
+		const entered = Promise.withResolvers<void>();
+		onSession = entered.resolve;
+		holdChannel = true;
+		const pending = assert.rejects(first.sftp(), { code: 'SSH_CONNECTION_CLOSED' });
+		await entered.promise;
+		peer.end();
+		await Promise.all([pending, shellClosed]);
+		await first.close();
+		assert.deepEqual(first.getState(), { state: 'closed' });
+		holdChannel = false;
+		assert.equal((await readExec(await second.exec('still open'))).stdout, 'output:still open');
+	},
+);
 
 it('observes remote disconnect and preserves socket errors as causes', { timeout: 8000 }, async () => {
 	const connection = await ssh.connect(options());

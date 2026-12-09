@@ -160,6 +160,34 @@ it(
 );
 
 it(
+	'keeps both versions when a folder overwrite loses the acknowledgement for moving the original',
+	async () => {
+		await using resources = new AsyncDisposableStack();
+		const { sftp, destination } = await sftpFixture(resources);
+		await mkdir(join(destination, 'tree'));
+		await writeFile(join(destination, 'tree/file.txt'), 'original');
+		const rename = sftp.rename.bind(sftp);
+		sftp.rename = (from, to, callback) => {
+			rename(from, to, (cause) => {
+				const lost = !cause && from === '/destination/tree/file.txt';
+				callback?.(lost ? Object.assign(new Error('Lost SFTP reply'), { code: 'ECONNRESET' }) : cause);
+			});
+		};
+		const form = treeForm(
+			[{ path: 'tree' }, { path: 'tree/file.txt', file: new File(['replacement'], 'file.txt') }],
+			new Set(['tree/file.txt']),
+		);
+		const outcome = await upload(sftp, form).catch((cause: unknown) => cause);
+		const stage = (await readdir(destination)).find((name) => name.startsWith('.nexus-upload-'));
+		expect(stage).toBeDefined();
+		expect(await readFile(join(destination, stage!, 'previous-0'), 'utf8')).toBe('original');
+		expect(await readFile(join(destination, stage!, 'data/tree/file.txt'), 'utf8')).toBe('replacement');
+		expect(outcome).toMatchObject({ code: 'WORKSPACE_TRANSFER_UNKNOWN' });
+	},
+	sftpTimeout,
+);
+
+it(
 	'rejects traversal, malformed trees and symlink conflicts before publishing anything',
 	async () => {
 		await using resources = new AsyncDisposableStack();

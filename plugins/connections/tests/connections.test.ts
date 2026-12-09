@@ -342,6 +342,7 @@ test(
 			.parse(await host.json(backupPath + '/preview', { password, file }));
 		assert.ok(preview.tables.some(({ table, rows }) => table === 'credential_references' && rows === 1));
 		assert.ok(preview.tables.some(({ table, rows }) => table === 'connections' && rows === 3));
+		assert.ok(preview.tables.some(({ table }) => table === 'connection_ssh_target_keys'));
 		const beforeRestore = ConnectionCatalogSchema.parse(await host.json(base + '/catalog'));
 		assert.ok(!beforeRestore.connections.some(({ id }) => id === ssh.id));
 		const { id: restoreId } = z

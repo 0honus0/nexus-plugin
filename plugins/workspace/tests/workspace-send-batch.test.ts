@@ -228,6 +228,8 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 	await vi.waitFor(async () =>
 		expect(await readFile(join(source, 'occupied-a.txt'), 'utf8')).toBe('overwrite next batch'),
 	);
+	await center.getByRole('button', { name: 'Collapse', exact: true }).click();
+	await browserExpect(center).toHaveCount(0);
 
 	async function enqueue(file: string, names: string[]) {
 		const result = (await host.json(
@@ -244,13 +246,22 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 		return result.tasks.map(({ id }) => id);
 	}
 
-	const batchA = await enqueue('stop-a.txt', ['First saved host', 'Second saved host']);
+	await workspace.getByRole('button', { name: 'stop-a.txt', exact: true }).click({ button: 'right' });
+	await page.getByRole('menuitem', { name: 'Send to server', exact: true }).click();
+	for (const name of ['First saved host', 'Second saved host'])
+		await send.getByRole('checkbox', { name, exact: true }).check();
+	await send.getByRole('textbox', { name: 'Shared directory' }).fill('/out');
+	await send.getByRole('combobox', { name: 'Transfer method' }).click();
+	await page.getByRole('option', { name: 'SFTP', exact: true }).click();
+	const acceptedA = page.waitForResponse((item) => item.url().endsWith('/files/send'));
+	await send.getByRole('button', { name: 'Send to 2', exact: true }).click();
+	const startedA = await acceptedA;
+	expect(startedA.status(), await startedA.text()).toBe(202);
+	const batchA = ((await startedA.json()) as { tasks: { id: string }[] }).tasks.map(({ id }) => id);
 	const batchB = await enqueue('stop-b.txt', ['First saved host']);
 	try {
 		await vi.waitFor(() => expect(blocked).toBeGreaterThanOrEqual(3), { timeout: 12_000 });
-		await browserExpect(center).toBeVisible();
-		await center.getByRole('tab', { name: 'Active', exact: true }).click();
-		await center.getByRole('button', { name: 'stop-a.txt', exact: true }).click();
+		await browserExpect(details).toBeVisible();
 		const cancel = page.getByRole('dialog', { name: 'Cancel transfer?', exact: true });
 		const member = results.getByRole('button', { name: 'Cancel transfer · First saved host', exact: true });
 		const cancelOne = page.waitForRequest((item) => item.url().endsWith('/transfers/cancel'));
@@ -265,6 +276,7 @@ it('sends to saved targets without workspace tabs, verifies each SSH host, and a
 		await cancelAll.click();
 		await cancel.getByRole('button', { name: 'Cancel transfer', exact: true }).click();
 		expect((await cancelGroups).postDataJSON().ids.sort()).toEqual([batchA[1], batchB[0]].sort());
+		await browserExpect(center).toBeVisible();
 		await browserExpect(cancelAll).toBeDisabled();
 		releaseReads.resolve();
 		await center.getByRole('tab', { name: 'History', exact: true }).click();

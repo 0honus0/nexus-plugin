@@ -186,7 +186,6 @@ export function useWorkspaceLayout(props: {
 			id,
 			component: id,
 			title: props.i18n.t(id),
-			renderer: 'always',
 			...paneSizes[id],
 			...(position?.width
 				? { initialWidth: Math.max(paneSizes[id].minimumWidth, dock.width * position.width) }

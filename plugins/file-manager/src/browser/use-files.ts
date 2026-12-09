@@ -35,6 +35,7 @@ export function useFiles(
 	let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
 	let rejectedPrefetchTarget: string | undefined;
 	let prefetchRevision = 0;
+	let readNotice: AbortController | undefined;
 	const transfers = useWorkspaceTransfers();
 	const busy = computed(() => mutating.value);
 	const showDirectoryLoading = computed(
@@ -87,6 +88,7 @@ export function useFiles(
 	}
 
 	function invalidate(): void {
+		clearReadNotice();
 		cancelPrefetch();
 		rejectedPrefetchTarget = undefined;
 		directoryCache.invalidate();
@@ -96,11 +98,17 @@ export function useFiles(
 		loadingOrigin.value = undefined;
 	}
 
+	function clearReadNotice(): void {
+		readNotice?.abort();
+		readNotice = undefined;
+	}
+
 	async function navigate(
 		remote: string,
 		origin: 'navigation' | 'terminal' | 'background' = 'navigation',
 		recover = false,
 	) {
+		clearReadNotice();
 		cancelPrefetch(remote);
 		const current = ++revision;
 		requestedPath.value = remote;
@@ -138,7 +146,18 @@ export function useFiles(
 		} catch (cause) {
 			if (current !== revision || signal.aborted) return;
 			requestedPath.value = path.value;
-			if (origin !== 'background' || enabled()) client.report(cause);
+			if (enabled() && connected()) {
+				const notice = new AbortController();
+				readNotice = notice;
+				const retrySignal = AbortSignal.any([signal, notice.signal]);
+				client.report(cause, {
+					signal: retrySignal,
+
+					async run() {
+						if (!retrySignal.aborted && enabled() && connected()) await navigate(remote, origin, recover);
+					},
+				});
+			} else if (origin !== 'background') client.report(cause);
 		} finally {
 			if (current === revision) {
 				loading.value = false;
@@ -224,7 +243,10 @@ export function useFiles(
 		[enabled, connected, shared.revision],
 		([active, online, current], [, wasOnline, previous]) => {
 			if ((wasOnline && !online) || (previous !== undefined && current !== previous)) invalidate();
-			if (!active) cancelPrefetch();
+			if (!active) {
+				clearReadNotice();
+				cancelPrefetch();
+			}
 			// The first directory read opens the SFTP channel, even while the panel is hidden.
 			if (online && (active || !wasOnline) && !signal.aborted && appliedRevision !== current && !loading.value)
 				void navigate(requestedPath.value, 'background', true);

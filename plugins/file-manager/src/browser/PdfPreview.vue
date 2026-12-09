@@ -110,7 +110,10 @@
 					setScale((scale.value * distance) / previous, origin, [x, y]);
 				},
 
-				onPanning: (x: number, y: number) => viewer?.panBy(x, y),
+				onPanning: (x: number, y: number) => {
+					const { scaleX, scaleY } = scrollGeometry(container);
+					viewer?.panBy(x * scaleX, y * scaleY);
+				},
 			});
 			GlobalWorkerOptions.workerSrc = new URL('pdf.wasm.worker.mjs', import.meta.url).href;
 			task = getDocument({
@@ -307,8 +310,25 @@
 		else position.value = { ...position.value, outline: !position.value.outline };
 	}
 
+	function scrollGeometry(container: HTMLElement) {
+		const { left, top, width, height } = container.getBoundingClientRect();
+		return {
+			left,
+			top,
+			scaleX: width ? container.offsetWidth / width : 1,
+			scaleY: height ? container.offsetHeight / height : 1,
+		};
+	}
+
 	function setScale(value: number, origin?: number[], pan?: number[]) {
 		if (!viewer || !pageCount.value) return;
+		if (origin) {
+			// PDF.js subtracts layout offsets before updating the scroll position.
+			const { left, top, scaleX, scaleY } = scrollGeometry(viewer.container);
+			const [offsetTop, offsetLeft] = viewer.containerTopLeft;
+			origin = [offsetLeft + (origin[0] - left) * scaleX, offsetTop + (origin[1] - top) * scaleY];
+			if (pan) pan = [pan[0] * scaleX, pan[1] * scaleY];
+		}
 		const target = Math.max(0.1, Math.min(4, value));
 		viewer.updateScale({
 			scaleFactor: target / viewer.currentScale,

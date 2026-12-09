@@ -497,6 +497,7 @@ test(
 		const sockets: URL[] = [];
 		let stateSocket: WebSocketRoute | undefined;
 		let delayRuntime = false;
+		const runtimePaused = Promise.withResolvers<void>();
 		const restoreRuntime = Promise.withResolvers<void>();
 		resources.defer(restoreRuntime.resolve);
 		await page.routeWebSocket('**/api/state/ws', (socket) => {
@@ -504,8 +505,10 @@ test(
 			const server = socket.connectToServer();
 			if (!delayRuntime) return;
 			server.onMessage(async (message) => {
-				if (typeof message === 'string' && JSON.parse(message).topic?.name === 'plugin.runtime')
+				if (typeof message === 'string' && JSON.parse(message).topic?.name === 'plugin.runtime') {
+					runtimePaused.resolve();
 					await restoreRuntime.promise;
+				}
 				socket.send(message);
 			});
 		});
@@ -613,11 +616,15 @@ test(
 		await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
 		await stateSocket.close({ code: 4002 });
 		await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow')));
-		await expect(workspace.getByRole('status', { name: 'Restoring the connection service…' })).toBeVisible();
-		await expect(workspace.getByText('The connection service is temporarily unavailable.')).toHaveCount(0);
-		restoreRuntime.resolve();
-		await workspace.getByRole('button', { name: 'Terminal SSH', exact: true }).click();
-		await expect(trust).toBeVisible();
+		await runtimePaused.promise;
+		try {
+			await expect(workspace.getByRole('status', { name: 'Restoring the connection service…' })).toHaveCount(0);
+			await expect(workspace.getByText('The connection service is temporarily unavailable.')).toHaveCount(0);
+			await workspace.getByRole('button', { name: 'Terminal SSH', exact: true }).click();
+			await expect(trust).toBeVisible();
+		} finally {
+			restoreRuntime.resolve();
+		}
 		await expect.poll(() => terminalModules.has('SessionPane')).toBe(true);
 		const beforeOpening = fileSessionRequests;
 		const allowFileSession = Promise.withResolvers<void>();
@@ -634,7 +641,9 @@ test(
 		);
 		await trust.click();
 		await openingFiles;
-		await expect(workspace.locator('.xterm')).toBeVisible();
+		const xterm = workspace.locator('.xterm');
+		await expect(xterm).toBeVisible();
+		await expect(xterm).toHaveCSS('padding', '8px 10px');
 		await expect(workspace.getByRole('tab', { name: 'Terminal SSH' })).toHaveAttribute(
 			'aria-description',
 			'Connected',

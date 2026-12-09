@@ -13,8 +13,10 @@ import { WorkspaceError } from './workspace-error';
 import { transferWorkspaceFiles, removeWorkspaceTree, optionalStat } from './workspace-file-transfer';
 import type { FileTransfer } from '../shared/workspace-file-operation-types';
 import {
+	confirmedSftpStatus,
 	isDirectoryChild,
 	isSftpClosed,
+	publishSftpRename,
 	resolveSftpEntries,
 	runSftpBatches,
 	visitSftpDirectory,
@@ -101,11 +103,13 @@ export class WorkspaceFiles {
 			try {
 				await promisify(sftp.ext_openssh_rename.bind(sftp))(temporary, path);
 			} catch (cause) {
+				const status = confirmedSftpStatus(sftp, cause);
 				if (
-					(cause as { code?: number }).code === 8 ||
+					status === 8 ||
 					(cause instanceof Error && cause.message === 'Server does not support this extended request')
 				)
 					throw new WorkspaceError('WORKSPACE_ATOMIC_SAVE_UNAVAILABLE', 501);
+				if (status === undefined) throw new WorkspaceError('WORKSPACE_TRANSFER_UNKNOWN', 409);
 				throw cause;
 			}
 		});
@@ -387,6 +391,7 @@ export class WorkspaceFiles {
 				progress?.update({ state: 'committing' });
 				if (expectedHash) {
 					await this.#publishEdit(sftp, path, temporary, expectedHash, signal);
+					published = true;
 					return;
 				}
 				if (overwrite) {
@@ -394,30 +399,38 @@ export class WorkspaceFiles {
 						const attrs = await promisify(sftp.lstat.bind(sftp))(path);
 						if (attrs.isDirectory()) throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
 						signal.throwIfAborted();
-						await promisify(sftp.rename.bind(sftp))(path, backup);
+						await publishSftpRename(sftp, path, backup);
 						previous = true;
 					} catch (cause) {
-						if ((cause as { code?: number }).code !== 2) throw cause;
+						if (confirmedSftpStatus(sftp, cause) !== 2) throw cause;
 					}
 				}
-				try {
-					signal.throwIfAborted();
-					await promisify(sftp.rename.bind(sftp))(temporary, path);
-					published = true;
-				} catch (cause) {
-					if (previous) {
-						try {
-							await promisify(sftp.rename.bind(sftp))(backup, path);
-						} catch {
-							preserve = true;
-							throw new WorkspaceError('WORKSPACE_TRANSFER_ROLLBACK_FAILED', 409);
-						}
+				signal.throwIfAborted();
+				await publishSftpRename(sftp, temporary, path);
+				published = true;
+			} catch (cause) {
+				if (cause instanceof WorkspaceError && cause.code === 'WORKSPACE_TRANSFER_UNKNOWN') {
+					preserve = true;
+				} else if (previous) {
+					try {
+						await publishSftpRename(sftp, backup, path);
+					} catch {
+						preserve = true;
+						throw new WorkspaceError('WORKSPACE_TRANSFER_ROLLBACK_FAILED', 409);
 					}
-					throw cause;
 				}
+				throw cause;
 			} finally {
-				if (!preserve) await promisify(sftp.unlink.bind(sftp))(temporary).catch(() => {});
-				if (previous && published) await promisify(sftp.unlink.bind(sftp))(backup);
+				if (!isSftpClosed(sftp)) {
+					const unlink = promisify(sftp.unlink.bind(sftp));
+					if (!preserve && !published) await unlink(temporary).catch(() => {});
+					if (previous && published) {
+						await unlink(backup).catch((cause: unknown) => {
+							if (confirmedSftpStatus(sftp, cause) !== 2)
+								throw new WorkspaceError('WORKSPACE_TRANSFER_UNKNOWN', 409);
+						});
+					}
+				}
 			}
 		});
 	}

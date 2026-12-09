@@ -15,7 +15,6 @@
 		class="workspace-terminal-selection-tools"
 		role="toolbar"
 		:aria-label="i18n.t('selection.title')"
-		:style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
 		@pointerdown.stop.prevent
 	>
 		<UiButton
@@ -55,6 +54,8 @@
 <style scoped>
 	.workspace-terminal-selection-tools {
 		position: absolute;
+		left: 50%;
+		top: min(40px, 50%);
 		transform: translateX(-50%);
 		z-index: 4;
 		display: flex;

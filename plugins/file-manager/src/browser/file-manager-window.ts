@@ -14,15 +14,11 @@ import {
 import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
 import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 import type { HostConfirmation } from '../../../../shared/browser/connections/connection-view-types.js';
+import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
 import { useI18n } from 'vue-i18n';
 import { z } from 'zod';
 import { FileManagerI18n } from './file-manager-i18n.js';
-import {
-	FileSessionListSchema,
-	OpenFileSessionResultSchema,
-	type FileHostTrust,
-	type FileSessionInfo,
-} from '../shared/file-session-types.js';
+import { OpenFileSessionResultSchema, type FileHostTrust, type FileSessionInfo } from '../shared/file-session-types.js';
 import type { FileManagerOpenFile } from './file-document-types.js';
 import type { FileEntry } from '../shared/workspace-file-types.js';
 import type { FileManagerWindowApi, FileTerminalDirectoryApi } from './file-manager-api.js';
@@ -32,6 +28,7 @@ import { WorkspacePreviewFile } from './files/workspace-preview-file.js';
 import { WorkspaceTransfers, workspaceTransfersKey } from './transfers/workspace-transfers.js';
 import { filePreferencesKey, type FilePreferences } from './file-preferences.js';
 import { acceptWorkspaceHost } from './workspace-host-trust.js';
+import type { FileManagerResume } from './file-manager-resume.js';
 
 const FileManagerPanel = defineAsyncComponent(() => import('./FileManagerPanel.vue'));
 
@@ -61,7 +58,6 @@ export class FileManagerWindow implements FileManagerWindowApi {
 	readonly #transfers: WorkspaceTransfers;
 	readonly #files: WorkspaceFilesState;
 	#disposal?: Promise<void>;
-	#resumeRead?: AbortController;
 	readonly panel;
 	readonly transferCenter;
 	readonly activeTransfers;
@@ -76,6 +72,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		preferences: FilePreferences,
 		private readonly openPreview: FileManagerOpenFile,
 		private readonly connections: Readonly<Ref<ConnectionsClientApi | undefined>>,
+		resume: FileManagerResume,
 	) {
 		this.#signal = AbortSignal.any([context.signal, view.signal, ownerSignal, this.#lifetime.signal]);
 		this.#signal.throwIfAborted();
@@ -89,7 +86,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			computed(() => connections.value?.catalog.value.connections ?? []),
 		);
 		this.#transfers = new WorkspaceTransfers(context, this.#signal, this.#files.changed);
-		context.app.lifecycle.onResume(this.#resume, this.#signal);
+		resume.track(this, this.#signal);
 		this.activeTransfers = computed(() => this.#transfers.active.value.length);
 		this.transfersOpen = computed(() => this.#transfers.open.value);
 		this.confirmDeletion = computed(() => preferences.confirmDeletion.value);
@@ -206,25 +203,19 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		if (this.#entries.get(id) === entry) this.#open(id, entry);
 	}
 
-	readonly #resume = async (): Promise<void> => {
-		if (this.#signal.aborted) return;
-		this.#resumeRead?.abort();
-		this.#resumeRead = undefined;
+	async resume(readSessions: () => Promise<ReadonlySet<string>>, round: AbortSignal): Promise<void> {
+		const signal = AbortSignal.any([this.#signal, round]);
+		if (signal.aborted) return;
 		const candidates = [...this.#entries].flatMap(([id, entry]) =>
 			entry.purpose === 'tab' && entry.session && (entry.state === 'connected' || entry.state === 'disconnected')
 				? [{ id, entry, session: entry.session }]
 				: [],
 		);
 		if (!candidates.length) return;
-		const read = new AbortController();
-		this.#resumeRead = read;
-		const signal = AbortSignal.any([this.#signal, read.signal]);
-		const client = new WorkspaceClient(this.context, signal);
 		try {
-			const { items } = await client.request('sessions', 'GET', undefined, FileSessionListSchema);
+			const live = await waitForSharedRead(readSessions(), signal);
 			const { foreground, online } = this.context.app.lifecycle.state.value;
 			if (signal.aborted || !foreground || !online) return;
-			const live = new Set(items.map(({ id }) => id));
 			let refresh = false;
 			const reopening: Promise<void>[] = [];
 			for (const { id, entry, session } of candidates) {
@@ -239,10 +230,8 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			await Promise.all(reopening);
 		} catch (cause) {
 			if (!signal.aborted) throw cause;
-		} finally {
-			if (this.#resumeRead === read) this.#resumeRead = undefined;
 		}
-	};
+	}
 
 	openFile(ownerId: string, sessionId: string, file: FileEntry, mode: 'reuse' | 'new'): boolean {
 		const entry = this.#entries.get(ownerId);

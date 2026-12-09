@@ -3,10 +3,17 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import type { SFTPWrapper } from 'ssh2';
 import { WorkspaceError } from './workspace-error';
+import { isSftpClosed } from './workspace-sftp-directory';
 
 // 32 × 64 KiB bounds memory to 2 MiB per direction. Public SFTP requests only.
 const CHUNK = 64 * 1024;
 const CONCURRENCY = 32;
+
+async function closeHandle(sftp: SFTPWrapper, handle: Buffer): Promise<boolean> {
+	if (isSftpClosed(sftp)) return false;
+	await promisify(sftp.close.bind(sftp))(handle);
+	return true;
+}
 
 export function readSftpFile(
 	sftp: SFTPWrapper,
@@ -18,6 +25,7 @@ export function readSftpFile(
 		signal.throwIfAborted();
 		const handle = await promisify(sftp.open.bind(sftp))(path, 'r');
 		const reads: Promise<PromiseSettledResult<Buffer>>[] = [];
+		let closed: boolean;
 		try {
 			const attrs = await promisify(sftp.fstat.bind(sftp))(handle);
 			const end = Math.min(options.end ?? attrs.size - 1, attrs.size - 1);
@@ -67,8 +75,9 @@ export function readSftpFile(
 		} finally {
 			// Neither cancellation nor a failed read may close a handle with requests in flight.
 			await Promise.allSettled(reads);
-			await promisify(sftp.close.bind(sftp))(handle);
+			closed = await closeHandle(sftp, handle);
 		}
+		if (!closed) throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
 	}
 
 	return Readable.from(chunks(), { objectMode: false, highWaterMark: CHUNK });
@@ -90,6 +99,7 @@ export async function writeSftpFile(
 	let position = 0,
 		confirmed = 0,
 		failure: unknown;
+	let closed: boolean;
 
 	// 文件打开期间也可能取消；Node 同时处理已经取消的信号和后续取消。
 	addAbortSignal(signal, source);
@@ -139,8 +149,9 @@ export async function writeSftpFile(
 			throw new WorkspaceError('WORKSPACE_TRANSFER_SIZE_MISMATCH', 409);
 	} finally {
 		await Promise.allSettled(pending);
-		await promisify(sftp.close.bind(sftp))(handle);
+		closed = await closeHandle(sftp, handle);
 	}
+	if (!closed) throw new WorkspaceError('WORKSPACE_SESSION_DISCONNECTED', 409);
 	return confirmed;
 }
 

@@ -125,8 +125,9 @@ export class VncDesktop implements NativeRemoteDesktopPeer {
 					(clientX, clientY) => {
 						if (!this.fullscreenPointer || this.touchMode !== 'touchpad') return;
 						const rect = this.element.getBoundingClientRect();
-						this.fullscreenPointer.style.left = `${clientX - rect.left}px`;
-						this.fullscreenPointer.style.top = `${clientY - rect.top}px`;
+						if (!rect.width || !rect.height) return;
+						this.fullscreenPointer.style.left = `${((clientX - rect.left) / rect.width) * 100}%`;
+						this.fullscreenPointer.style.top = `${((clientY - rect.top) / rect.height) * 100}%`;
 						if (!this.fullscreenPointer.parentElement) this.element.append(this.fullscreenPointer);
 					},
 					(event) => {

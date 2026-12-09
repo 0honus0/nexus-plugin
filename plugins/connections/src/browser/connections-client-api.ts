@@ -193,7 +193,6 @@ export class ConnectionsClient implements ConnectionsClientApi {
 			...this.#catalog.value,
 			connections: [...this.#catalog.value.connections.filter(({ id }) => id !== created.id), created],
 		};
-		this.#loaded.value = true;
 		void this.refresh().catch((cause) => this.report(cause, undefined, false));
 		return created;
 	}

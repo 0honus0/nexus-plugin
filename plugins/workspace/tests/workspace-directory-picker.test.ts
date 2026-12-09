@@ -130,6 +130,21 @@ it('keeps the destination list bounded and reaches folders by keyboard and touch
 
 	// The send dialog must browse the destination session, while the source stays selected.
 	const target = await startWorkspaceSsh(resources, directory);
+	const removed = (await host.json(
+		path('connections') + '/connections',
+		{
+			connection: {
+				name: 'Removed destination',
+				host: 'sdk-repository.test',
+				port: target.port,
+				type: 'ssh',
+				credentialId: credential.id,
+				tags: [],
+			},
+		},
+		'POST',
+		201,
+	)) as { id: string };
 	await host.json(
 		path('connections') + '/connections',
 		{
@@ -154,6 +169,12 @@ it('keeps the destination list bounded and reaches folders by keyboard and touch
 	await browserExpect(send.getByRole('textbox', { name: 'Shared directory', exact: true })).toHaveCount(0);
 	const initialHeight = (await send.boundingBox())!.height;
 	await send.getByRole('checkbox', { name: 'Transfer destination', exact: true }).check();
+	const removedTarget = send.getByRole('checkbox', { name: 'Removed destination', exact: true });
+	await removedTarget.check();
+	await browserExpect(send.getByRole('button', { name: 'Send to 2', exact: true })).toBeEnabled();
+	const deleted = await host.request(path('connections') + '/connections/' + removed.id, { method: 'DELETE' });
+	expect(deleted.status, await deleted.text()).toBe(204);
+	await browserExpect(removedTarget).toHaveCount(0);
 	await browserExpect(send.getByRole('button', { name: 'Send to 1', exact: true })).toBeEnabled();
 	await send.getByRole('tab', { name: 'Directories', exact: true }).click();
 	const sharedDirectory = send.getByRole('textbox', { name: 'Shared directory', exact: true });

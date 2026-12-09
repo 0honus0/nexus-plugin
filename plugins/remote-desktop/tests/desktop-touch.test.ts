@@ -75,6 +75,14 @@ test('touchpad moves relatively, scrolls, right-clicks and releases a drag on mo
 			gestures.send('touchstart', [[80, 72]]);
 			gestures.send('touchend', []);
 			const direct = events.splice(0);
+
+			surface.style.transformOrigin = 'top left';
+			surface.style.transform = 'scale(0.5, 0.75)';
+			gestures.send('touchstart', [[92, 90]]);
+			surface.style.transform = 'none';
+			gestures.send('touchend', []);
+			const restored = events.splice(0);
+
 			touch.close();
 			gestures.send('touchstart', [[80, 72]]);
 			gestures.send('touchend', []);
@@ -85,6 +93,7 @@ test('touchpad moves relatively, scrolls, right-clicks and releases a drag on mo
 				click,
 				interrupted,
 				direct,
+				restored,
 				afterClose: events,
 				touchAction: surface.style.touchAction,
 			};
@@ -118,6 +127,11 @@ test('touchpad moves relatively, scrolls, right-clicks and releases a drag on mo
 				['mousemove', 80, 72, 0, 0],
 				['mousedown', 80, 72, 0, 1],
 				['mouseup', 80, 72, 0, 0],
+			],
+			restored: [
+				['mousemove', 92, 90, 0, 0],
+				['mousedown', 144, 100, 0, 1],
+				['mouseup', 144, 100, 0, 0],
 			],
 			afterClose: [],
 			touchAction: '',

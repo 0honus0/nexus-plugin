@@ -1,1 +1,1 @@
-export function waitForSharedRead(reading: Promise<void>, signal?: AbortSignal): Promise<void>;
+export function waitForSharedRead<Value>(reading: Promise<Value>, signal?: AbortSignal): Promise<Value>;

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { FileEntrySchema } from '../shared/workspace-file-types';
-import { PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
+import { PluginHttpError, type PluginBrowserLogInput, type PluginContextApi } from 'nexus-terminal/browser';
 import { describeWorkspaceError } from './workspace-error.js';
 
 export function isHttpRequestCanceled(cause: unknown): boolean {
@@ -61,10 +61,10 @@ export class WorkspaceClient {
 		return response;
 	}
 
-	readonly report = (cause: unknown) => {
+	readonly report = (cause: unknown, retry?: PluginBrowserLogInput['retry']) => {
 		if (this.signal.aborted || isHttpRequestCanceled(cause)) return;
 		const error = describeWorkspaceError(cause, 'request', 'WORKSPACE_OPERATION_FAILED');
 		const code = typeof error.code === 'string' ? error.code : 'WORKSPACE_OPERATION_FAILED';
-		this.ctx.app.log.report({ level: 'error', code, userVisible: true });
+		this.ctx.app.log.report({ level: 'error', code, userVisible: true, ...(retry && { retry }) });
 	};
 }

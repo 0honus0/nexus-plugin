@@ -198,3 +198,33 @@ it('ignores a terminal directory result after disconnect', async () => {
 		f.scope.stop();
 	}
 });
+
+it('retries the failed directory from its notice and expires the notice after navigation', async () => {
+	const f = fixture();
+	try {
+		f.json.mockResolvedValueOnce({ path: '/home', entries: [] });
+		f.online.value = true;
+		await vi.waitFor(() => expect(f.files.loaded.value).toBe(true));
+		f.json.mockRejectedValueOnce(new Error('directory read failed'));
+		await f.files.load('/target');
+		expect(f.files.path.value).toBe('/home');
+		const { retry } = f.report.mock.calls[0][0];
+		expect(retry.signal.aborted).toBe(false);
+		f.json.mockResolvedValueOnce({ path: '/target', entries: [] });
+		await retry.run();
+		expect(f.files.path.value).toBe('/target');
+		expect(f.json.mock.calls[2][0]).toBe('sessions/test/directory?path=%2Ftarget');
+
+		f.json.mockRejectedValueOnce(new Error('directory read failed'));
+		await f.files.load('/old');
+		const previous = f.report.mock.calls[1][0].retry;
+		f.json.mockResolvedValueOnce({ path: '/new', entries: [] });
+		await f.files.load('/new');
+		expect(previous.signal.aborted).toBe(true);
+		await previous.run();
+		expect(f.json).toHaveBeenCalledTimes(5);
+		expect(f.files.path.value).toBe('/new');
+	} finally {
+		f.scope.stop();
+	}
+});

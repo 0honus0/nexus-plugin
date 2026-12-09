@@ -84,6 +84,15 @@ export function useFileOperations(
 		const source = shared.sessions.value.find((session) => session.id === sessionId)?.connectionId;
 		return shared.connections.value.filter((connection) => connection.type === 'ssh' && connection.id !== source);
 	});
+	watch(servers, (available) => {
+		if (state.kind !== 'send') return;
+		const ids = new Set(available.map(({ id }) => id));
+		const remaining = state.targets.filter((id) => ids.has(id));
+		if (remaining.length !== state.targets.length) state.targets = remaining;
+		for (const id of state.targetDirectories.keys()) {
+			if (!ids.has(id)) state.targetDirectories.delete(id);
+		}
+	});
 	const valid = computed(() => {
 		if (state.kind === 'remove') return state.entries.length > 0;
 		if (state.kind === 'permissions') return /^[0-7]{3,4}$/.test(state.mode);

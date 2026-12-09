@@ -222,6 +222,23 @@ it('keeps one recovery in flight, cancels on tab release, and closes a connectio
 	}
 });
 
+it('resumes the terminal WebSocket when its backpressured shell exits while SSH is still connected', async () => {
+	const f = fixture();
+	try {
+		const session = await f.create();
+		const socket = await f.attach(session.id);
+		f.original.channel.write.mockReturnValueOnce(false);
+		socket.emit('message', JSON.stringify({ type: 'input', data: 'exit\r', generation: 0 }), false);
+		expect(socket.pause).toHaveBeenCalledOnce();
+		f.original.channel.emit('close');
+		expect(socket.resume).toHaveBeenCalledOnce();
+		expect(f.service.list()[0]).toMatchObject({ state: 'attached', terminal: 'closed' });
+		expect(f.original.connection.close).not.toHaveBeenCalled();
+	} finally {
+		await f.service.dispose();
+	}
+});
+
 it('requires trust for a changed final fingerprint', async () => {
 	const f = fixture();
 	try {

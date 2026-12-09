@@ -523,6 +523,8 @@ export class WorkspaceService {
 				this.#lost(s, live);
 				return;
 			}
+			// A closed shell cannot drain its input buffer. The socket still handles session controls.
+			s.socket?.resume();
 			this.#changed();
 		};
 

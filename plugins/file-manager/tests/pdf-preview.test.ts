@@ -139,6 +139,7 @@ test('PDF preview loads on demand and preserves its document position', { timeou
 	const outline = preview.getByRole('button', { name: 'Document outline', exact: true });
 	const pages = preview.getByRole('region', { name: 'PDF pages', exact: true });
 	const pageInput = preview.getByRole('spinbutton', { name: 'Page number', exact: true });
+	const zoom = preview.getByRole('button', { name: /^Zoom · /u });
 	await expect(pages.locator('canvas').first()).toBeVisible();
 	assert.equal((await cmapLoaded).status(), 200);
 	assert.equal((await decoderLoaded).status(), 200);
@@ -162,6 +163,35 @@ test('PDF preview loads on demand and preserves its document position', { timeou
 		.toBe(true);
 	await expect(outline).toHaveAttribute('aria-expanded', 'true');
 	await expect(pageInput).toHaveValue('1');
+
+	const pointOnFirstPage = () =>
+		pages.evaluate((element) => {
+			const viewport = element.getBoundingClientRect();
+			const firstPage = element.querySelector('[data-page-number="1"]')!.getBoundingClientRect();
+			return (viewport.top + viewport.height / 2 - firstPage.top) / firstPage.height;
+		});
+
+	await preview.evaluate((element: HTMLElement) => (element.style.transform = 'translate(46px, 32px) scale(.8, .7)'));
+	try {
+		const point = await pointOnFirstPage();
+		await pages.evaluate((element) => {
+			const bounds = element.getBoundingClientRect();
+			element.dispatchEvent(
+				new WheelEvent('wheel', {
+					ctrlKey: true,
+					deltaY: -60,
+					cancelable: true,
+					clientX: bounds.left + bounds.width / 2,
+					clientY: bounds.top + bounds.height / 2,
+				}),
+			);
+		});
+		await expect.poll(pointOnFirstPage).toBeCloseTo(point, 2);
+	} finally {
+		await preview.evaluate((element: HTMLElement) => element.style.removeProperty('transform'));
+	}
+	await zoom.click();
+	await page.getByRole('menuitem', { name: 'Fit width', exact: true }).click();
 
 	await page.keyboard.press('Control+f');
 	const search = preview.getByRole('search');
@@ -221,7 +251,6 @@ test('PDF preview loads on demand and preserves its document position', { timeou
 	await preview.getByRole('button', { name: 'Later chapter', exact: true }).click();
 	await expect(outline).toHaveAttribute('aria-expanded', 'false');
 	await expect(pageInput).toHaveValue('9');
-	const zoom = preview.getByRole('button', { name: /^Zoom · /u });
 	await zoom.click();
 	await page.getByRole('menuitem', { name: 'Actual size', exact: true }).click();
 	await expect(zoom).toHaveAccessibleName('Zoom · 100%');

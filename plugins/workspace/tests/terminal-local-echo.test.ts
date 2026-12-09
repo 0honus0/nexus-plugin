@@ -71,6 +71,29 @@ describe('predictive echo', () => {
 		expect(echo.automaticEnabled).toBe(false);
 	});
 
+	it('measures late echoes of a submitted command and waits for an echo from the next prompt', () => {
+		const { echo, advance } = fixture('auto');
+		echo.input('l');
+		echo.input('s');
+		echo.input('\r');
+		advance(200);
+		echo.output('ls\r\n$ ');
+		expect(echo.automaticEnabled).toBe(true);
+
+		echo.input('p');
+		expect(echo.text()).toBe('');
+		advance(200);
+		echo.output('p');
+		echo.input('w');
+		expect(echo.text()).toBe('w');
+		echo.input('\r');
+		expect(echo.text()).toBe('');
+		advance(200);
+		echo.output('w');
+		echo.input('d');
+		expect(echo.text()).toBe('');
+	});
+
 	it('does not draw newer predictions ahead of input still awaiting its first remote echo', () => {
 		const { echo } = fixture();
 		echo.input('a');

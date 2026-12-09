@@ -33,40 +33,91 @@ it('cancels an idle upload when its file was opened after cancellation', async (
 	}
 });
 
-it('stops waiting for input after a remote write fails and preserves the underlying error', async () => {
-	const failure = Object.assign(new Error('permission denied'), { code: 3 });
+it.each([true, false])(
+	'preserves a remote write failure and closes the handle only on a usable channel (%s)',
+	async (readable) => {
+		const failure = Object.assign(new Error('permission denied'), { code: 3 });
+		const close = vi.fn((_handle, done) => done());
+		let canRead = true;
+		const sftp = {
+			get readable() {
+				return canRead;
+			},
+
+			open: (_path: string, _flags: string, _mode: number, done: (cause: Error | null, handle: Buffer) => void) =>
+				done(null, Buffer.from('handle')),
+
+			write: (
+				_handle: Buffer,
+				_bytes: Buffer,
+				_offset: number,
+				_length: number,
+				_position: number,
+				done: (cause: Error) => void,
+			) => {
+				canRead = readable;
+				done(failure);
+			},
+
+			close,
+		} as unknown as SFTPWrapper;
+		const source = new Readable({ read() {} });
+		source.push(Buffer.from('upload'));
+		let settled = false;
+		const task = writeSftpFile(sftp, '/file', source, { signal: new AbortController().signal }).finally(() => {
+			settled = true;
+		});
+		const failed = expect(task).rejects.toBe(failure);
+		try {
+			await vi.waitFor(() => expect(settled).toBe(true));
+			await failed;
+			expect(close).toHaveBeenCalledTimes(readable ? 1 : 0);
+			expect(source.destroyed).toBe(true);
+		} finally {
+			source.destroy(failure);
+			await failed;
+		}
+	},
+);
+
+it('withholds the last download bytes when the channel closes before the handle can be closed', async () => {
 	const close = vi.fn((_handle, done) => done());
+	let readable = true;
 	const sftp = {
-		open: (_path: string, _flags: string, _mode: number, done: (cause: Error | null, handle: Buffer) => void) =>
+		get readable() {
+			return readable;
+		},
+
+		open: (_path: string, _flags: string, done: (cause: Error | null, handle: Buffer) => void) =>
 			done(null, Buffer.from('handle')),
 
-		write: (
+		fstat: (_handle: Buffer, done: (cause: Error | null, attrs: { size: number }) => void) =>
+			done(null, { size: 1 }),
+
+		read: (
 			_handle: Buffer,
-			_bytes: Buffer,
+			data: Buffer,
 			_offset: number,
 			_length: number,
 			_position: number,
-			done: (cause: Error) => void,
-		) => done(failure),
+			done: (cause: null, bytes: number) => void,
+		) => {
+			data[0] = 0x61;
+			readable = false;
+			done(null, 1);
+		},
 
 		close,
 	} as unknown as SFTPWrapper;
-	const source = new Readable({ read() {} });
-	source.push(Buffer.from('upload'));
-	let settled = false;
-	const task = writeSftpFile(sftp, '/file', source, { signal: new AbortController().signal }).finally(() => {
-		settled = true;
+	const write = vi.fn((_chunk, _encoding, done) => done());
+	const destination = new Writable({ write });
+	await expect(
+		downloadSftpFile(sftp, '/file', destination, { signal: new AbortController().signal }),
+	).rejects.toMatchObject({
+		code: 'WORKSPACE_SESSION_DISCONNECTED',
 	});
-	const failed = expect(task).rejects.toBe(failure);
-	try {
-		await vi.waitFor(() => expect(settled).toBe(true));
-		await failed;
-		expect(close).toHaveBeenCalledOnce();
-		expect(source.destroyed).toBe(true);
-	} finally {
-		source.destroy(failure);
-		await failed;
-	}
+	expect(close).not.toHaveBeenCalled();
+	expect(write).not.toHaveBeenCalled();
 });
 
 it('waits for dispatched writes before closing the remote handle after failure', async () => {

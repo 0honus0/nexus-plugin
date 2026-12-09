@@ -11,7 +11,7 @@ import { WorkspaceError } from './workspace-error';
 import { optionalStat, removeWorkspaceTree } from './workspace-file-transfer';
 import { writeSftpFile } from './workspace-sftp-streams';
 import type { TransferProgress } from './workspace-transfers';
-import { runSftpBatches } from './workspace-sftp-directory';
+import { isSftpClosed, publishSftpRename, runSftpBatches } from './workspace-sftp-directory';
 
 type FolderManifest = z.output<typeof FolderUploadManifestSchema>;
 
@@ -249,7 +249,7 @@ export async function uploadWorkspaceFolder(
 			const target = posix.join(root, path);
 			const source = posix.join(staged, path);
 			active.throwIfAborted();
-			await rename(source, target);
+			await publishSftpRename(sftp, source, target);
 			restore.push(async () => {
 				await verifyParent(sftp, target, cleanupSignal);
 				await rename(target, source);
@@ -291,7 +291,7 @@ export async function uploadWorkspaceFolder(
 					if (!overwrite || !prior.isFile()) throw new WorkspaceError('WORKSPACE_FILE_EXISTS', 409);
 					const backup = posix.join(temporary, 'previous-' + index);
 					active.throwIfAborted();
-					await rename(target, backup);
+					await publishSftpRename(sftp, target, backup);
 					restore.push(async () => {
 						await verifyParent(sftp, target, cleanupSignal);
 						await rename(backup, target);
@@ -301,6 +301,11 @@ export async function uploadWorkspaceFolder(
 			}
 			active.throwIfAborted();
 		} catch (cause) {
+			if (cause instanceof WorkspaceError && cause.code === 'WORKSPACE_TRANSFER_UNKNOWN') {
+				// Either version may be in the stage. Leave the destination and stage available for inspection.
+				preserveStage = true;
+				throw cause;
+			}
 			for (const undo of restore.reverse()) {
 				try {
 					await undo();
@@ -312,7 +317,7 @@ export async function uploadWorkspaceFolder(
 			throw cause;
 		}
 	} finally {
-		if (stageCreated && !preserveStage) {
+		if (stageCreated && !preserveStage && !isSftpClosed(sftp)) {
 			try {
 				await verifyParent(sftp, temporary, new AbortController().signal);
 				await removeWorkspaceTree(sftp, temporary);

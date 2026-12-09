@@ -1,7 +1,9 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expect, type Locator, type Page } from '@playwright/test';
+import type { ServerChannel } from 'ssh2';
 import type { startHost } from '../../../test/tests/host.js';
 import { BackgroundSnapshotSchema } from '../../src/shared/workspace-background-types.js';
 import { WorkspaceLayoutResponseSchema } from '../../src/shared/workspace-layout-types.js';
@@ -65,6 +67,58 @@ async function exported(page: Page, trigger: Locator, filename: string) {
 	}
 }
 
+export async function verifyPredictiveEcho(page: Page, workspace: Locator, shell: ServerChannel): Promise<void> {
+	const terminal = workspace.locator('.workspace-terminal:visible');
+	const rows = terminal.locator('.xterm-rows');
+	const input = terminal.locator('.xterm-helper-textarea');
+	const preview = terminal.locator('.workspace-terminal-echo');
+	const trigger = workspace.getByRole('button', { name: 'Terminal connection status', exact: true });
+	const tooltip = page.getByRole('tooltip').filter({ hasText: 'Predictive echo:' });
+	let received = '';
+
+	function track(data: Buffer) {
+		received += data.toString();
+	}
+
+	shell.on('data', track);
+	try {
+		shell.write('\x1b[?1h\x1b=\r\necho-fixture$ ');
+		await expect(rows).toContainText('echo-fixture$');
+		await trigger.hover();
+		await expect(tooltip).toContainText('Predictive echo: Auto · Off');
+
+		await input.press('l');
+		await expect.poll(() => received).toBe('l');
+		await delay(155);
+		shell.write('l');
+		await expect(rows).toContainText('echo-fixture$ l');
+
+		await input.press('s');
+		await expect.poll(() => received).toBe('ls');
+		await delay(155);
+		// Zsh can redraw the previous character together with the newly typed one.
+		shell.write('\x08\x1b[32mls\x1b[0m');
+		await expect(rows).toContainText('echo-fixture$ ls');
+		await trigger.hover();
+		await expect(tooltip).toContainText('Predictive echo: Auto · On');
+
+		await input.press('x');
+		await expect.poll(() => received).toBe('lsx');
+		await expect(preview).toHaveText('x');
+		await input.press('Enter');
+		await expect.poll(() => received).toBe('lsx\r');
+		await expect(preview).toBeHidden();
+		await delay(155);
+		shell.write('x\r\n' + 'output\r\n'.repeat(120) + 'echo-after-scroll$ ');
+		await expect(rows).toContainText('echo-after-scroll$');
+		await trigger.hover();
+		await expect(tooltip).toContainText('Predictive echo: Auto · On');
+	} finally {
+		shell.off('data', track);
+		shell.write('\x1b[?1l\x1b>\r\n');
+	}
+}
+
 export async function verifyWorkspaceAppearance(page: Page, workspace: Locator, host: Host): Promise<void> {
 	const connectionStatus = workspace.getByRole('button', { name: 'Terminal connection status', exact: true });
 	const sessionOptions = workspace.getByRole('button', { name: 'Session options', exact: true });
@@ -73,6 +127,8 @@ export async function verifyWorkspaceAppearance(page: Page, workspace: Locator, 
 	await expect(status).toContainText(/Client to deployment host: \d[\d,]* ms/u);
 	await expect(status).toContainText(/Deployment host to SSH server: \d[\d,]* ms/u);
 	await expect(status).toContainText(/Predictive echo: (?:Enabled|Inactive|Auto · (?:On|Off))/u);
+	await status.hover();
+	await expect(status).toContainText(/Deployment host to SSH server: \d[\d,]* ms/u);
 	await sessionOptions.click();
 	await expect(status).toBeHidden();
 	await page.getByRole('menuitem', { name: 'Terminal settings', exact: true }).click();
@@ -383,7 +439,15 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 	await expect(status).toHaveAttribute('data-status-scale', '1.00');
 	await status.evaluate((element, styles) => Object.assign(element.style, styles), originalStyle);
 	await status.locator('.metric-row').first().click();
-	await expect(status.locator('canvas')).toBeVisible();
+	const canvas = status.locator('canvas');
+	await expect(status.locator('.status-history-chart')).toHaveAttribute('data-visible-start', /^[1-9]\d*$/u);
+	await canvas.hover();
+	const sample = page.locator('.status-history-tooltip');
+	await expect(sample).toBeVisible();
+	await sample.hover();
+	await expect(sample).toBeVisible();
+	await page.mouse.move(1, 1);
+	await expect(sample).toBeHidden();
 	await status.getByRole('button', { name: 'Close history', exact: true }).click();
 
 	const layout = workspace.getByRole('button', { name: 'Session options', exact: true });
@@ -745,6 +809,14 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 	}
 	await expect(list).toHaveCSS('transform', 'matrix(1.1, 0, 0, 1.1, 0, 0)');
 	await expect.poll(async () => (await entry.boundingBox())!.height).toBeGreaterThan(fileRow.height);
+	await files.evaluate((element) => (element.style.maxWidth = '240px'));
+	try {
+		await expect(files.locator('.workspace-file-viewport')).toHaveAttribute('data-file-layout', 'compact');
+		await expect(entry).toHaveCSS('border-bottom-width', '1px');
+		await expect(refresh).not.toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+	} finally {
+		await files.evaluate((element) => element.style.removeProperty('max-width'));
+	}
 	const ids = SessionListResponseSchema.parse(await host.json(base + '/sessions')).items.map((session) => session.id);
 	const divider = workspace
 		.locator('.dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash:visible')
@@ -753,8 +825,28 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 
 	const width = async () => (await pane.boundingBox())!.width;
 
+	const alignedPanes = () =>
+		workspace.evaluate((element) => {
+			if (element.getAnimations().length) return 0;
+			const dock = element.querySelector('.workspace-dock')!;
+			const groups = [...dock.querySelectorAll('.dv-groupview > .dv-content-container')].map((group) =>
+				group.getBoundingClientRect(),
+			);
+			return [...dock.querySelectorAll('.workspace-dock-anchor')].filter((anchor) => {
+				const pane = anchor.getBoundingClientRect();
+				return groups.some((group) =>
+					(['left', 'top', 'right', 'bottom'] as const).every(
+						(edge) => Math.abs(pane[edge] - group[edge]) < 1,
+					),
+				);
+			}).length;
+		});
+
 	const normalWidth = await width();
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	await expect(page.locator('html')).toHaveAttribute('data-ui-motion', 'full');
 	await workspace.getByRole('button', { name: 'Maximize', exact: true }).click();
+	await expect.poll(alignedPanes).toBe(4);
 	await expect.poll(width).toBeGreaterThan(normalWidth);
 	const before = await width();
 	const bounds = (await divider.boundingBox())!;
@@ -774,7 +866,9 @@ export async function verifyWorkspacePanels(page: Page, workspace: Locator, host
 		})
 		.toBeCloseTo(splitRatio, 2);
 	await workspace.getByRole('button', { name: 'Restore window', exact: true }).click();
+	await expect.poll(alignedPanes).toBe(4);
 	await expect.poll(width).toBeLessThan(before);
+	await page.emulateMedia({ reducedMotion: 'reduce' });
 	for (const width of [470, 1600]) {
 		await page.setViewportSize({ width, height: 1000 });
 		await expect(workspace.locator('.xterm')).toBeVisible();
@@ -1003,6 +1097,41 @@ export async function verifyTerminalSelection(workspace: Locator): Promise<void>
 	});
 	await expect(workspace.getByRole('button', { name: 'Copy selection', exact: true })).toBeEnabled();
 	await workspace.getByRole('button', { name: 'Clear selection', exact: true }).click();
+}
+
+export async function verifyTerminalMouseCoordinates(
+	workspace: Locator,
+	write: (data: string) => void,
+	read: () => string,
+): Promise<void> {
+	const terminal = workspace.locator('.xterm');
+	const screen = terminal.locator('.xterm-screen');
+
+	async function clickCell() {
+		const start = read().length;
+		await screen.evaluate((element) => {
+			const rect = element.getBoundingClientRect();
+			const point = { clientX: rect.left + rect.width * 0.68, clientY: rect.top + rect.height * 0.42 };
+			element.dispatchEvent(new MouseEvent('mousedown', { ...point, bubbles: true, buttons: 1 }));
+			element.dispatchEvent(new MouseEvent('mouseup', { ...point, bubbles: true }));
+		});
+
+		const cell = () => read().slice(start).split('\x1b[<0;')[1]?.split('M')[0];
+
+		await expect.poll(cell).toMatch(/^\d+;\d+$/u);
+		return cell();
+	}
+
+	write('\x1b[?1006h\x1b[?1000h');
+	await expect(terminal).toHaveClass(/\benable-mouse-events\b/u);
+	try {
+		const cell = await clickCell();
+		await workspace.evaluate((element: HTMLElement) => (element.style.transform = 'scale(.62, .8)'));
+		expect(await clickCell()).toBe(cell);
+	} finally {
+		await workspace.evaluate((element: HTMLElement) => element.style.removeProperty('transform'));
+		write('\x1b[?1000l\x1b[?1006l');
+	}
 }
 
 /** Operate on disposable remote files through the same controls a user sees. */
@@ -1389,31 +1518,36 @@ export async function verifyWorkspaceTransfers(
 	};
 
 	const center = page.getByRole('dialog', { name: /^Transfers(?:\s*\d+)?$/u });
+	const cards = center.getByRole('article');
+	const clearHistory = center.getByRole('button', { name: 'Clear all transfer history', exact: true });
 	if (!(await center.isVisible())) await workspace.getByRole('button', { name: 'Transfers', exact: true }).click();
 	await expect(center).toBeVisible();
 	await start('file.txt');
 	await center.getByRole('tab', { name: 'History', exact: true }).click();
-	const completed = center
-		.locator('.workspace-transfer-task[data-state="completed"]')
+	const completed = cards
+		.filter({ has: page.getByRole('img', { name: 'Completed', exact: true }) })
 		.filter({ hasText: 'file.txt' })
 		.filter({ hasText: 'Workspace transfer destination' });
 	await expect(completed).toBeVisible();
 	await expect(center.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
 	await expect(completed.locator('time[datetime]')).toBeVisible();
 	await expect(completed.getByRole('progressbar')).toHaveCount(0);
-	const details = completed.getByRole('button', { name: 'file.txt', exact: true });
-	await details.press('Enter');
-	await expect(details).toHaveAttribute('aria-expanded', 'true');
-	const route = completed.locator('.workspace-transfer-detail-route');
-	await expect(route.locator('dt')).toHaveText(['From', 'To']);
-	await expect(route.locator('.workspace-transfer-detail-path')).toHaveText(['/file.txt', '/file.txt']);
+	await completed.getByRole('button', { name: 'file.txt', exact: true }).press('Enter');
+	const details = page.getByRole('dialog', { name: 'Transfer details', exact: true });
+	const route = details.getByRole('list', { name: 'Transfer route', exact: true });
+	const sender = route.getByRole('listitem', { name: 'Sender', exact: true });
+	const receiver = route.getByRole('listitem', { name: 'Receiver', exact: true });
+	await expect(sender.locator('.workspace-transfer-route-value')).toHaveText('/file.txt');
+	await expect(receiver).toContainText('Workspace transfer destination');
+	await expect(receiver.locator('.workspace-transfer-route-value')).toHaveText('/file.txt');
 	expect(await readFile(join(fixture.directory, 'file.txt'), 'utf8')).toBe('example file');
+	await details.getByRole('button', { name: 'Back to History', exact: true }).click();
 
 	await center.getByRole('tab', { name: 'Active', exact: true }).click();
-	await expect(center.getByRole('button', { name: 'Clear history', exact: true })).toHaveCount(0);
+	await expect(clearHistory).toHaveCount(0);
 	try {
 		const task = await start('blocked.txt');
-		const pending = center.locator('.workspace-transfer-task').filter({ hasText: 'blocked.txt' });
+		const pending = cards.filter({ hasText: 'blocked.txt' });
 		let reading = false;
 		void fixture.readStarted.then(() => {
 			reading = true;
@@ -1433,7 +1567,9 @@ export async function verifyWorkspaceTransfers(
 
 	await center.getByRole('tab', { name: 'History', exact: true }).click();
 	await expect(
-		center.locator('.workspace-transfer-task[data-state="canceled"]').filter({ hasText: 'blocked.txt' }),
+		cards
+			.filter({ has: page.getByRole('img', { name: 'Canceled', exact: true }) })
+			.filter({ hasText: 'blocked.txt' }),
 	).toBeVisible();
 	await expect(readFile(join(fixture.directory, 'blocked.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
 	await center.getByRole('button', { name: 'Collapse', exact: true }).click();
@@ -1461,14 +1597,16 @@ export async function verifyWorkspaceTransfers(
 		await workspace.getByRole('button', { name: 'Transfers', exact: true }).click();
 		await center.getByRole('tab', { name: 'History', exact: true }).click();
 		await expect(
-			center.locator('.workspace-transfer-task[data-state="failed"]').filter({ hasText: 'qa-local-failure.txt' }),
+			cards.filter({ has: page.getByRole('img', { name: 'Failed', exact: true }) }).filter({
+				hasText: 'qa-local-failure.txt',
+			}),
 		).toBeVisible();
 	} finally {
 		await page.unroute(uploadRoute);
 	}
-	await center.getByRole('button', { name: 'Clear history', exact: true }).click();
+	await clearHistory.click();
 	await expect(center.getByText('No transfer history', { exact: true })).toBeVisible();
-	await expect(center.locator('.workspace-transfer-task')).toHaveCount(0);
-	await expect(center.getByRole('button', { name: 'Clear history', exact: true })).toHaveCount(0);
+	await expect(cards).toHaveCount(0);
+	await expect(clearHistory).toBeDisabled();
 	await center.getByRole('button', { name: 'Collapse', exact: true }).click();
 }

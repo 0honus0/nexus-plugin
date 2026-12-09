@@ -95,6 +95,7 @@
 	);
 	watch(props.transfers.open, (open) => {
 		if (open) return;
+		props.transfers.focusedBatch.value = undefined;
 		conflictBatch.value = undefined;
 		selectedKey.value = undefined;
 		detailTrigger.value = undefined;
@@ -132,12 +133,14 @@
 	}
 
 	function showDetails(task: TransferTask, trigger: HTMLElement) {
+		props.transfers.focusedBatch.value = undefined;
 		detailTrigger.value = trigger;
 		selectedKey.value = taskKey(task);
 		void nextTick(() => back.value?.$el.focus({ preventScroll: true }));
 	}
 
 	function backToList() {
+		props.transfers.focusedBatch.value = undefined;
 		selectedKey.value = undefined;
 		const trigger = detailTrigger.value;
 		detailTrigger.value = undefined;

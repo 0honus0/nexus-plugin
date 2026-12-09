@@ -98,6 +98,20 @@ it('destroys channels acquired after timeout', async () => {
 	await f.provider.stop();
 	expect(vi.getTimerCount()).toBe(0);
 });
+
+it('clears the command deadline when the SSH provider throws before opening a channel', async () => {
+	vi.useFakeTimers();
+	const failure = new Error('fixture provider was withdrawn');
+	const f = fixture(() => {
+		throw failure;
+	});
+	try {
+		await expect(f.session.execute({ executable: 'true' })).rejects.toBe(failure);
+		expect(vi.getTimerCount()).toBe(0);
+	} finally {
+		await f.provider.stop();
+	}
+});
 it('detects missing commands without executing installers', async () => {
 	const stream = channel();
 	const exec = vi.fn(async (_command: string) => stream);

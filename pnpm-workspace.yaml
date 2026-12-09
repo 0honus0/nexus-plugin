@@ -12,5 +12,8 @@ allowBuilds:
   ssh2: false
 
 patchedDependencies:
+  '@novnc/novnc@1.7.0': patches/@novnc__novnc@1.7.0.patch
+  '@xterm/xterm@6.0.0': patches/@xterm__xterm@6.0.0.patch
   guacamole-common-js@1.6.0: patches/guacamole-common-js@1.6.0.patch
+  pdfjs-dist@6.5.438: patches/pdfjs-dist@6.5.438.patch
   ssh2@1.17.0: patches/ssh2@1.17.0.patch

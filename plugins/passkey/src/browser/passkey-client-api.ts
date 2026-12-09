@@ -19,6 +19,8 @@ import {
 	PasskeySchema,
 } from '../shared/passkey-http-types.js';
 
+let cancelActiveCeremony: (() => void) | undefined;
+
 export function passkeysSupported(): boolean {
 	return isSecureContext && browserSupportsWebAuthn() && PasskeyOriginSchema.safeParse(location.origin).success;
 }
@@ -26,15 +28,22 @@ export function passkeysSupported(): boolean {
 async function ceremony<Value>(signal: AbortSignal, run: () => Promise<Value>): Promise<Value> {
 	signal.throwIfAborted();
 
-	const cancel = () => WebAuthnAbortService.cancelCeremony();
+	function cancel(): void {
+		if (cancelActiveCeremony === cancel) WebAuthnAbortService.cancelCeremony();
+	}
 
+	// SimpleWebAuthn shares its current prompt across calls in the same document.
+	cancelActiveCeremony = cancel;
 	signal.addEventListener('abort', cancel, { once: true });
 	try {
-		const result = await run();
+		const pending = run();
+		if (signal.aborted) cancel();
+		const result = await pending;
 		signal.throwIfAborted();
 		return result;
 	} finally {
 		signal.removeEventListener('abort', cancel);
+		if (cancelActiveCeremony === cancel) cancelActiveCeremony = undefined;
 	}
 }
 
@@ -90,6 +99,7 @@ export async function signInWithPasskey(action: AuthLoginActionApi) {
 	});
 	const credential = await ceremony(action.signal, () => startAuthentication({ optionsJSON: options }));
 	await loginRequest(action, 'verify', EmptySchema, { credential });
+	action.signal.throwIfAborted();
 	await action.onComplete();
 }
 

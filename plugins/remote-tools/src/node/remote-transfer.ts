@@ -26,15 +26,15 @@ export class RemoteTransfer {
 		const signal = options?.signal ? AbortSignal.any([this.lifetime, options.signal]) : this.lifetime;
 		signal.throwIfAborted();
 
-		const run = async (script: string) => {
+		const exitCode = async (script: string): Promise<number> => {
 			const result = await this.commands.script(script, signal, { timeoutMs: 20000 });
 			if (result.code === null) throw new RemoteToolsError('REMOTE_TOOLS_EXEC_OUTCOME_UNKNOWN');
-			return result.code === 0;
+			return result.code;
 		};
 
 		const available = async (tool: string) => {
 			try {
-				return await run('command -v ' + quote([tool]) + ' >/dev/null 2>&1');
+				return (await exitCode('command -v ' + quote([tool]) + ' >/dev/null 2>&1')) === 0;
 			} catch {
 				signal.throwIfAborted();
 				return false;
@@ -59,7 +59,7 @@ export class RemoteTransfer {
 		const method =
 			preference !== 'scp' &&
 			(await available('rsync')) &&
-			(await run('rsync --info=progress2 --outbuf=L --version >/dev/null 2>&1'))
+			(await exitCode('rsync --info=progress2 --outbuf=L --version >/dev/null 2>&1')) === 0
 				? 'rsync'
 				: preference !== 'rsync' && value.filesOnly && (await available('scp'))
 					? 'scp'
@@ -148,27 +148,14 @@ export class RemoteTransfer {
 			// rsync parses -e itself and does not decode shell-quote's backslash escapes (e.g. \=).
 			// These arguments are generated options, numeric ports and UUID paths, never user text.
 			const transport = [...prefix, ...ssh].map((argument) => "'" + argument + "'").join(' ');
-			if (!(await run(transport + ' ' + quote([target.username + '@' + host, 'true']))))
-				return { state: 'unavailable', reason: 'unreachable' };
-			if (
-				!(await run(
-					transport +
-						' ' +
-						quote([
-							target.username + '@' + host,
-							(method === 'rsync' ? 'rsync -s --version' : 'command -v scp') + ' >/dev/null 2>&1',
-						]),
-				))
-			)
-				return { state: 'unavailable', reason: 'tools' };
 			// The UUID stage was created through the caller's verified destination connection.
 			// Its presence also detects DNS/loopback addresses resolving differently from the source.
-			if (
-				!(await run(
-					transport + ' ' + quote([target.username + '@' + host, 'test -d ' + quote([value.destination])]),
-				))
-			)
-				return { state: 'unavailable', reason: 'unreachable' };
+			const tool = method === 'rsync' ? 'rsync -s --version' : 'command -v scp';
+			const probe = tool + ' >/dev/null 2>&1 || exit 127; test -d ' + quote([value.destination]);
+			const status = await exitCode(
+				transport + ' ' + quote([target.username + '@' + host, quote(['sh', '-c', probe])]),
+			);
+			if (status !== 0) return { state: 'unavailable', reason: status === 127 ? 'tools' : 'unreachable' };
 			const remoteHost = host.includes(':') ? '[' + host + ']' : host;
 			let command: string;
 			if (method === 'rsync')

@@ -196,7 +196,7 @@
 	}
 
 	function report(
-		code: keyof typeof messages.en.notices | 'WORKSPACE_PATH_COPY_FAILED',
+		code: keyof typeof messages.en.notices | 'WORKSPACE_PATH_COPY_FAILED' | 'WORKSPACE_TRANSFER_UNKNOWN',
 		level: 'info' | 'warn' = 'warn',
 	) {
 		if (!active.aborted) props.log.report({ code, level, userVisible: true });
@@ -368,6 +368,7 @@
 			if (cause instanceof UnrepresentableTextError) report('FILE_PREVIEW_UNREPRESENTABLE');
 			else if (code === 'WORKSPACE_CONFLICT') report('FILE_PREVIEW_CONFLICT');
 			else if (code === 'WORKSPACE_ATOMIC_SAVE_UNAVAILABLE') report('FILE_PREVIEW_ATOMIC_SAVE_UNAVAILABLE');
+			else if (code === 'WORKSPACE_TRANSFER_UNKNOWN') report(code);
 			else report('FILE_PREVIEW_SAVE_FAILED');
 		} finally {
 			tab.saving = false;

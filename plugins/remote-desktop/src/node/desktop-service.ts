@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { addAbortListener } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
 import { HttpFailure } from 'nexus-terminal/node';
 import type { ConnectionsApi, Connection } from '@nexus-terminal/connections/connections-api';
@@ -142,6 +143,10 @@ export class DesktopService {
 			}
 		};
 
+		let openingUpstream = false;
+		using cancelAdmission = addAbortListener(signal, () => {
+			if (!openingUpstream) release();
+		});
 		let peer: ReturnType<BrowserDesktopAdapter['bind']> | undefined;
 		try {
 			if (grant.input.mode === 'native') peer = this.#native.bind(socket);
@@ -152,10 +157,12 @@ export class DesktopService {
 			const protocol = DesktopProtocolSchema.parse(current.type);
 			const endpoint = { protocol, host: current.host, port: current.port };
 			if (peer) {
+				openingUpstream = true;
 				await peer.open({ ...endpoint, certificateFingerprint: grant.fingerprint }, release);
 			} else if (this.gateway) {
 				const identity = await this.#identity(current);
 				signal.throwIfAborted();
+				openingUpstream = true;
 				await bridgeGuacamole(
 					socket,
 					this.gateway,

@@ -65,7 +65,7 @@ function connectionError(cause: Error & { level?: string }, hostRejected: boolea
 export class SshConnection implements SshConnectionApi {
 	readonly id = randomUUID();
 	readonly #client = new ssh2.Client();
-	readonly #listeners = new Set<(state: Readonly<SshConnectionState>) => void>();
+	readonly #listeners = new Set<(state: Readonly<SshConnectionState>) => unknown>();
 	readonly #pending = new Set<(error: SshError) => void>();
 	readonly #closed = Promise.withResolvers<void>();
 	#state: Readonly<SshConnectionState> = Object.freeze({ state: 'connected' });
@@ -211,8 +211,15 @@ export class SshConnection implements SshConnectionApi {
 						channel?.destroy();
 						return;
 					}
-					if (error) reject(new SshError('SSH_CHANNEL_FAILED', { cause: error }));
-					else resolve(channel);
+					if (error) {
+						const transport = this.#transport;
+						// ssh2 finishes channel callbacks while the transport close event is still being dispatched.
+						reject(
+							transport?.destroyed || transport?.readableEnded
+								? this.#closedError()
+								: new SshError('SSH_CHANNEL_FAILED', { cause: error }),
+						);
+					} else resolve(channel);
 				});
 			} catch (cause) {
 				this.#pending.delete(reject);
@@ -264,15 +271,19 @@ export class SshConnection implements SshConnectionApi {
 			params: { connectionId: this.id },
 		});
 
+		const reportListenerFailure = () =>
+			this.log.report({
+				level: 'warn',
+				code: 'SSH_STATE_LISTENER_FAILED',
+				params: { connectionId: this.id },
+			});
+
 		for (const listener of this.#listeners) {
 			try {
-				listener(snapshot);
+				const result = listener(snapshot);
+				if (result !== undefined) void Promise.resolve(result).catch(reportListenerFailure);
 			} catch {
-				this.log.report({
-					level: 'warn',
-					code: 'SSH_STATE_LISTENER_FAILED',
-					params: { connectionId: this.id },
-				});
+				reportListenerFailure();
 			}
 		}
 	}

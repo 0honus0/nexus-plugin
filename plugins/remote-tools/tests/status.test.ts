@@ -30,3 +30,32 @@ it('does not calculate network speed across a missing interface sample', () => {
 	expect(resumed.netTxRate).toBeUndefined();
 	expect(parser.parse(statusSample(3), 4000).netRxRate).toBe(6000);
 });
+
+it('samples the active default route with the lowest metric and resets rates when the route changes', () => {
+	const parser = new LinuxStatusParser();
+
+	const sample = (step: number, primary: string) => {
+		const preferred = primary === 'eth1' ? 5 : 500;
+		return statusSample(step)
+			.replace(
+				'Iface Destination Gateway Flags\neth0 00000000 0100000A 0003',
+				[
+					'Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT',
+					'eth0 00000000 0100000A 0003 0 0 100 00000000 0 0 0',
+					`eth1 00000000 0100000B 0003 0 0 ${preferred} 00000000 0 0 0`,
+					'eth2 00000000 0100000C 0002 0 0 0 00000000 0 0 0',
+				].join('\n'),
+			)
+			.concat(
+				`eth1: ${20000 + step * 1000} 0 0 0 0 0 0 0 ${10000 + step * 500} 0 0 0 0 0 0 0\n`,
+				'eth2: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n',
+			);
+	};
+
+	expect(parser.parse(sample(0, 'eth1'), 1000).netInterface).toBe('eth1');
+	expect(parser.parse(sample(1, 'eth1'), 2000)).toMatchObject({ netRxRate: 1000, netTxRate: 500 });
+	const switched = parser.parse(sample(2, 'eth0'), 3000);
+	expect(switched.netInterface).toBe('eth0');
+	expect(switched.netRxRate).toBeUndefined();
+	expect(parser.parse(sample(3, 'eth0'), 4000)).toMatchObject({ netRxRate: 6000, netTxRate: 3000 });
+});

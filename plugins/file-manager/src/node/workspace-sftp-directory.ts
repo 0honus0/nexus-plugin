@@ -12,6 +12,21 @@ export function isSftpClosed(sftp: SFTPWrapper): boolean {
 	return 'readable' in sftp && sftp.readable === false;
 }
 
+export function confirmedSftpStatus(sftp: SFTPWrapper, cause: unknown): number | undefined {
+	const code = (cause as { code?: unknown } | null)?.code;
+	// Connection failures do not confirm whether a sent mutation was applied.
+	if (!isSftpClosed(sftp) && typeof code === 'number' && code !== 6 && code !== 7) return code;
+}
+
+export async function publishSftpRename(sftp: SFTPWrapper, from: string, to: string): Promise<void> {
+	try {
+		await promisify(sftp.rename.bind(sftp))(from, to);
+	} catch (cause) {
+		if (confirmedSftpStatus(sftp, cause) !== undefined) throw cause;
+		throw new WorkspaceError('WORKSPACE_TRANSFER_UNKNOWN', 409);
+	}
+}
+
 /** Drain each bounded group of requests before returning a failure. */
 export async function runSftpBatches<Item, Result>(
 	sftp: SFTPWrapper,

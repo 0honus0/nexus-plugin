@@ -9,9 +9,8 @@ export class DesktopTouch {
 	private startY = 0;
 	private lastX = 0;
 	private lastY = 0;
-	private cursorX = 0;
-	private cursorY = 0;
-	private cursorInitialized = false;
+	private cursorX = 0.5;
+	private cursorY = 0.5;
 	private moved = false;
 	private dragging = false;
 	private buttons = 0;
@@ -36,6 +35,24 @@ export class DesktopTouch {
 		}
 	}
 
+	private pointerPosition(): { clientX: number; clientY: number } {
+		const { left, top, width, height } = this.surface.getBoundingClientRect();
+		return {
+			clientX: left + Math.min(Math.max(0, width - 1), this.cursorX * width),
+			clientY: top + Math.min(Math.max(0, height - 1), this.cursorY * height),
+		};
+	}
+
+	private movePointer(clientX: number, clientY: number, deltaX: number, deltaY: number): void {
+		const { left, top, width, height } = this.surface.getBoundingClientRect();
+		if (!width || !height) return;
+		// Keep the same point on the desktop if the window animates before the gesture ends.
+		const x = this.mode === 'direct' ? clientX - left : this.cursorX * width + deltaX;
+		const y = this.mode === 'direct' ? clientY - top : this.cursorY * height + deltaY;
+		this.cursorX = Math.max(0, Math.min(width - 1, x)) / width;
+		this.cursorY = Math.max(0, Math.min(height - 1, y)) / height;
+	}
+
 	private mouse(type: string, button = 0) {
 		const mask = button === 2 ? 2 : 1;
 		if (type === 'mousedown') {
@@ -43,15 +60,12 @@ export class DesktopTouch {
 		} else if (type === 'mouseup') {
 			this.buttons &= ~mask;
 		}
-		const rect = this.surface.getBoundingClientRect();
-		this.cursorX = Math.max(0, Math.min(Math.max(0, rect.width - 1), this.cursorX));
-		this.cursorY = Math.max(0, Math.min(Math.max(0, rect.height - 1), this.cursorY));
-		this.onPointer?.(rect.left + this.cursorX, rect.top + this.cursorY);
+		const position = this.pointerPosition();
+		this.onPointer?.(position.clientX, position.clientY);
 		const event = new MouseEvent(type, {
 			bubbles: true,
 			cancelable: true,
-			clientX: rect.left + this.cursorX,
-			clientY: rect.top + this.cursorY,
+			...position,
 			button,
 			buttons: this.buttons,
 		});
@@ -91,15 +105,9 @@ export class DesktopTouch {
 			this.startY = this.lastY = touch.clientY;
 			this.moved = false;
 			this.held = false;
-			const rect = this.surface.getBoundingClientRect();
 			if (this.mode === 'direct') {
-				this.cursorX = touch.clientX - rect.left;
-				this.cursorY = touch.clientY - rect.top;
-			} else if (!this.cursorInitialized) {
-				this.cursorX = rect.width / 2;
-				this.cursorY = rect.height / 2;
+				this.movePointer(touch.clientX, touch.clientY, 0, 0);
 			}
-			this.cursorInitialized = true;
 			this.mouse('mousemove');
 			if (
 				this.fingers === 1 &&
@@ -132,28 +140,18 @@ export class DesktopTouch {
 				this.timer = null;
 			}
 			if (this.fingers > 1) {
-				const rect = this.surface.getBoundingClientRect();
 				this.surface.dispatchEvent(
 					new WheelEvent('wheel', {
 						bubbles: true,
 						cancelable: true,
-						clientX: rect.left + this.cursorX,
-						clientY: rect.top + this.cursorY,
+						...this.pointerPosition(),
 						deltaX: -deltaX,
 						deltaY: -deltaY,
 					}),
 				);
 				return;
 			}
-			const rect = this.surface.getBoundingClientRect();
-			this.cursorX = Math.max(
-				0,
-				Math.min(rect.width - 1, this.mode === 'direct' ? touch.clientX - rect.left : this.cursorX + deltaX),
-			);
-			this.cursorY = Math.max(
-				0,
-				Math.min(rect.height - 1, this.mode === 'direct' ? touch.clientY - rect.top : this.cursorY + deltaY),
-			);
+			this.movePointer(touch.clientX, touch.clientY, deltaX, deltaY);
 			this.mouse('mousemove');
 		} else if (event.type === 'touchend' && this.fingers > 0) {
 			if (event.touches.length > 0) {

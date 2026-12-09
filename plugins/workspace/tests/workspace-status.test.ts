@@ -67,3 +67,43 @@ it('pushes samples, rejects concurrent subscribers and reports repeated failures
 	await monitor.dispose();
 	expect(vi.getTimerCount()).toBe(0);
 });
+
+it('waits for the old sample after reconnect and sends its replacement only to the current panel', async () => {
+	vi.useFakeTimers();
+	const pending = Promise.withResolvers<{ timestamp: number; cpuPercent: number }>();
+	const entered = Promise.withResolvers<AbortSignal>();
+	const getStatus = vi
+		.fn()
+		.mockImplementationOnce(({ signal }: { signal: AbortSignal }) => {
+			entered.resolve(signal);
+			return pending.promise;
+		})
+		.mockResolvedValue({ timestamp: 2000, cpuPercent: 0 });
+	const resetStatus = vi.fn();
+	const monitor = new WorkspaceStatus({ getStatus, resetStatus } as unknown as RemoteToolsSessionApi, {
+		report: vi.fn(),
+	});
+	const first = socket();
+	const second = socket();
+	try {
+		monitor.attach(first);
+		const oldSignal = await entered.promise;
+		first.close();
+		expect(oldSignal.aborted).toBe(true);
+		monitor.attach(second);
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(getStatus).toHaveBeenCalledOnce();
+		pending.resolve({ timestamp: 1000, cpuPercent: 99 });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(getStatus).toHaveBeenCalledTimes(2);
+		expect(first.send).not.toHaveBeenCalled();
+		expect(second.send).toHaveBeenCalledExactlyOnceWith(
+			JSON.stringify({ type: 'sample', sample: { timestamp: 2000, cpuPercent: 0 } }),
+		);
+		expect(resetStatus).toHaveBeenCalledOnce();
+	} finally {
+		pending.resolve({ timestamp: 1000, cpuPercent: 99 });
+		await monitor.dispose();
+	}
+	expect(vi.getTimerCount()).toBe(0);
+});

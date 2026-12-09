@@ -47,17 +47,25 @@ export class TerminalSelection {
 		}
 		const outer = frame.getBoundingClientRect(),
 			rect = screen.getBoundingClientRect();
+		if (!outer.width || !outer.height || !rect.width || !rect.height) {
+			this.handles.value = {};
+			return;
+		}
+		// The handles are positioned inside the frame, in its unscaled CSS pixels.
+		const scaleX = frame.offsetWidth / outer.width;
+		const scaleY = frame.offsetHeight / outer.height;
+		const left = (rect.left - outer.left) * scaleX - frame.clientLeft + frame.scrollLeft;
+		const top = (rect.top - outer.top) * scaleY - frame.clientTop + frame.scrollTop;
+		const cellWidth = (rect.width * scaleX) / t.cols;
+		const cellHeight = (rect.height * scaleY) / t.rows;
 
 		const position = (x: number, y: number) => {
 			const row = y - t.buffer.active.viewportY;
 			return row < 0 || row >= t.rows
 				? undefined
 				: {
-						x: Math.max(12, Math.min(outer.width - 12, rect.left - outer.left + (x * rect.width) / t.cols)),
-						y: Math.max(
-							12,
-							Math.min(outer.height - 16, rect.top - outer.top + ((row + 1) * rect.height) / t.rows),
-						),
+						x: Math.max(12, Math.min(frame.clientWidth - 12, left + x * cellWidth)),
+						y: Math.max(12, Math.min(frame.clientHeight - 16, top + (row + 1) * cellHeight)),
 					};
 		};
 

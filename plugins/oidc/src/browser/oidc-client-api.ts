@@ -6,6 +6,7 @@ import {
 	type PluginWindowApi,
 } from 'nexus-terminal/browser';
 import { z } from 'zod';
+import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
 import {
 	EmptySchema,
 	OidcAuthorizationSchema,
@@ -42,7 +43,7 @@ export async function withOidcDeadline<T>(
 	const timer = setTimeout(() => deadline.abort(new Error('OIDC_REQUEST_TIMEOUT')), 30_000);
 	try {
 		active.throwIfAborted();
-		const result = await operation(active);
+		const result = await waitForSharedRead(operation(active), active);
 		active.throwIfAborted();
 		return result;
 	} catch (cause) {

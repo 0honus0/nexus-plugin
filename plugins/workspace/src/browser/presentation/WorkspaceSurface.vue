@@ -224,7 +224,7 @@
 					single-tab-mode="fullwidth"
 					dnd-strategy="pointer"
 					:drop-overlay-model="dropOverlayModel"
-					default-renderer="always"
+					default-renderer="onlyWhenVisible"
 					@ready="ready"
 				>
 					<template v-for="item in regionDefinitions" :key="item.id" #[`panel-${item.id}`]

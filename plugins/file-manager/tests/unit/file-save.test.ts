@@ -31,6 +31,8 @@ function fixture(files: Map<string, Buffer>, beforeRead: () => Promise<void> = a
 				gid: 1000,
 
 				isFile: () => true,
+
+				isDirectory: () => false,
 			}),
 		),
 		chmod: vi.fn((_path, _mode, done) => done(null)),
@@ -50,7 +52,11 @@ function fixture(files: Map<string, Buffer>, beforeRead: () => Promise<void> = a
 			files.delete(from);
 			done(null);
 		}),
-		rename: vi.fn(),
+		rename: vi.fn((from, to, done) => {
+			files.set(to, files.get(from)!);
+			files.delete(from);
+			done(null);
+		}),
 		unlink: vi.fn((path, done) => {
 			files.delete(path);
 			done(null);
@@ -59,7 +65,7 @@ function fixture(files: Map<string, Buffer>, beforeRead: () => Promise<void> = a
 	const connection = { sftp: async () => sftp as unknown as SFTPWrapper } as SshConnectionApi;
 	const workspace = new WorkspaceFiles(connection, undefined, 'demo-server');
 
-	function save(text: string) {
+	function save(text: string, guarded = true) {
 		const bytes = Buffer.from(text);
 		return workspace.upload(
 			target,
@@ -68,7 +74,7 @@ function fixture(files: Map<string, Buffer>, beforeRead: () => Promise<void> = a
 			undefined,
 			bytes.length,
 			true,
-			expectedHash,
+			guarded ? expectedHash : undefined,
 		);
 	}
 
@@ -123,4 +129,29 @@ it('leaves the original file in place when the server does not support atomic re
 	await expect(save('draft')).rejects.toMatchObject({ code: 'WORKSPACE_ATOMIC_SAVE_UNAVAILABLE' });
 	expect([...files]).toEqual([[target, original]]);
 	expect(sftp.rename).not.toHaveBeenCalled();
+});
+
+it('keeps the original and the staged upload when the overwrite backup reply is lost', async () => {
+	const files = new Map([[target, original]]);
+	const { save, sftp } = fixture(files);
+	sftp.rename.mockImplementationOnce((from, to, done) => {
+		files.set(to, files.get(from)!);
+		files.delete(from);
+		done(Object.assign(new Error('Lost SFTP reply'), { code: 'ECONNRESET' }));
+	});
+	const result = await save('replacement', false).catch((cause: unknown) => cause);
+	expect([...files.values()]).toEqual([Buffer.from('replacement'), original]);
+	expect(result).toMatchObject({ code: 'WORKSPACE_TRANSFER_UNKNOWN' });
+});
+
+it('does not report an atomic edit with a lost rename reply as safe to retry', async () => {
+	const files = new Map([[target, original]]);
+	const { save, sftp } = fixture(files);
+	sftp.ext_openssh_rename.mockImplementationOnce((from, to, done) => {
+		files.set(to, files.get(from)!);
+		files.delete(from);
+		done(Object.assign(new Error('Lost SFTP reply'), { code: 'ECONNRESET' }));
+	});
+	await expect(save('replacement')).rejects.toMatchObject({ code: 'WORKSPACE_TRANSFER_UNKNOWN' });
+	expect([...files]).toEqual([[target, Buffer.from('replacement')]]);
 });

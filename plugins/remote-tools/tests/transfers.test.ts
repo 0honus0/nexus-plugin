@@ -37,10 +37,11 @@ it('attempts every authentication file cleanup after a delete fails and preserve
 		rmdir,
 		end,
 	} as unknown as SFTPWrapper;
+	const script = vi.fn(async (_command: string) => ({ code: 0, stdout: '', stderr: '' }));
 	const transfer = new RemoteTransfer(
 		{ sftp: async () => sftp },
 		{
-			script: async () => ({ code: 0, stdout: '', stderr: '' }),
+			script,
 
 			stream: async () => ({ code: 5 }),
 		},
@@ -61,6 +62,11 @@ it('attempts every authentication file cleanup after a delete fails and preserve
 			},
 		}),
 	).rejects.toMatchObject({ level: 'remote-exit', code: 5 });
+	const probes = script.mock.calls
+		.map(([command]) => command)
+		.filter((command) => command.includes('StrictHostKeyChecking=yes'));
+	expect(probes).toEqual([expect.stringContaining('/output/staging')]);
+	expect(probes[0]).toContain('test');
 	expect(unlink.mock.calls.map(([path]) => basename(path))).toEqual(['key', 'password', 'known_hosts', 'ssh-client']);
 	expect(rmdir).toHaveBeenCalledOnce();
 	expect(end).toHaveBeenCalledOnce();

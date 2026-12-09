@@ -8,7 +8,13 @@ it('provides a complete independent default palette', () => {
 	const colors = resolveTerminalColors();
 	expect(Object.keys(colors).sort()).toEqual([...terminalColorKeys].sort());
 	expect(colors).toEqual(defaultTerminalColors);
-	expect(colors).toMatchObject({ background: '#1e1e1e', foreground: '#d4d4d4', red: '#cd3131' });
+	expect(colors).toMatchObject({
+		background: '#1e1e1e',
+		foreground: '#d4d4d4',
+		cursor: '#ffffff',
+		cursorAccent: '#000000',
+		red: '#cd3131',
+	});
 	colors.background = '#ffffff';
 	expect(resolveTerminalColors().background).toBe('#1e1e1e');
 });

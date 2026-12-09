@@ -1,0 +1,53 @@
+diff --git a/core/rfb.js b/core/rfb.js
+index 80011e4a10203806f14df1ffc3b8425861a965a7..b7c35cc4ce0dcb791ec86067ab2c68859476c4bd 100644
+--- a/core/rfb.js
++++ b/core/rfb.js
+@@ -827,10 +827,10 @@ export default class RFB extends EventTargetMixin {
+                    size.w + 'x' + size.h);
+     }
+
+-    // Gets the the size of the available screen
++    // Fit and negotiate resolution from the same layout box the resize observer uses.
+     _screenSize() {
+-        let r = this._screen.getBoundingClientRect();
+-        return { w: r.width, h: r.height };
++        const [w, h] = this._currentClientSize();
++        return { w, h };
+     }
+
+     _fixScrollbars() {
+diff --git a/core/util/element.js b/core/util/element.js
+index 17d82d58f8a5b3d203e779fabeb5d8a4f697edf2..f3dc429a2b7db9c3886c823d5fd58100604c9aa6 100644
+--- a/core/util/element.js
++++ b/core/util/element.js
+@@ -12,21 +12,26 @@
+
+ export function clientToElement(x, y, elem) {
+     const bounds = elem.getBoundingClientRect();
++    // Display applies its own scale to layout coordinates. Remove ancestor
++    // transforms from viewport coordinates first.
++    const style = window.getComputedStyle(elem);
++    const width = parseFloat(style.width);
++    const height = parseFloat(style.height);
+     let pos = { x: 0, y: 0 };
+     // Clip to target bounds
+     if (x < bounds.left) {
+         pos.x = 0;
+     } else if (x >= bounds.right) {
+-        pos.x = bounds.width - 1;
++        pos.x = Math.max(0, width - 1);
+     } else {
+-        pos.x = x - bounds.left;
++        pos.x = (x - bounds.left) * width / bounds.width;
+     }
+     if (y < bounds.top) {
+         pos.y = 0;
+     } else if (y >= bounds.bottom) {
+-        pos.y = bounds.height - 1;
++        pos.y = Math.max(0, height - 1);
+     } else {
+-        pos.y = y - bounds.top;
++        pos.y = (y - bounds.top) * height / bounds.height;
+     }
+     return pos;
+ }

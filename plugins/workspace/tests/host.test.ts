@@ -12,7 +12,9 @@ import { collectBrowserErrors, expectFormFields } from '../../test/tests/browser
 import { startWorkspaceSsh } from './fixtures/workspace-ssh.js';
 import {
 	verifyFileMutations,
+	verifyPredictiveEcho,
 	verifyQuickCommands,
+	verifyTerminalMouseCoordinates,
 	verifyTerminalSelection,
 	verifyWorkspaceAppearance,
 	verifyWorkspacePanels,
@@ -389,7 +391,14 @@ async function runWorkspace() {
 	await verifyWorkspacePanels(page, workspace, host);
 	const commandBytes: Buffer[] = [];
 	channels[0].on('data', (chunk: Buffer) => commandBytes.push(Buffer.from(chunk)));
+	await verifyTerminalMouseCoordinates(
+		workspace,
+		(data) => channels[0].write(data),
+		() => Buffer.concat(commandBytes).toString('utf8'),
+	);
+	commandBytes.length = 0;
 	await verifyQuickCommands(page, workspace, host, () => Buffer.concat(commandBytes).toString('utf8'));
+	await verifyPredictiveEcho(page, workspace, channels[0]);
 	const sourceId = await verifyWorkspaceSessionPresentation(page, workspace, host, () => {
 		statusSample = Promise.withResolvers<void>();
 		return statusSample.resolve;

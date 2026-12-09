@@ -166,12 +166,12 @@ export const backup = [
 		keys: ['connection_id', 'position'],
 		fields: { connection_id: 'plain', position: 'plain', jump_id: 'plain' },
 	},
-	{
-		table: 'connection_ssh_host_keys',
+	...Object.values(hostKeyTables).map((table): BackupDeclaration[number] => ({
+		table,
 		version: 1,
 		keys: ['connection_id'],
 		fields: { connection_id: 'plain', host: 'plain', port: 'plain', fingerprint: 'plain' },
-	},
+	})),
 ] satisfies BackupDeclaration;
 
 const fields = [

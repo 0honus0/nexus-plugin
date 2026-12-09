@@ -4,8 +4,8 @@ import type { TerminalTheme } from './workspace-catalog-types';
 export const defaultTerminalColors = {
 	background: '#1e1e1e',
 	foreground: '#d4d4d4',
-	cursor: '#d4d4d4',
-	cursorAccent: '#1e1e1e',
+	cursor: '#ffffff',
+	cursorAccent: '#000000',
 	selectionBackground: '#264f78',
 	selectionForeground: '#ffffff',
 	black: '#000000',

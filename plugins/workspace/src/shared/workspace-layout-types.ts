@@ -14,10 +14,10 @@ export const workspacePaneScale = { min: 0.65, max: 1.6, step: 0.1 } as const;
 
 const PaneScaleSchema = z.number().finite().min(workspacePaneScale.min).max(workspacePaneScale.max);
 
+// The surface chooses how panes render. Saved layouts carry pane identity.
 const PanelSchema = z.object({
 	id: WorkspacePaneSchema,
 	contentComponent: WorkspacePaneSchema,
-	renderer: z.enum(['always', 'onlyWhenVisible']).optional(),
 });
 
 const GroupSchema = z.object({

@@ -132,6 +132,30 @@ it('times out an unanswered request and frees the timer', async () => {
 	expect(vi.getTimerCount()).toBe(0);
 });
 
+it('stops waiting for a binding response at the deadline even if the request settles later', async () => {
+	vi.useFakeTimers();
+	const f = fixture();
+	const response = Promise.withResolvers<{ transaction: string; authorizationUrl: string }>();
+	const status = vi.fn();
+	f.json.mockReturnValueOnce(response.promise);
+	let failure: unknown;
+	const flow = bindOidcAccount(f.context, f.view, input, f.controller.signal, status).catch((cause: unknown) => {
+		failure = cause;
+	});
+	try {
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(failure).toMatchObject({ message: 'OIDC_REQUEST_TIMEOUT' });
+		expect(f.popup.close).toHaveBeenCalledOnce();
+	} finally {
+		response.resolve({ transaction, authorizationUrl });
+		await flow;
+	}
+	expect(f.popup.location.assign).not.toHaveBeenCalled();
+	expect(status).not.toHaveBeenCalled();
+	expect(f.channels).toEqual([]);
+	expect(vi.getTimerCount()).toBe(0);
+});
+
 it('cancels a pending binding without a later redirect or stale transaction', async () => {
 	const f = fixture();
 	const pending = Promise.withResolvers<{ authorizationUrl: string; transaction: string }>();

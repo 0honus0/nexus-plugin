@@ -1,5 +1,5 @@
 diff --git a/dist/cjs/guacamole-common.js b/dist/cjs/guacamole-common.js
-index 583f4f5c6e36b8b2f8d28fda63d3a5b8a6529d4a..b72540daba8ada98e078152a99f6626e935ee578 100644
+index 583f4f5c6e36b8b2f8d28fda63d3a5b8a6529d4a..cb564c025f057f0b4e93716378bb899cf1382842 100644
 --- a/dist/cjs/guacamole-common.js
 +++ b/dist/cjs/guacamole-common.js
 @@ -4423,7 +4423,7 @@ Guacamole.Display = function() {
@@ -83,8 +83,41 @@ index 583f4f5c6e36b8b2f8d28fda63d3a5b8a6529d4a..b72540daba8ada98e078152a99f6626e
              });
 
          }
+@@ -12865,27 +12899,11 @@ Guacamole.Position = function Position(template) {
+      */
+     this.fromClientPosition = function fromClientPosition(element, clientX, clientY) {
+
+-        this.x = clientX - element.offsetLeft;
+-        this.y = clientY - element.offsetTop;
+-
+-        // This is all JUST so we can get the position within the element
+-        var parent = element.offsetParent;
+-        while (parent && !(parent === document.body)) {
+-            this.x -= parent.offsetLeft - parent.scrollLeft;
+-            this.y -= parent.offsetTop  - parent.scrollTop;
+-
+-            parent = parent.offsetParent;
+-        }
+-
+-        // Element ultimately depends on positioning within document body,
+-        // take document scroll into account.
+-        if (parent) {
+-            var documentScrollLeft = document.body.scrollLeft || document.documentElement.scrollLeft;
+-            var documentScrollTop = document.body.scrollTop || document.documentElement.scrollTop;
+-
+-            this.x -= parent.offsetLeft - documentScrollLeft;
+-            this.y -= parent.offsetTop  - documentScrollTop;
+-        }
++        // Pointer coordinates are in the transformed viewport. The display
++        // consumes local coordinates before applying its own remote scale.
++        var bounds = element.getBoundingClientRect();
++        this.x = bounds.width ? (clientX - bounds.left) * element.offsetWidth / bounds.width : 0;
++        this.y = bounds.height ? (clientY - bounds.top) * element.offsetHeight / bounds.height : 0;
+
+     };
+
 diff --git a/dist/esm/guacamole-common.js b/dist/esm/guacamole-common.js
-index 9147927c4a02f1ad24aeeafb7960e679d0bfeb91..8071983745015a6ebf5683a0b4a8730bace6307c 100644
+index 9147927c4a02f1ad24aeeafb7960e679d0bfeb91..157e9bd4caaaccf4840b1f5925a02e9a749723ef 100644
 --- a/dist/esm/guacamole-common.js
 +++ b/dist/esm/guacamole-common.js
 @@ -4423,7 +4423,7 @@ Guacamole.Display = function() {
@@ -168,3 +201,35 @@ index 9147927c4a02f1ad24aeeafb7960e679d0bfeb91..8071983745015a6ebf5683a0b4a8730b
              });
 
          }
+@@ -12865,26 +12899,10 @@ Guacamole.Position = function Position(template) {
+      */
+     this.fromClientPosition = function fromClientPosition(element, clientX, clientY) {
+
+-        this.x = clientX - element.offsetLeft;
+-        this.y = clientY - element.offsetTop;
+-
+-        // This is all JUST so we can get the position within the element
+-        var parent = element.offsetParent;
+-        while (parent && !(parent === document.body)) {
+-            this.x -= parent.offsetLeft - parent.scrollLeft;
+-            this.y -= parent.offsetTop  - parent.scrollTop;
+-
+-            parent = parent.offsetParent;
+-        }
+-
+-        // Element ultimately depends on positioning within document body,
+-        // take document scroll into account.
+-        if (parent) {
+-            var documentScrollLeft = document.body.scrollLeft || document.documentElement.scrollLeft;
+-            var documentScrollTop = document.body.scrollTop || document.documentElement.scrollTop;
+-
+-            this.x -= parent.offsetLeft - documentScrollLeft;
+-            this.y -= parent.offsetTop  - documentScrollTop;
+-        }
++        // Pointer coordinates are in the transformed viewport. The display
++        // consumes local coordinates before applying its own remote scale.
++        var bounds = element.getBoundingClientRect();
++        this.x = bounds.width ? (clientX - bounds.left) * element.offsetWidth / bounds.width : 0;
++        this.y = bounds.height ? (clientY - bounds.top) * element.offsetHeight / bounds.height : 0;
+
+     };

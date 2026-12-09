@@ -154,6 +154,30 @@ test(
 		}
 		await expect(desktop.row('while-away.txt')).toBeVisible();
 		await expect(desktop.row('alpha.txt')).toHaveAttribute('aria-pressed', 'true');
+
+		const destinationListing = (url: URL) =>
+			url.pathname.endsWith('/directory') && url.searchParams.get('path') === '/destination';
+
+		await desktop.page.route(
+			destinationListing,
+			(route) => route.fulfill({ status: 503, json: { code: 'WORKSPACE_OPERATION_FAILED' } }),
+			{ times: 1 },
+		);
+		const location = desktop.files.getByRole('combobox', { name: 'Remote path', exact: true });
+		const failed = desktop.page.waitForResponse((response) => destinationListing(new URL(response.url())));
+		await location.fill('/destination');
+		await location.press('Enter');
+		assert.equal((await failed).status(), 503);
+		await expect(desktop.row('alpha.txt')).toBeVisible();
+		const retry = desktop.page.locator('[data-ui="toast"]').getByRole('button', { name: 'Retry', exact: true });
+		await expect(retry).toBeVisible();
+		const retried = desktop.page.waitForResponse((response) => destinationListing(new URL(response.url())));
+		await retry.click();
+		assert.equal((await retried).status(), 200);
+		await expect(desktop.row('Parent directory')).toBeVisible();
+		await desktop.row('Parent directory').click();
+		await expect(desktop.row('alpha.txt')).toBeVisible();
+
 		const heading = desktop.files.locator('.workspace-file-columns');
 		const fileNames = desktop.list.locator('[data-file-path]').filter({ hasText: /^alpha|^zulu/u });
 		await expect(fileNames).toHaveCount(2);

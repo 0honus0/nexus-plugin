@@ -14,6 +14,7 @@ import { previewFormat } from './preview-formats.js';
 import { PreviewDocument } from './preview-document.js';
 import { EditorPreferences } from './editor-preferences.js';
 import { FileManagerWindow } from './file-manager-window.js';
+import { FileManagerResume } from './file-manager-resume.js';
 import { FilePreferences } from './file-preferences.js';
 import { FileManagerI18n, registerFileNotices } from './file-manager-i18n.js';
 import './file-browser.css';
@@ -57,6 +58,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 	};
 
 	const preferences = new FilePreferences(context);
+	const resume = new FileManagerResume(context);
 	const connections = shallowRef<ConnectionsClientApi>();
 	const credentials = shallowRef<CredentialsClientApi>();
 	context.use(
@@ -80,7 +82,15 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 	);
 	const api = {
 		bindWindow(view: PluginWindowApi, owner: PluginScopeApi) {
-			const window = new FileManagerWindow(context, view, owner.signal, preferences, openFile, connections);
+			const window = new FileManagerWindow(
+				context,
+				view,
+				owner.signal,
+				preferences,
+				openFile,
+				connections,
+				resume,
+			);
 			const removePluginCleanup = context.onDispose(dispose);
 			const removeViewCleanup = view.onDispose(dispose);
 			const removeOwnerCleanup = owner === view ? undefined : owner.onDispose(dispose);

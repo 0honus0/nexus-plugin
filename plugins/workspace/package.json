@@ -15,7 +15,7 @@
     "test": "pnpm build && vitest run"
   },
   "peerDependencies": {
-    "nexus-terminal": "~0.0.1",
+    "nexus-terminal": ">=0.0.2",
     "vue": "^3.5.45"
   },
   "nexus": {

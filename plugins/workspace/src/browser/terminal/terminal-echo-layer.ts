@@ -22,6 +22,7 @@ export class TerminalEchoLayer {
 	#restoration = 0;
 	#predictionEnabled = false;
 	#expiry: ReturnType<typeof setTimeout> | undefined;
+	#echoLine: { row: number; column: number; prefix: string } | undefined;
 
 	constructor(
 		private readonly terminal: Terminal,
@@ -39,7 +40,11 @@ export class TerminalEchoLayer {
 		this.#element.addEventListener('compositionend', this.#compositionEnd, true);
 		this.#subscriptions = [
 			terminal.onRender(this.#schedule),
-			terminal.onScroll(this.reset),
+			terminal.onScroll(() => {
+				const { type, viewportY, baseY } = terminal.buffer.active;
+				// Live output also scrolls xterm. Only leaving the normal live viewport invalidates learning.
+				if (type !== 'normal' || viewportY !== baseY) this.reset();
+			}),
 			terminal.onSelectionChange(this.reset),
 		];
 		this.#hide();
@@ -51,8 +56,6 @@ export class TerminalEchoLayer {
 			!this.#composing &&
 			buffer.type === 'normal' &&
 			buffer.viewportY === buffer.baseY &&
-			!this.terminal.modes.applicationCursorKeysMode &&
-			!this.terminal.modes.applicationKeypadMode &&
 			!this.terminal.modes.insertMode &&
 			this.terminal.modes.mouseTrackingMode === 'none' &&
 			!this.terminal.hasSelection() &&
@@ -61,6 +64,14 @@ export class TerminalEchoLayer {
 				?.translateToString(true, buffer.cursorX)
 				.trim()
 		);
+	}
+
+	#readEchoLine() {
+		if (!this.#echo.awaitingEcho || !this.#eligible()) return;
+		const { baseY, cursorY, cursorX } = this.terminal.buffer.active;
+		const row = baseY + cursorY;
+		const line = this.terminal.buffer.active.getLine(row);
+		if (line) return { row, column: cursorX, prefix: line.translateToString(false, 0, cursorX) };
 	}
 
 	#hide() {
@@ -94,9 +105,13 @@ export class TerminalEchoLayer {
 			this.#hide();
 			return;
 		}
-		const box = this.#screen.getBoundingClientRect(),
-			cellWidth = box.width / this.terminal.cols,
-			cellHeight = box.height / this.terminal.rows;
+		// This layer lives inside the screen and inherits the window's animation.
+		const cellWidth = this.#screen.clientWidth / this.terminal.cols;
+		const cellHeight = this.#screen.clientHeight / this.terminal.rows;
+		if (!cellWidth || !cellHeight) {
+			this.#hide();
+			return;
+		}
 		Object.assign(this.#layer.style, {
 			left: `${buffer.cursorX * cellWidth}px`,
 			top: `${buffer.cursorY * cellHeight}px`,
@@ -129,6 +144,7 @@ export class TerminalEchoLayer {
 
 	#clearPreview() {
 		this.#epoch++;
+		this.#echoLine = undefined;
 		this.#decoder.decode();
 		clearTimeout(this.#expiry);
 		this.#hide();
@@ -185,13 +201,30 @@ export class TerminalEchoLayer {
 	write(data: Uint8Array) {
 		// Decode in the caller's frame order, never asynchronously through Blob.text().
 		const generation = this.#epoch;
+		if (!this.#writes) this.#echoLine = this.#readEchoLine();
 		this.#writes++;
 		this.#hide();
 		const text = this.#decoder.decode(data, { stream: true });
 		this.terminal.write(data, () => {
 			this.#writes--;
 			if (this.#disposed) return;
-			if (generation === this.#epoch) this.#echo.output(text);
+			if (generation === this.#epoch) {
+				const before = this.#echoLine;
+				const after = this.#readEchoLine();
+				// A shell may repaint the command as it echoes. Confirm the append on the same rendered line.
+				const appended =
+					before &&
+					after &&
+					before.row === after.row &&
+					after.column > before.column &&
+					after.prefix.startsWith(before.prefix) &&
+					/[\x08\x1b]/u.test(text) &&
+					!/[\r\n]/u.test(text)
+						? after.prefix.slice(before.prefix.length)
+						: undefined;
+				this.#echo.output(text, appended);
+				this.#echoLine = this.#echo.awaitingEcho ? after : undefined;
+			}
 			this.#schedule();
 		});
 	}

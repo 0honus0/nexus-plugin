@@ -35,6 +35,7 @@ export class DirectoryCache {
 	}
 
 	get(path: string): RemoteDirectory | undefined {
+		if (this.lifetime.aborted) return;
 		const cached = this.#snapshots.get(path);
 		if (!cached) return;
 		if (cached.expiresAt <= performance.now()) {
@@ -71,6 +72,7 @@ export class DirectoryCache {
 	}
 
 	read(path: string): Promise<RemoteDirectory> {
+		if (this.lifetime.aborted) return Promise.reject(this.lifetime.reason);
 		this.cancelExcept(path);
 		const cached = this.get(path);
 		if (cached) return Promise.resolve(cached);

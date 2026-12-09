@@ -11,6 +11,7 @@
 	} from 'nexus-terminal/browser';
 	import { UiButton } from 'nexus-terminal/browser/ui';
 	import { computed, ref, shallowRef } from 'vue';
+	import { z } from 'zod';
 	import { EmptySchema, ProviderOutputSchema, RevisionSchema } from '../sdk-fixture-types.js';
 
 	const { context, view } = defineProps<PluginWindowProps>();
@@ -131,6 +132,11 @@
 			.catch((cause: unknown) => cause);
 		if (!(failure instanceof PluginHttpError) || failure.status !== 409 || failure.code !== problem.code)
 			throw new Error('SDK_HTTP_ERROR_CONTRACT');
+		await Promise.all([
+			http.json('/empty', z.undefined(), { method: 'DELETE', signal: view.signal }),
+			http.json('/reset-content', z.undefined(), { method: 'POST', signal: view.signal }),
+			http.json('/binary', z.undefined(), { method: 'HEAD', signal: view.signal }),
+		]);
 		tasks.background('sdk-background', (signal) => signal.throwIfAborted());
 		const external = new AbortController();
 		await tasks

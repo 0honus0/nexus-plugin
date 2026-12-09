@@ -22,6 +22,7 @@ export function terminalTextWidth(text: string) {
  */
 export class TerminalLocalEcho {
 	#pending: { text: string; sentAt: number; predicted: boolean }[] = [];
+	#submitted = false;
 	#observed = false;
 	#slowSamples = 0;
 	#secret = false;
@@ -40,16 +41,28 @@ export class TerminalLocalEcho {
 		return !this.#secret && (this.mode() === 'on' || this.automaticEnabled);
 	}
 
+	get awaitingEcho() {
+		return this.#pending.length > 0;
+	}
+
 	#clear() {
 		this.#pending = [];
+		this.#submitted = false;
 		this.#observed = false;
 	}
 
 	input(text: string, eligible = true) {
+		if (!eligible || this.mode() === 'off' || this.#secret) {
+			this.#clear();
+			return;
+		}
+		if (text === '\r') {
+			// The submitted line can still confirm latency. The next prompt needs its own echo.
+			this.#submitted = this.awaitingEcho;
+			this.#observed = false;
+			return;
+		}
 		if (
-			!eligible ||
-			this.mode() === 'off' ||
-			this.#secret ||
 			!printable.test(text) ||
 			/[\p{M}\p{Cf}]/u.test(text) ||
 			text.length > 256 ||
@@ -58,22 +71,30 @@ export class TerminalLocalEcho {
 			this.#clear();
 			return;
 		}
+		if (this.#submitted) return;
 		const predicted = this.#observed && this.predictionEnabled && this.#pending.every((item) => item.predicted);
 		this.#pending.push({ text, sentAt: this.now(), predicted });
 	}
 
-	output(text: string) {
-		// Keep enough context for prompts split across WS frames. Controls invalidate predictions.
+	output(text: string, appended?: string) {
+		// Keep enough context for prompts split across WS frames.
 		this.#tail = (this.#tail + text)
 			.split(/[\r\n]/)
 			.at(-1)!
 			.slice(-256);
 		this.#secret = secretPrompt.test(this.#tail);
-		if (this.#secret) {
+		if (
+			this.#secret ||
+			(appended !== undefined &&
+				!this.#pending
+					.map((item) => item.text)
+					.join('')
+					.startsWith(appended))
+		) {
 			this.#clear();
 			return;
 		}
-		for (const char of text) {
+		for (const char of appended ?? text) {
 			const first = this.#pending[0];
 			if (!first || !first.text.startsWith(char)) {
 				this.#clear();
@@ -82,16 +103,19 @@ export class TerminalLocalEcho {
 			first.text = first.text.slice(char.length);
 			if (!first.text) {
 				this.#pending.shift();
-				this.#observed = true;
+				this.#observed = !this.#submitted;
 				this.#slowSamples =
 					this.now() - first.sentAt >= 120 ? Math.min(requiredSlowEchoes, this.#slowSamples + 1) : 0;
 			}
 		}
+		if (!this.awaitingEcho) this.#submitted = false;
 	}
 
 	text() {
 		if (this.#pending.some((item) => this.now() - item.sentAt > 2000)) this.expire();
-		return this.#pending.every((item) => item.predicted) ? this.#pending.map((item) => item.text).join('') : '';
+		return !this.#submitted && this.#pending.every((item) => item.predicted)
+			? this.#pending.map((item) => item.text).join('')
+			: '';
 	}
 
 	expire() {

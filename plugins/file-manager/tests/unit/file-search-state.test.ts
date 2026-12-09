@@ -101,3 +101,38 @@ it('keeps results for a background refresh and clears them for a manual refresh'
 		scope.stop();
 	}
 });
+
+it('replaces an in-flight search when the directory contents change', async () => {
+	const scope = effectScope();
+	const signal = new AbortController().signal;
+	const json = vi.fn();
+	const report = vi.fn();
+	const search = scope.run(() =>
+		useFileSearch(
+			{ signal, app: { http: { json }, log: { report } } } as unknown as PluginContextApi,
+			'fixture',
+			ref('/'),
+			signal,
+		),
+	)!;
+	try {
+		const before = Promise.withResolvers<FileSearchResult>();
+		const after = Promise.withResolvers<FileSearchResult>();
+		json.mockReturnValueOnce(before.promise).mockReturnValueOnce(after.promise);
+		search.query.value = 'txt';
+		const stale = search.search();
+		const refreshed = search.refresh();
+		expect(json).toHaveBeenCalledTimes(2);
+		expect(json.mock.calls[0][2].signal.aborted).toBe(true);
+		expect(search.searching.value).toBe(true);
+		after.resolve(result('new.txt'));
+		await refreshed;
+		before.resolve(result('removed.txt'));
+		await stale;
+		expect(search.entries.value).toEqual(result('new.txt').entries);
+		expect(search.searching.value).toBe(false);
+		expect(report).not.toHaveBeenCalled();
+	} finally {
+		scope.stop();
+	}
+});

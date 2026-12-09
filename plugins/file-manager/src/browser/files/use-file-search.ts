@@ -92,6 +92,6 @@ export function useFileSearch(ctx: PluginContextApi, sessionId: string, path: Re
 		active: computed(() => !!query.value.trim()),
 		search,
 
-		refresh: () => (searching.value ? undefined : search(true)),
+		refresh: () => search(entries.value !== undefined),
 	};
 }

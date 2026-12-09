@@ -496,9 +496,18 @@
 		peer?.focus();
 	}
 
-	function leaveToolbar(event: PointerEvent): void {
-		if (event.pointerType === 'mouse' && !toolbar.value?.querySelector(':focus-visible'))
+	function closeToolbarIfIdle(controls: HTMLElement): void {
+		if (!controls.hasAttribute('data-ui-tooltip-open') && !toolbar.value?.querySelector(':focus-visible'))
 			toolbarShown.value = false;
+	}
+
+	function leaveToolbar(event: PointerEvent): void {
+		if (event.pointerType === 'mouse') closeToolbarIfIdle(event.currentTarget as HTMLElement);
+	}
+
+	function toolbarTooltipChanged(event: Event): void {
+		const controls = event.currentTarget as HTMLElement;
+		if (!controls.matches(':hover')) closeToolbarIfIdle(controls);
 	}
 
 	function revealToolbar(event: MouseEvent): void {
@@ -567,7 +576,9 @@
 			v-if="state === 'connected'"
 			class="remote-desktop-controls"
 			:data-expanded="!hideToolbar || undefined"
+			data-ui-tooltip-region
 			@pointerleave="leaveToolbar"
+			@ui-tooltip-open-change="toolbarTooltipChanged"
 			@keydown.esc="dismissToolbar"
 		>
 			<button

@@ -161,7 +161,20 @@ test('发布镜像安装独立插件并执行 SDK 契约', { timeout: 120000 }, 
 		await expect(panel.getByText('Revision 2 current')).toBeVisible();
 		await json(pluginPath + '/revision', { revision: 3 }, 'PATCH');
 		await expect(panel.getByText('Revision 3 current')).toBeVisible();
+		const emptyResponses = [
+			['/empty', 'DELETE', 204],
+			['/reset-content', 'POST', 205],
+			['/binary', 'HEAD', 200],
+		].map(([path, method, status]) =>
+			page.waitForResponse(
+				(response) =>
+					new URL(response.url()).pathname === pluginPath + path &&
+					response.request().method() === method &&
+					response.status() === status,
+			),
+		);
 		await panel.getByRole('button', { name: 'Probe HTTP and tasks' }).click();
+		await Promise.all(emptyResponses);
 		await expect(panel.getByTestId('sdk-result')).toHaveText('node-provider SDK_TEST_CONFLICT true');
 		for (const event of [
 			'started:run',

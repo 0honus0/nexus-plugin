@@ -16,8 +16,8 @@
     }
   },
   "peerDependencies": {
-    "@nexus-terminal/ssh": "~0.0.1",
-    "nexus-terminal": "~0.0.1",
+    "@nexus-terminal/ssh": "~0.0.2",
+    "nexus-terminal": ">=0.0.2",
     "vue": "^3.5.45",
     "zod": "^4.6.7"
   },
@@ -39,7 +39,7 @@
     },
     "dependsOn": {
       "@nexus-terminal/credentials": "~0.0.1",
-      "@nexus-terminal/ssh": "~0.0.1"
+      "@nexus-terminal/ssh": "~0.0.2"
     },
     "i18n": {
       "zh-CN": {

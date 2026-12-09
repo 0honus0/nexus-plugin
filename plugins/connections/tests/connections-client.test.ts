@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import { ConnectionsClient } from '../src/browser/connections-client-api.js';
 import { parseQuickAddress } from '../../../shared/browser/connections/ssh-address.mjs';
-import type { ConnectionCatalog } from '../src/shared/connection-types.js';
+import { ConnectionInputSchema, ConnectionSchema, type ConnectionCatalog } from '../src/shared/connection-types.js';
 
 test('合并目录请求并丢弃读取期间被新修订替代的结果', async () => {
 	type Snapshot = ConnectionCatalog & { revision: number };
@@ -124,6 +124,87 @@ test('reads the new revision if its notice arrives as the previous catalog settl
 	queueMicrotask(() => observer.updated({ revision: 2 }));
 	await reading;
 	assert.equal(reads, 2);
+});
+
+test('keeps a newly saved connection visible while waiting for the first complete catalog', async () => {
+	const input = ConnectionInputSchema.parse({ name: 'New', type: 'vnc', host: 'localhost', port: 5900 });
+	const saved = { ...input, id: '683ac983-e9cf-4cab-8d4a-4d91e5581617', createdAt: 1, updatedAt: 1 };
+	const existing = { ...saved, id: 'f89f14a1-792d-48ea-93c7-3c34ec7bb37c', name: 'Existing' };
+	const read = Promise.withResolvers<ConnectionCatalog & { revision: number }>();
+	const signal = new AbortController().signal;
+	const client = new ConnectionsClient({
+		signal,
+
+		use() {},
+
+		app: {
+			state: { subscribe() {} },
+			http: {
+				json: (_path: string, _schema: unknown, options?: RequestInit) =>
+					options?.method ? saved : read.promise,
+			},
+			tasks: { run: (work: (signal: AbortSignal) => Promise<unknown>) => work(signal) },
+			log: { report() {} },
+		},
+	} as unknown as PluginContextApi);
+	assert.deepEqual(await client.create(input), saved);
+	assert.deepEqual(client.catalog.value.connections, [saved]);
+	assert.equal(client.loaded.value, false);
+	read.resolve({ revision: 2, connections: [existing, saved], tags: [] });
+	await client.refresh();
+	assert.equal(client.loaded.value, true);
+	assert.deepEqual(client.catalog.value.connections, [existing, saved]);
+});
+
+test('only the latest editor request can open the connection manager and a stale dismissal keeps the newer request', async () => {
+	const first = ConnectionSchema.parse({
+		id: '683ac983-e9cf-4cab-8d4a-4d91e5581617',
+		name: 'First',
+		type: 'ssh',
+		host: 'localhost',
+		port: 22,
+		createdAt: 1,
+		updatedAt: 1,
+	});
+	const second = { ...first, id: 'f89f14a1-792d-48ea-93c7-3c34ec7bb37c', name: 'Second' };
+	const snapshot = { revision: 1, connections: [first, second], tags: [] };
+	const pending = Promise.withResolvers<typeof snapshot>();
+	const opened: string[] = [];
+	let failOpen = false;
+	const client = new ConnectionsClient({
+		signal: new AbortController().signal,
+
+		use() {},
+
+		app: {
+			state: { subscribe() {} },
+			http: { json: () => pending.promise },
+			windows: {
+				open(id: string) {
+					if (failOpen) throw new Error('fixture window unavailable');
+					opened.push(id);
+				},
+			},
+		},
+	} as unknown as PluginContextApi);
+	await using resources = new AsyncDisposableStack();
+	const controller = new AbortController();
+	resources.defer(() => controller.abort());
+	const firstRequest = client.openEditor(first.id, controller.signal);
+	const secondRequest = client.openEditor(second.id, controller.signal);
+	pending.resolve(snapshot);
+	await Promise.all([firstRequest, secondRequest]);
+	assert.deepEqual(opened, ['main']);
+	const request = client.editorRequest.value!;
+	assert.equal(request.connectionId, second.id);
+
+	failOpen = true;
+	await assert.rejects(client.openEditor(first.id, controller.signal), /fixture window unavailable/u);
+	assert.equal(client.editorRequest.value, request);
+	failOpen = false;
+	await client.openEditor(first.id, controller.signal);
+	client.clearEditorRequest(request);
+	assert.equal(client.editorRequest.value?.connectionId, first.id);
 });
 
 test('parseQuickAddress splits ssh commands, user@host:port, and IPv6 endpoints safely', () => {

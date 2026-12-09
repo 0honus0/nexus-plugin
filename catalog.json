@@ -823,6 +823,58 @@
             "integrity": "sha512-HUoH/KzBHbkA7CmmpaxBpZW3K2eoeWPBzUigyzuTvC1zMxy87kleSK2tl9z4AFqFfYib6dGkgCZqh6XeAlMK1w=="
           }
         ]
+      },
+      {
+        "package": {
+          "name": "@nexus-terminal/workspace",
+          "version": "0.0.2",
+          "type": "module",
+          "description": "SSH terminals, files, server status and quick commands",
+          "displayName": "Remote Terminal",
+          "files": [
+            "dist"
+          ],
+          "peerDependencies": {
+            "nexus-terminal": ">=0.0.2",
+            "vue": "^3.5.45"
+          },
+          "nexus": {
+            "kind": "application",
+            "icon": "square-terminal",
+            "entry": {
+              "backend": "dist/node/index.js",
+              "frontend": "dist/browser/index.js"
+            },
+            "dependsOn": {
+              "@nexus-terminal/credentials": "~0.0.1",
+              "@nexus-terminal/connections": "~0.0.2",
+              "@nexus-terminal/remote-tools": "~0.0.1",
+              "@nexus-terminal/file-manager": "~0.0.2"
+            },
+            "i18n": {
+              "zh-CN": {
+                "displayName": "远程终端",
+                "description": "SSH 终端、文件管理、服务器状态和快捷指令"
+              }
+            }
+          },
+          "engines": {
+            "node": ">=26.13.1"
+          },
+          "scripts": {
+            "build": "node ../../scripts/build-plugin.mjs",
+            "typecheck": "vue-tsc --noEmit",
+            "test:setup": "playwright install --with-deps chromium",
+            "test:native": "bash ../../scripts/ci/native-transfer.sh workspace",
+            "test": "pnpm build && vitest run"
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/workspace/v0.0.2/workspace-0.0.2.tgz",
+            "integrity": "sha512-kYm+CCUqiTBrCrxXFTivW1Ijo8uepUN2eFFDjXSKZzIRGildilr2DxWG3RXEVeI7utSXbdoqQEI4quJzxqyK8g=="
+          }
+        ]
       }
     ]
   },

@@ -930,5 +930,56 @@
         ]
       }
     ]
+  },
+  {
+    "id": "@nexus-terminal/theme",
+    "versions": [
+      {
+        "package": {
+          "name": "@nexus-terminal/theme",
+          "version": "0.0.1",
+          "type": "module",
+          "displayName": "Theme",
+          "description": "Customize light and dark palettes and component corners in Nexus",
+          "files": [
+            "dist",
+            "README.md"
+          ],
+          "peerDependencies": {
+            "nexus-terminal": ">=0.0.2",
+            "vue": "^3.5.45",
+            "vue-i18n": "^11.4.22"
+          },
+          "engines": {
+            "node": ">=26.13.1"
+          },
+          "nexus": {
+            "kind": "application",
+            "icon": "palette",
+            "entry": {
+              "frontend": "dist/browser/index.js"
+            },
+            "i18n": {
+              "zh-CN": {
+                "displayName": "主题",
+                "description": "自定义 Nexus 的浅色、深色配色和组件圆角"
+              }
+            }
+          },
+          "scripts": {
+            "build": "node ../../scripts/build-plugin.mjs",
+            "test:setup": "playwright install --with-deps chromium",
+            "typecheck": "vue-tsc -p tsconfig.json --noEmit",
+            "test": "pnpm build && tsx --test tests/*.test.ts"
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/theme/v0.0.1/theme-0.0.1.tgz",
+            "integrity": "sha512-L62EpwZitZuxzXTsraiQ160Da2s/YffW3F630F3V4fYzCYn1Mwm+8qEgTp3J3r0rbW2+BZnolBCbMUFOmusTQw=="
+          }
+        ]
+      }
+    ]
   }
 ]

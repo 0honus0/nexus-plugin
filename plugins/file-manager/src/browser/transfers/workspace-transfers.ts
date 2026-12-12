@@ -5,6 +5,7 @@ import {
 	TransferEventSchema,
 	canCancelTransfer,
 	isTransferFinished,
+	isUncertainTransferError,
 	type TransferTask,
 } from '../../shared/workspace-transfer-types';
 import { describeWorkspaceError } from '../workspace-error';
@@ -12,9 +13,15 @@ import { WorkspaceClient } from '../workspace-client';
 import { workspaceUuid } from '../workspace-uuid';
 import { groupTransferTasks } from './transfer-presentation';
 import { ArchiveDownloadTicketSchema, FolderUploadConflictsSchema } from '../../shared/workspace-transfer-http-types';
+import { FileSessionListSchema, sameFileSessionIdentity, type FileSessionInfo } from '../../shared/file-session-types';
 import { treeForm, treeManifest, type UploadTreeEntry } from '../files/transfer-tree';
 
 type UploadDecision = 'overwrite' | 'skip';
+
+interface UploadOutcome {
+	state: 'completed' | 'skipped' | 'failed' | 'canceled' | 'unknown';
+	error?: TransferTask['error'];
+}
 
 interface UploadBatch {
 	id: string;
@@ -47,7 +54,8 @@ export class WorkspaceTransfers {
 	readonly #signal: AbortSignal;
 	readonly #client: WorkspaceClient;
 	readonly #uploads = new PQueue({ concurrency: 3 });
-	readonly #retryFiles = new Map<string, { file: File; sessionId: string; directory: string }>();
+	readonly #retryFiles = new Map<string, { file: File; directory: string }>();
+	readonly #uploadOutcomes = new Map<string, UploadOutcome>();
 	readonly #uploadTreePaths = new Map<string, string[]>();
 	readonly #completedIds = new Set<string>();
 	readonly #backendIds = new Set<string>();
@@ -55,19 +63,27 @@ export class WorkspaceTransfers {
 	readonly #prompts = shallowRef<UploadConflict[]>([]);
 	readonly uploadConflicts = computed(() => this.#prompts.value);
 	readonly #log: PluginContextApi['app']['log'];
-	readonly #completed: () => void;
+	readonly #directoriesChanged: (sessionIds?: readonly string[]) => void;
+	#hasSnapshot = false;
+	#needsDirectorySync = false;
 
-	constructor(ctx: PluginContextApi, viewSignal: AbortSignal, completed: () => void) {
+	constructor(
+		ctx: PluginContextApi,
+		viewSignal: AbortSignal,
+		directoriesChanged: (sessionIds?: readonly string[]) => void,
+		private readonly sessions: () => readonly FileSessionInfo[] = () => [],
+	) {
 		this.#signal = AbortSignal.any([ctx.signal, viewSignal, this.#lifetime.signal]);
 		this.#signal.throwIfAborted();
 		this.#client = new WorkspaceClient(ctx, this.#signal);
 		this.#log = ctx.app.log;
-		this.#completed = completed;
+		this.#directoriesChanged = directoriesChanged;
 		this.#signal.addEventListener(
 			'abort',
 			() => {
 				this.connected.value = false;
 				this.#retryFiles.clear();
+				this.#uploadOutcomes.clear();
 				this.#uploadTreePaths.clear();
 				const pending = this.active.value.filter(
 					(task) => this.#controllers.has(task.id) && canCancelTransfer(task),
@@ -89,7 +105,11 @@ export class WorkspaceTransfers {
 				if (!this.#signal.aborted) this.connected.value = true;
 			},
 
-			onDisconnected: () => (this.connected.value = false),
+			onDisconnected: () => {
+				this.connected.value = false;
+				this.#needsDirectorySync = true;
+				for (const [id, outcome] of this.#uploadOutcomes) this.#settleUpload(id, outcome);
+			},
 
 			onMessage: (_socket, event) => this.#receive(event.data),
 		});
@@ -99,6 +119,7 @@ export class WorkspaceTransfers {
 
 	#forget(id: string): void {
 		this.#retryFiles.delete(id);
+		this.#uploadOutcomes.delete(id);
 		this.#uploadTreePaths.delete(id);
 		this.#completedIds.delete(id);
 	}
@@ -107,17 +128,11 @@ export class WorkspaceTransfers {
 		return this.#uploadTreePaths.get(task.id) ?? task.paths;
 	}
 
-	accept(tasks: TransferTask[]) {
-		if (this.#signal.aborted) return;
-		const known = new Set(this.tasks.value.map(({ id }) => id));
-		for (const task of tasks) {
-			this.#backendIds.add(task.id);
-			if (!known.has(task.id)) this.tasks.value.push(task);
-		}
-		if (tasks[0]?.batchId) {
-			this.focusedBatch.value = tasks[0].batchId;
-			this.open.value = true;
-		}
+	accept(batchId: string | undefined) {
+		if (this.#signal.aborted || !batchId) return;
+		// HTTP confirms acceptance. The transfer socket owns task state and removal.
+		this.focusedBatch.value = batchId;
+		this.open.value = true;
 	}
 
 	#receive(data: string): void {
@@ -128,57 +143,79 @@ export class WorkspaceTransfers {
 				const incoming = new Set(value.tasks.map((task) => task.id));
 				for (const id of this.#backendIds) if (!incoming.has(id)) this.#forget(id);
 				const local = this.tasks.value.filter(
-					(task) =>
-						!this.#backendIds.has(task.id) &&
-						!incoming.has(task.id) &&
-						(this.#retryFiles.has(task.id) || this.#controllers.has(task.id)),
+					(task) => !this.#backendIds.has(task.id) && !incoming.has(task.id),
 				);
 				this.#backendIds.clear();
 				for (const task of value.tasks) this.#backendIds.add(task.id);
 				this.tasks.value = [...value.tasks, ...local];
+				if (this.#hasSnapshot || this.#needsDirectorySync) this.#directoriesChanged();
+				this.#hasSnapshot = true;
+				this.#needsDirectorySync = false;
 			} else {
-				const current = new Map(this.tasks.value.map((task) => [task.id, task]));
-				for (const id of value.removed) {
-					current.delete(id);
-					this.#backendIds.delete(id);
-					this.#forget(id);
+				if (value.tasks.length || value.progress.length || value.removed.length) {
+					const current = new Map(this.tasks.value.map((task) => [task.id, task]));
+					for (const id of value.removed) {
+						current.delete(id);
+						this.#backendIds.delete(id);
+						this.#forget(id);
+					}
+					for (const task of value.tasks) {
+						this.#backendIds.add(task.id);
+						current.set(task.id, task);
+					}
+					for (const progress of value.progress) {
+						const task = current.get(progress.id);
+						if (task && this.#backendIds.has(progress.id)) {
+							const { fileProgress, ...update } = progress;
+							current.set(progress.id, {
+								...task,
+								...update,
+								fileProgress: fileProgress
+									? { ...task.fileProgress, ...fileProgress }
+									: task.fileProgress,
+							});
+						}
+					}
+					this.tasks.value = [...current.values()];
 				}
-				for (const task of value.tasks) {
-					this.#backendIds.add(task.id);
-					current.set(task.id, task);
-				}
-				this.tasks.value = [...current.values()];
+				if (value.directorySessions.length) this.#directoriesChanged(value.directorySessions);
 			}
-			let directoryChanged = false;
 			for (const task of value.tasks) {
-				if (!isTransferFinished(task.state) || this.#completedIds.has(task.id)) continue;
+				if (!isTransferFinished(task.state)) continue;
+				this.#uploadOutcomes.delete(task.id);
+				if (this.#completedIds.has(task.id)) continue;
 				this.#completedIds.add(task.id);
-				if (task.state === 'completed' || task.state === 'skipped') this.#retryFiles.delete(task.id);
-				// Reconcile remote entries after a confirmed mutation or an uncertain write.
-				directoryChanged ||=
-					task.kind !== 'download' && (task.state === 'completed' || task.state === 'unknown');
+				if (['completed', 'skipped', 'unknown'].includes(task.state)) this.#retryFiles.delete(task.id);
 				if (task.error && ['failed', 'unknown'].includes(task.state))
 					this.#log.report({
 						level: 'error',
 						code: typeof task.error.code === 'string' ? task.error.code : 'WORKSPACE_OPERATION_FAILED',
 						params: { taskId: task.id },
-						userVisible: false,
+						userVisible:
+							value.type === 'changed' &&
+							(task.kind === 'compress' || task.kind === 'extract') &&
+							this.sessions().some(({ id }) => task.sessionIds.includes(id)),
 					});
 			}
-			if (directoryChanged) this.#completed();
 		} catch (cause) {
 			this.#client.report(cause);
 		}
 	}
 
+	#sessionIdentity(id: string) {
+		const session = this.sessions().find((item) => item.id === id);
+		return session && { connectionId: session.connectionId, serverIdentity: session.serverIdentity };
+	}
+
 	upload(sessionId: string, directory: string, files: FileList | File[], overwrite = false, destination = ''): void {
 		if (this.#signal.aborted) return;
 		const batch: UploadBatch = { id: workspaceUuid(), decision: overwrite ? 'overwrite' : undefined };
+		const sessionIdentity = this.#sessionIdentity(sessionId);
 		for (const file of Array.from(files)) {
 			if (this.#signal.aborted) return;
 			const id = workspaceUuid();
 			const controller = new AbortController();
-			this.#retryFiles.set(id, { file, sessionId, directory });
+			this.#retryFiles.set(id, { file, directory });
 			this.#controllers.set(id, controller);
 			const path = directory.replace(/\/$/, '') + '/' + file.name;
 			this.tasks.value.push({
@@ -192,6 +229,7 @@ export class WorkspaceTransfers {
 				paths: [path],
 				destinationPath: directory,
 				sessionIds: [sessionId],
+				sessionIdentity,
 				totalBytes: file.size,
 				bytes: 0,
 				completedItems: 0,
@@ -238,6 +276,44 @@ export class WorkspaceTransfers {
 		for (const item of confirmed) item.resolve(decision);
 	}
 
+	#settleUpload(id: string, outcome: UploadOutcome) {
+		const task = this.tasks.value.find((item) => item.id === id);
+		this.#uploadOutcomes.delete(id);
+		if (!task || isTransferFinished(task.state)) return;
+		const { state, error } = outcome;
+		const acknowledged = state === 'completed' || state === 'skipped';
+		if (this.connected.value && (acknowledged || this.#backendIds.has(id))) {
+			// Keep the HTTP result until a socket update arrives or the socket disconnects.
+			this.#uploadOutcomes.set(id, outcome);
+			return;
+		}
+		if (acknowledged) this.#backendIds.add(id);
+		if (acknowledged || (state === 'unknown' && !this.#backendIds.has(id))) this.#retryFiles.delete(id);
+		task.state = state;
+		task.error = error;
+		task.speed = 0;
+		task.updatedAt = Date.now();
+		if (state === 'completed') {
+			task.bytes = task.totalBytes ?? task.bytes;
+			task.completedItems = task.totalItems;
+		}
+		if (!this.connected.value && (state === 'completed' || state === 'unknown')) {
+			this.#needsDirectorySync = true;
+			this.#directoriesChanged(task.sessionIds);
+		}
+		if (error) this.#client.report(error);
+	}
+
+	#finishUploadFailure(id: string, cause: unknown, signal: AbortSignal, submitted: boolean) {
+		const fallback =
+			submitted && cause instanceof TypeError ? 'WORKSPACE_TRANSFER_UNKNOWN' : 'WORKSPACE_OPERATION_FAILED';
+		const error = describeWorkspaceError(cause, 'upload', fallback);
+		this.#settleUpload(id, {
+			state: signal.aborted ? 'canceled' : isUncertainTransferError(error.code) ? 'unknown' : 'failed',
+			error: signal.aborted ? undefined : error,
+		});
+	}
+
 	async #sendUpload(
 		id: string,
 		batch: UploadBatch,
@@ -247,6 +323,7 @@ export class WorkspaceTransfers {
 		signal: AbortSignal,
 	): Promise<void> {
 		const uploadSignal = AbortSignal.any([this.#signal, signal]);
+		let submitted = false;
 
 		const attempt = async (chosen?: UploadDecision) => {
 			let decision: UploadDecision | undefined;
@@ -261,8 +338,9 @@ export class WorkspaceTransfers {
 							batchId: batch.id,
 							size: String(file.size),
 							overwrite: String(decision === 'overwrite'),
-							conflict: decision === 'skip' ? 'skip' : 'prompt',
+							conflict: 'prompt',
 						});
+						submitted = true;
 						await this.#client.binary('sessions/' + sessionId + '/file?' + query, {
 							method: 'PUT',
 							body: file,
@@ -274,7 +352,7 @@ export class WorkspaceTransfers {
 				);
 			} catch (cause) {
 				if (
-					!decision &&
+					decision !== 'overwrite' &&
 					cause &&
 					typeof cause === 'object' &&
 					'code' in cause &&
@@ -286,22 +364,18 @@ export class WorkspaceTransfers {
 		};
 
 		try {
+			let result: 'completed' | 'skipped' = 'completed';
 			if ((await attempt()) === 'conflict') {
 				const decision = await this.#askUpload(id, file.name, path, batch, uploadSignal);
 				uploadSignal.throwIfAborted();
-				if (decision === 'skip') await this.#client.request('transfers/' + id + '/skip', 'POST');
-				else await attempt(decision);
+				if (decision === 'skip') {
+					await this.#client.request('transfers/' + id + '/skip', 'POST');
+					result = 'skipped';
+				} else await attempt(decision);
 			}
+			this.#settleUpload(id, { state: result });
 		} catch (cause) {
-			if (!this.#backendIds.has(id)) {
-				const task = this.tasks.value.find((task) => task.id === id);
-				if (task) {
-					task.state = uploadSignal.aborted ? 'canceled' : 'failed';
-					task.error = describeWorkspaceError(cause, 'upload', 'WORKSPACE_OPERATION_FAILED');
-					task.updatedAt = Date.now();
-				}
-				if (!uploadSignal.aborted) this.#client.report(cause);
-			}
+			this.#finishUploadFailure(id, cause, uploadSignal, submitted);
 		} finally {
 			this.#controllers.delete(id);
 		}
@@ -311,7 +385,7 @@ export class WorkspaceTransfers {
 		const active = requestSignal ? AbortSignal.any([this.#signal, requestSignal]) : this.#signal;
 		try {
 			active.throwIfAborted();
-			const file = 'sessions/' + sessionId + '/file?' + new URLSearchParams({ path });
+			const file = 'sessions/' + sessionId + '/file?' + new URLSearchParams({ path, download: 'true' });
 			const url = this.#client.url(file);
 			await this.#client.binary(file, { method: 'HEAD', signal: active });
 			if (active.aborted) return;
@@ -348,6 +422,7 @@ export class WorkspaceTransfers {
 			paths: entries.filter(({ path }) => !path.includes('/')).map(({ path }) => remote + path),
 			destinationPath: directory,
 			sessionIds: [sessionId],
+			sessionIdentity: this.#sessionIdentity(sessionId),
 			totalBytes: entries.reduce((size, { file }) => size + (file?.size ?? 0), 0),
 			bytes: 0,
 			completedItems: 0,
@@ -360,6 +435,7 @@ export class WorkspaceTransfers {
 			retryable: false,
 		});
 		const path = 'sessions/' + sessionId + '/files/upload-tree';
+		let submitted = false;
 		try {
 			const preview = await this.#client.binary(path + '/preview', {
 				method: 'POST',
@@ -376,31 +452,28 @@ export class WorkspaceTransfers {
 				(answer === 'overwrite' ? overwrite : skip).add(name);
 			}
 			signal.throwIfAborted();
+			const selected = entries.filter(({ path }) => !skip.has(path));
 			const task = this.tasks.value.find(({ id }) => id === taskId);
-			if (task) task.state = 'queued';
+			if (task) {
+				task.state = 'queued';
+				task.totalItems = selected.length;
+				task.totalBytes = selected.reduce((size, { file }) => size + (file?.size ?? 0), 0);
+			}
 			await this.#uploads.add(
-				() =>
-					this.#client.binary(path + '?' + new URLSearchParams({ directory, taskId }), {
+				() => {
+					const body = treeForm(selected, overwrite);
+					submitted = true;
+					return this.#client.binary(path + '?' + new URLSearchParams({ directory, taskId }), {
 						method: 'POST',
-						body: treeForm(
-							entries.filter(({ path }) => !skip.has(path)),
-							overwrite,
-						),
+						body,
 						signal,
-					}),
+					});
+				},
 				{ signal },
 			);
+			this.#settleUpload(taskId, { state: 'completed' });
 		} catch (cause) {
-			if (!this.#backendIds.has(taskId)) {
-				const task = this.tasks.value.find(({ id }) => id === taskId);
-				if (task) {
-					task.state = signal.aborted ? 'canceled' : 'failed';
-					task.updatedAt = Date.now();
-					if (!signal.aborted)
-						task.error = describeWorkspaceError(cause, 'upload', 'WORKSPACE_OPERATION_FAILED');
-				}
-			}
-			if (!signal.aborted) this.#client.report(cause);
+			this.#finishUploadFailure(taskId, cause, signal, submitted);
 		} finally {
 			this.#controllers.delete(taskId);
 		}
@@ -439,24 +512,44 @@ export class WorkspaceTransfers {
 	readonly canRetry = (task: TransferTask) =>
 		!this.#signal.aborted &&
 		!task.replacedBy &&
+		!(task.kind === 'download' && (!task.paths.length || task.pathCount !== undefined)) &&
 		['failed', 'canceled'].includes(task.state) &&
 		(task.retryable || this.#retryFiles.has(task.id) || task.kind === 'download');
+
+	async #retrySessionId({ sessionIds, sessionIdentity }: TransferTask): Promise<string> {
+		const original = sessionIds[0];
+		if (!sessionIdentity) return original;
+
+		const find = (sessions: readonly FileSessionInfo[]) =>
+			sessions.find(({ id }) => id === original) ??
+			sessions.find((session) => sameFileSessionIdentity(sessionIdentity, session));
+
+		const current = find(this.sessions());
+		if (current) return current.id;
+		const { items } = await this.#client.request('sessions', 'GET', undefined, FileSessionListSchema);
+		const replacement = find(items);
+		if (replacement) return replacement.id;
+		throw { code: 'WORKSPACE_SESSION_DISCONNECTED' };
+	}
 
 	async retry(task: TransferTask, overwrite = false, fingerprint?: string): Promise<void> {
 		if (this.#signal.aborted) return;
 		try {
 			const local = this.#retryFiles.get(task.id);
 			if (local) {
+				const sessionId = await this.#retrySessionId(task);
+				if (this.#signal.aborted || this.#retryFiles.get(task.id) !== local) return;
 				this.#retryFiles.delete(task.id);
-				this.upload(local.sessionId, local.directory, [local.file], overwrite);
+				this.upload(sessionId, local.directory, [local.file], overwrite);
 				return;
 			}
+			if (task.kind === 'download' && (!task.paths.length || task.pathCount !== undefined)) return;
 			if (task.kind === 'download' && task.archive) {
-				await this.downloadArchive(task.sessionIds[0], task.paths);
+				await this.downloadArchive(await this.#retrySessionId(task), task.paths);
 				return;
 			}
 			if (task.kind === 'download') {
-				await this.download(task.sessionIds[0], task.paths[0]);
+				await this.download(await this.#retrySessionId(task), task.paths[0]);
 				return;
 			}
 			await this.#client.request('transfers/' + task.id + '/retry', 'POST', { overwrite, fingerprint });
@@ -466,8 +559,7 @@ export class WorkspaceTransfers {
 	}
 
 	async #cancelBackend(ids: string[], client = this.#client): Promise<void> {
-		for (let offset = 0; offset < ids.length; offset += 128)
-			await client.request('transfers/cancel', 'POST', { ids: ids.slice(offset, offset + 128) });
+		if (ids.length) await client.request('transfers/cancel', 'POST', { ids });
 	}
 
 	async cancel(tasks: TransferTask[]): Promise<void> {

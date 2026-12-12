@@ -22,6 +22,17 @@ import type { ConnectionTestResult } from '../shared/ssh-route-types.js';
 import type { ConnectionCreateOptions, ConnectionsClientApi } from './connections-client-contract.js';
 import { testFailureCode } from './messages.js';
 
+function createRequestId(): string {
+	if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+
+	// getRandomValues is also available on plain HTTP origins.
+	const bytes = crypto.getRandomValues(new Uint8Array(16));
+	bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+	bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+	const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+	return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
 interface ConnectionEditorRequest {
 	readonly connectionId: string;
 }
@@ -30,6 +41,7 @@ export class ConnectionsClient implements ConnectionsClientApi {
 	readonly #catalog = shallowRef<ConnectionCatalog>({ connections: [], tags: [] });
 	readonly #requests = ref(0);
 	readonly #loaded = ref(false);
+	readonly #pendingCreates = new WeakMap<object, { payload: string; id: string }>();
 	readonly #credentials = shallowRef<CredentialsClientApi>();
 	readonly #editor = shallowRef<ConnectionEditorRequest>();
 	readonly catalog = shallowReadonly(this.#catalog);
@@ -200,6 +212,18 @@ export class ConnectionsClient implements ConnectionsClientApi {
 	save(connection: ConnectionInput, id: string | undefined, view?: PluginViewApi, signal?: AbortSignal) {
 		return this.#context.app.tasks.run(
 			async (activeSignal) => {
+				// Preserve the creation ID after an uncertain response. Edits and
+				// explicit creates after a successful save remain independent.
+				const owner = signal ?? view ?? connection;
+				let pending;
+				if (!id) {
+					const payload = JSON.stringify(connection);
+					pending = this.#pendingCreates.get(owner);
+					if (pending?.payload !== payload) {
+						pending = { payload, id: createRequestId() };
+						this.#pendingCreates.set(owner, pending);
+					}
+				}
 				const result = await this.#context.app.http.json(
 					id ? '/connections/' + encodeURIComponent(id) : '/connections',
 					ConnectionSchema,
@@ -207,10 +231,11 @@ export class ConnectionsClient implements ConnectionsClientApi {
 						method: id ? 'PUT' : 'POST',
 						signal: activeSignal,
 						headers: { 'content-type': 'application/json' },
-						body: JSON.stringify({ connection }),
+						body: JSON.stringify({ connection, requestId: pending?.id }),
 					},
 				);
 				activeSignal.throwIfAborted();
+				if (pending && this.#pendingCreates.get(owner) === pending) this.#pendingCreates.delete(owner);
 				this.#generation++;
 				this.#context.app.log.report({ level: 'info', code: 'CONNECTION_SAVED', userVisible: true });
 				return result;

@@ -1,0 +1,681 @@
+use super::*;
+use crate::{remote::Session, runtime::State, transfer::Task, tree::Archive};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use sha2::{Digest, Sha256};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    io::{self, BufReader, Cursor, Read, Write},
+    sync::mpsc::{sync_channel, Receiver, SyncSender},
+    thread::{self, JoinHandle},
+};
+
+pub const CHUNK: u64 = 256 * 1024;
+
+// A serializer may emit many ABI chunks in a single call (notably ZIP's
+// central directory). Only owned data crosses the thread boundary. SFTP and
+// all host callbacks stay on the thread handling the current request.
+type Output = Result<(Vec<u8>, bool), Problem>;
+pub struct ChunkStream {
+    pub expires: u64,
+    reader: Option<Receiver<Output>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl ChunkStream {
+    pub fn spawn(
+        produce: impl FnOnce(SyncSender<Output>) -> Result<Vec<u8>, Problem> + Send + 'static,
+    ) -> Result<Self, Problem> {
+        let (sender, reader) = sync_channel(1);
+        let worker = thread::Builder::new()
+            .spawn(move || {
+                let result = produce(sender.clone());
+                let _ = sender.send(result.map(|bytes| (bytes, true)));
+            })
+            .map_err(|_| FAILED)?;
+        Ok(Self {
+            expires: now() + 120000,
+            reader: Some(reader),
+            worker: Some(worker),
+        })
+    }
+
+    pub fn next(&self) -> Output {
+        self.reader
+            .as_ref()
+            .ok_or(FAILED)?
+            .recv()
+            .map_err(|_| FAILED)?
+    }
+}
+
+impl Drop for ChunkStream {
+    fn drop(&mut self) {
+        // Wake a producer blocked on a full channel before waiting for it.
+        drop(self.reader.take());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Chunks {
+    bytes: RefCell<Vec<u8>>,
+    sender: OnceCell<SyncSender<Output>>,
+    discard: Cell<bool>,
+}
+
+impl Chunks {
+    pub fn pipe(&self, sender: SyncSender<Output>) -> Result<(), Problem> {
+        self.sender.set(sender).map_err(|_| FAILED)?;
+        self.discard.set(false);
+        Ok(())
+    }
+    pub fn discard(&self) {
+        self.discard.set(true);
+    }
+    pub fn pop(&self, flush: bool) -> Option<Vec<u8>> {
+        let mut bytes = self.bytes.borrow_mut();
+        if bytes.len() < CHUNK as usize {
+            return (flush && !bytes.is_empty()).then(|| std::mem::take(&mut *bytes));
+        }
+        let rest = bytes.split_off(CHUNK as usize);
+        Some(std::mem::replace(&mut *bytes, rest))
+    }
+    pub fn finish(self) -> Vec<u8> {
+        self.bytes.into_inner()
+    }
+}
+
+impl Write for Chunks {
+    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+        if self.discard.get() {
+            return Ok(input.len());
+        }
+        let bytes = self.bytes.get_mut();
+        let Some(sender) = self.sender.get() else {
+            bytes.extend_from_slice(input);
+            return Ok(input.len());
+        };
+        let n = input.len().min(CHUNK as usize - bytes.len());
+        bytes.extend_from_slice(&input[..n]);
+        if bytes.len() == CHUNK as usize && sender.send(Ok((std::mem::take(bytes), false))).is_err()
+        {
+            // ZipWriter can retry finalization on drop. Discard that output.
+            self.discard.set(true);
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn json_input(host: &dyn Host, req: &mut Request) -> Result<(), Problem> {
+    if !req.body.is_null() {
+        return Err(INVALID_FILE);
+    }
+    let reader = BufReader::new(Upload::new(host, req)?);
+    req.body = serde_json::from_reader(reader).map_err(|_| INVALID_FILE)?;
+    if !req.body.is_object() {
+        return Err(INVALID_FILE);
+    }
+    Ok(())
+}
+
+// Switch transport before reaching the host ABI envelope size. Count encoded
+// bytes (including escapes) without constructing a second copy of the JSON.
+struct InlineBudget(usize);
+impl Write for InlineBudget {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or(io::ErrorKind::WriteZero)?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl State {
+    pub fn json_response(&mut self, host: &dyn Host, mut response: Value) -> ResultValue {
+        if response["body"].is_null()
+            || !response["status"]
+                .as_u64()
+                .is_some_and(|s| (200..300).contains(&s))
+            || serde_json::to_writer(InlineBudget(1 << 20), &response["body"]).is_ok()
+        {
+            return Ok(response);
+        }
+        let body = response
+            .as_object_mut()
+            .and_then(|obj| obj.remove("body"))
+            .ok_or(FAILED)?;
+        let id = host.uuid()?;
+        let stream = ChunkStream::spawn(move |sender| {
+            let mut output = Chunks::default();
+            output.pipe(sender)?;
+            serde_json::to_writer(&mut output, &body).map_err(|_| FAILED)?;
+            Ok(output.finish())
+        })?;
+        self.json_streams.insert(id.clone(), stream);
+        response["stream"] = json!(id);
+        response["headers"]["content-type"] = json!("application/json");
+        response["headers"]["cache-control"] = json!("no-store");
+        Ok(response)
+    }
+}
+
+pub struct Download {
+    pub session: Session,
+    pub task: Option<String>,
+    pub source: Source,
+    pub bytes: u64,
+    pub expires: u64,
+}
+pub enum Source {
+    File {
+        path: String,
+        start: u64,
+        length: u64,
+    },
+    Archive(Box<Archive>),
+}
+
+fn range(header: &str, size: u64) -> Option<(u64, u64)> {
+    let (left, right) = header.trim().strip_prefix("bytes=")?.split_once('-')?;
+    if size == 0
+        || !left
+            .bytes()
+            .chain(right.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let start = if left.is_empty() {
+        size.saturating_sub(right.parse().ok()?)
+    } else {
+        left.parse().ok()?
+    };
+    let end = if left.is_empty() || right.is_empty() {
+        size - 1
+    } else {
+        right.parse::<u64>().ok()?.min(size - 1)
+    };
+    (start <= end).then_some((start, end))
+}
+
+pub fn disposition(name: &str) -> String {
+    let mut result = String::from("attachment; filename*=UTF-8''");
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            result.push(char::from(b));
+        } else {
+            result.push_str(&format!("%{b:02X}"))
+        }
+    }
+    result
+}
+
+impl State {
+    pub fn download(&mut self, host: &dyn Host, session: &Session, req: &Request) -> ResultValue {
+        let p = path(req.query.get("path").ok_or(INVALID_FILE)?)?;
+        let entry = session.call(host, "sftp.stat", json!({"path":p,"follow":true}))?;
+        if entry["kind"] != "file" {
+            return Err(Problem(400, "WORKSPACE_NOT_A_FILE"));
+        }
+        let size = entry["size"].as_u64().ok_or(FAILED)?;
+        let mut headers = json!({"accept-ranges":"bytes","content-disposition":disposition(filename(p)),"content-type":"application/octet-stream"});
+        let (status, start, length) = if let Some(header) = req
+            .headers
+            .get("range")
+            .filter(|_| !req.headers.contains_key("if-range"))
+        {
+            let Some((a, b)) = range(header, size) else {
+                return Ok(
+                    json!({"status":416,"headers":{"accept-ranges":"bytes","content-range":format!("bytes */{size}")},"body":{"code":"WORKSPACE_DOWNLOAD_RANGE_INVALID"}}),
+                );
+            };
+            headers["content-range"] = json!(format!("bytes {a}-{b}/{size}"));
+            (206, a, b - a + 1)
+        } else {
+            (200, 0, size)
+        };
+        headers["content-length"] = json!(length.to_string());
+        if req.method == "HEAD" {
+            return Ok(json!({"status":status,"headers":headers}));
+        }
+        let id = host.uuid()?;
+        let task = if req.query.get("download").is_some_and(|v| v == "true") {
+            let mut task = Task::new(host, session, "download", &[p.to_owned()], "")?;
+            task.view["totalBytes"] = json!(length);
+            task.progress(0, filename(p));
+            let id = task.id().to_string();
+            self.enqueue(task)?;
+            Some(id)
+        } else {
+            None
+        };
+        self.downloads.insert(
+            id.clone(),
+            Download {
+                session: session.clone(),
+                task,
+                bytes: 0,
+                expires: now() + 120000,
+                source: Source::File {
+                    path: p.into(),
+                    start,
+                    length,
+                },
+            },
+        );
+        Ok(json!({"status":status,"headers":headers,"stream":id}))
+    }
+
+    pub fn stream(&mut self, host: &dyn Host, req: Value) -> ResultValue {
+        let id = text(&req["id"])?;
+        if let Some(mut stream) = self.json_streams.remove(id) {
+            if req["event"] == "close" {
+                return Ok(json!({"done":true}));
+            }
+            let (data, done) = stream.next()?;
+            if !done {
+                stream.expires = now() + 120000;
+                self.json_streams.insert(id.to_owned(), stream);
+            }
+            return Ok(json!({"data":STANDARD.encode(data),"done":done}));
+        }
+        let Some(mut d) = self.downloads.remove(id) else {
+            return Ok(json!({"done":true,"error":"WORKSPACE_TRANSFER_NOT_FOUND"}));
+        };
+        if req["event"] == "close" {
+            if let Some(task) = d.task {
+                self.finish(&task, "canceled", None);
+            }
+            return Ok(json!({"done":true}));
+        }
+        let result = match &mut d.source {
+            Source::File {
+                path,
+                start,
+                length,
+            } => {
+                let remaining = *length - d.bytes;
+                if remaining == 0 {
+                    Ok((Vec::new(), true))
+                } else {
+                    d.session
+                        .read(host, path, *start + d.bytes, remaining.min(CHUNK))
+                        .map(|buf| {
+                            let done = buf.len() as u64 == remaining;
+                            (buf, done)
+                        })
+                }
+            }
+            Source::Archive(archive) => archive.next(host, &d.session),
+        };
+        match result.and_then(|(data, done)| {
+            d.bytes = d
+                .bytes
+                .checked_add(data.len() as u64)
+                .ok_or(SIZE_MISMATCH)?;
+            Ok((data, done))
+        }) {
+            Err(err) => {
+                if let Some(task) = d.task {
+                    self.finish(&task, "failed", Some(&err));
+                }
+                Err(err)
+            }
+            Ok((data, done)) => {
+                d.expires = now() + 120000;
+                if let Some(id) = &d.task {
+                    if let Some(t) = self.tasks.iter_mut().find(|t| t.id() == id) {
+                        t.progress(d.bytes, "");
+                    }
+                    if done {
+                        self.finish(id, "completed", None);
+                    } else {
+                        self.notify(id);
+                    }
+                }
+                if !done {
+                    self.downloads.insert(id.into(), d);
+                }
+                Ok(json!({"data":STANDARD.encode(data),"done":done}))
+            }
+        }
+    }
+
+    pub fn upload(&mut self, host: &dyn Host, s: &Session, req: &Request) -> ResultValue {
+        let q = &req.query;
+        let p = path(q.get("path").ok_or(INVALID_FILE)?)?;
+        let size = |v: &String| {
+            v.parse::<u64>()
+                .ok()
+                .filter(|n| *n <= MAX_SAFE_INTEGER)
+                .ok_or(INVALID_FILE)
+        };
+        let declared = req.headers.get("content-length").map(size).transpose()?;
+        let requested = q.get("size").map(size).transpose()?;
+        if declared.is_some() && requested.is_some() && declared != requested {
+            return Err(SIZE_MISMATCH);
+        }
+        let total = declared.or(requested);
+        let overwrite = match q.get("overwrite").map(String::as_str) {
+            Some("true") => true,
+            None | Some("false") => false,
+            _ => return Err(INVALID_FILE),
+        };
+        let expected = q.get("expectedHash");
+        if let Some(hash) = expected {
+            if !overwrite
+                || total.is_none()
+                || hash.len() != 64
+                || !hash
+                    .bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            {
+                return Err(INVALID_FILE);
+            }
+        }
+        let prompt = q.get("conflict").is_some_and(|v| v == "prompt");
+        if q.contains_key("conflict")
+            && (!prompt
+                || !q.contains_key("taskId")
+                || !q.contains_key("batchId")
+                || expected.is_some())
+        {
+            return Err(INVALID_FILE);
+        }
+        let mut task = Task::new(host, s, "upload", &[p.into()], parent(p))?;
+        task.view["totalBytes"] = json!(total);
+        for (field, key) in [("taskId", "id"), ("batchId", "batchId")] {
+            if let Some(v) = q.get(field) {
+                valid_id(v)?;
+                task.view[key] = json!(v);
+            }
+        }
+        let destination = join(parent(p), &format!(".nexus-upload-{}", host.uuid()?));
+        let id = task.id().to_owned();
+        if let Some(prev) = self.tasks.iter().position(|t| t.id() == id) {
+            let old = &self.tasks[prev];
+            if !prompt
+                || !overwrite
+                || old.owner != s.owner
+                || old.view["state"] != "conflict"
+                || ["paths", "batchId", "sessionIds", "totalBytes"]
+                    .iter()
+                    .any(|k| old.view[*k] != task.view[*k])
+            {
+                return Err(CONFLICT);
+            }
+            self.tasks[prev] = task;
+        } else {
+            self.enqueue(task)?;
+        }
+        let mut attempted = false;
+        let result = upload_one(host, s, p, req, &destination, total, &mut attempted);
+        if attempted && result.is_err() {
+            self.cleanup_upload(host, s, destination);
+        }
+        match result {
+            Ok(bytes) => {
+                if let Some(task) = self.tasks.iter_mut().find(|t| t.id() == id) {
+                    task.progress(bytes, filename(p));
+                }
+                self.finish(&id, "completed", None);
+                self.changed(s);
+                Ok(empty_reply())
+            }
+            Err(e) => {
+                self.finish(
+                    &id,
+                    if prompt && !overwrite && e == EXISTS {
+                        "conflict"
+                    } else {
+                        "failed"
+                    },
+                    Some(&e),
+                );
+                Err(e)
+            }
+        }
+    }
+}
+
+pub fn check_staged(host: &dyn Host, s: &Session, path: &str, expected: u64) -> ResultValue {
+    let attrs = s.attrs(host, path)?;
+    if attrs["kind"] != "file" || attrs["size"] != expected {
+        return Err(SIZE_MISMATCH);
+    }
+    Ok(attrs)
+}
+
+fn upload_one(
+    host: &dyn Host,
+    s: &Session,
+    p: &str,
+    req: &Request,
+    tmp: &str,
+    total: Option<u64>,
+    attempted: &mut bool,
+) -> Result<u64, Problem> {
+    let overwrite = req.query.get("overwrite").is_some_and(|s| s == "true");
+    let expected = req.query.get("expectedHash");
+    if !overwrite && s.optional(host, p)?.is_some() {
+        return Err(EXISTS);
+    }
+    let mut reader = Upload::new(host, req)?;
+
+    let mut buf = vec![0; CHUNK as usize];
+    let mut offset = 0u64;
+    loop {
+        let count = reader.read(&mut buf).map_err(|_| SIZE_MISMATCH)?;
+        let next = offset.checked_add(count as u64).ok_or(SIZE_MISMATCH)?;
+        if total.is_some_and(|n| next > n) {
+            return Err(SIZE_MISMATCH);
+        }
+        if count != 0 || offset == 0 {
+            // SSH records the exclusive create before writing the first byte.
+            let write = s.write(host, tmp, offset, &buf[..count], true);
+            *attempted = offset != 0 || write != Err(EXISTS);
+            write?;
+        }
+        if count == 0 {
+            break;
+        }
+        offset = next;
+    }
+    if total.is_some_and(|n| offset != n) {
+        return Err(SIZE_MISMATCH);
+    }
+    let staged = check_staged(host, s, tmp, offset)?;
+    if let Some(expected) = expected {
+        let info = s.optional(host, p)?.ok_or(CONFLICT)?;
+        let old_size = info["size"].as_u64().ok_or(CONFLICT)?;
+        if info["kind"] != "file" {
+            return Err(CONFLICT);
+        }
+        if info["uid"] != staged["uid"] || info["gid"] != staged["gid"] {
+            s.call(
+                host,
+                "sftp.chown",
+                json!({"path":tmp,"uid":info["uid"],"gid":info["gid"]}),
+            )?;
+        }
+        let mode = info["mode"].as_u64().ok_or(FAILED)? & 0o777;
+        s.call(host, "sftp.chmod", json!({"path":tmp,"mode":mode}))?;
+        let mut hash = Sha256::new();
+        let mut pos = 0;
+        while pos < old_size {
+            let bytes = s.read(host, p, pos, CHUNK.min(old_size - pos))?;
+            pos += bytes.len() as u64;
+            hash.update(bytes);
+        }
+        let current = s.optional(host, p)?.ok_or(CONFLICT)?;
+        if format!("{:x}", hash.finalize()) != *expected
+            || ["kind", "size", "modifiedAt", "mode", "uid", "gid"]
+                .iter()
+                .any(|key| current[*key] != info[*key])
+        {
+            return Err(CONFLICT);
+        }
+    }
+    s.rename(host, tmp, p, overwrite)?;
+    Ok(offset)
+}
+
+pub struct Upload<'a> {
+    host: &'a dyn Host,
+    id: &'a str,
+    buffer: Cursor<Vec<u8>>,
+    done: bool,
+}
+
+impl<'a> Upload<'a> {
+    pub fn new(host: &'a dyn Host, req: &'a Request) -> Result<Self, Problem> {
+        if !req.data.is_empty() && !req.upload.is_empty() {
+            return Err(INVALID_FILE);
+        }
+        let bytes = STANDARD.decode(&req.data).map_err(|_| INVALID_FILE)?;
+        Ok(Self {
+            host,
+            id: &req.upload,
+            buffer: Cursor::new(bytes),
+            done: req.upload.is_empty(),
+        })
+    }
+}
+
+impl Read for Upload<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.buffer.position() >= self.buffer.get_ref().len() as u64
+            && !self.done
+            && !buf.is_empty()
+        {
+            let value = self
+                .host
+                .invoke(c"upload.read", json!({"id":self.id}))
+                .map_err(|_| io::Error::other("UPLOAD_READ"))?;
+            self.done = value["done"].as_bool().ok_or(io::ErrorKind::InvalidData)?;
+            let bytes = STANDARD
+                .decode(value["data"].as_str().ok_or(io::ErrorKind::InvalidData)?)
+                .map_err(io::Error::other)?;
+            if bytes.is_empty() && !self.done {
+                return Err(io::Error::other("UPLOAD_EMPTY"));
+            }
+            self.buffer = Cursor::new(bytes);
+        }
+        self.buffer.read(buf)
+    }
+}
+
+#[test]
+fn byte_ranges() {
+    assert_eq!(range("bytes=2-99", 8), Some((2, 7)));
+    assert_eq!(range("bytes=-3", 8), Some((5, 7)));
+    assert_eq!(range("bytes=3-", 8), Some((3, 7)));
+    for invalid in [
+        "bytes=9-",
+        "bytes=5-4",
+        "bytes=0-2,3-4",
+        "bytes=-0",
+        "bytes=-",
+    ] {
+        assert_eq!(range(invalid, 8), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::integration::{open, request, Fixture};
+
+    #[test]
+    fn large_json_round_trip_and_disconnect() {
+        let host = Fixture::default();
+        let mut state = State::default();
+        let body = json!({"paths":["文件\n".repeat(640_000)]});
+        let bytes = serde_json::to_vec(&body).unwrap();
+        assert!(bytes.len() > 4 << 20);
+        host.chunks
+            .borrow_mut()
+            .extend(bytes.chunks(CHUNK as usize).map(<[_]>::to_vec));
+        let mut req = request("POST", "/payload", Value::Null);
+        req.upload = "request".into();
+        json_input(&host, &mut req).unwrap();
+        assert_eq!(req.body, body);
+        let response = state.json_response(&host, reply(200, req.body)).unwrap();
+        assert_eq!(response["headers"]["content-type"], "application/json");
+        assert!(response.get("body").is_none());
+        let mut data = vec![];
+        loop {
+            let frame = state
+                .stream(&host, json!({"id":response["stream"],"event":"read"}))
+                .unwrap();
+            let chunk = STANDARD.decode(frame["data"].as_str().unwrap()).unwrap();
+            assert!(chunk.len() <= CHUNK as usize);
+            data.extend(chunk);
+            if frame["done"] == true {
+                break;
+            }
+        }
+        assert_eq!(data, bytes);
+        assert!(state.json_streams.is_empty());
+        let response = state.json_response(&host, reply(200, body)).unwrap();
+        state
+            .stream(&host, json!({"id":response["stream"],"event":"close"}))
+            .unwrap();
+        assert!(state.json_streams.is_empty());
+    }
+
+    #[test]
+    fn cancellation_joins_a_blocked_producer() {
+        let (signal, ready) = sync_channel(0);
+        let (completed, joined) = sync_channel(1);
+        let worker = ChunkStream::spawn(move |send| {
+            send.send(Ok((vec![1], false))).unwrap();
+            signal.send(()).unwrap();
+            let disconnected = send.send(Ok((vec![2], false))).is_err();
+            completed.send(disconnected).unwrap();
+            Ok(vec![])
+        })
+        .unwrap();
+        ready.recv().unwrap();
+        drop(worker);
+        assert!(joined.try_recv().unwrap());
+    }
+
+    #[test]
+    fn saved_edit_hashes_every_chunk_before_rename() {
+        let host = Fixture::default();
+        let mut state = State::default();
+        let session = open(&host, &mut state);
+        let length = 16 << 20;
+        let old = vec![b'Z'; length];
+        let hash = format!("{:x}", Sha256::digest(&old));
+        host.files
+            .borrow_mut()
+            .insert("priv/file".into(), Some(old));
+        let mut req = request("PUT", &format!("/sessions/{session}/file"), Value::Null);
+        req.query.extend([
+            ("path".into(), "/file".into()),
+            ("size".into(), length.to_string()),
+            ("expectedHash".into(), hash),
+            ("overwrite".into(), "true".into()),
+        ]);
+        req.upload = "saved".into();
+        host.chunks
+            .borrow_mut()
+            .extend((0..length / CHUNK as usize).map(|_| vec![b'A'; CHUNK as usize]));
+        assert_eq!(state.http(&host, req).unwrap()["status"], 204);
+        let files = host.files.borrow();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files["priv/file"].as_deref().unwrap(), vec![b'A'; length]);
+    }
+}

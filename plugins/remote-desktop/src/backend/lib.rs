@@ -1,0 +1,452 @@
+mod gateway;
+mod rdp;
+mod socket;
+#[cfg(test)]
+mod tests;
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use nexus_plugin::{export_plugin, Host, Problem, Request, INTERNAL, INVALID, NOT_FOUND};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use tokio::runtime::{Builder, Handle, Runtime};
+
+export_plugin!(
+    "@nexus-terminal/remote-desktop",
+    &["http.handle", "ws.handle", "plugin.tick", "plugin.stop"],
+    dispatch
+);
+
+static DESKTOPS: Mutex<Option<Service>> = Mutex::new(None);
+
+fn dispatch(host: &dyn Host, method: &str, input: Value) -> Result<Value, Problem> {
+    let mut state = DESKTOPS.lock().map_err(|_| INTERNAL)?;
+    match method {
+        "plugin.stop" => drop(state.take()),
+        "plugin.tick" => {
+            if let Some(service) = state.as_mut() {
+                service.expire(Instant::now());
+                if service.grants.is_empty()
+                    && service.peers.is_empty()
+                    && service.probes.is_empty()
+                {
+                    // An idle desktop plugin needs no worker thread.
+                    *state = None;
+                }
+            }
+        }
+        "http.handle" => {
+            let request = serde_json::from_value(input).map_err(|_| INVALID)?;
+            if state.is_none() {
+                *state = Some(Service::new(gateway::address())?);
+            }
+            return state.as_mut().ok_or(INTERNAL)?.handle(host, request);
+        }
+        "ws.handle" => {
+            return Ok(match state.as_mut() {
+                Some(service) => service.socket(host, input),
+                None => json!({"close":1008}),
+            });
+        }
+        _ => return Err(NOT_FOUND),
+    }
+    Ok(json!({}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Display {
+    width: u16,
+    height: u16,
+    dpi: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Approval {
+    host: String,
+    port: u16,
+    fingerprint: String,
+    previous_fingerprint: Option<String>,
+    permanent: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionInput {
+    connection_id: String,
+    mode: String,
+    display: Display,
+    trust: Option<Approval>,
+}
+
+fn valid_fingerprint(value: &str) -> bool {
+    value.len() == 95
+        && value.bytes().enumerate().all(|(i, b)| {
+            if i % 3 == 2 {
+                b == b':'
+            } else {
+                b.is_ascii_digit() || matches!(b, b'A'..=b'F')
+            }
+        })
+}
+
+fn parse(body: Value) -> Result<SessionInput, Problem> {
+    // An absent approval differs from JSON null. An approval always includes
+    // previousFingerprint, including when the initial prompt returned null.
+    if body
+        .get("trust")
+        .is_some_and(|t| t.get("previousFingerprint").is_none())
+    {
+        return Err(INVALID);
+    }
+    let input: SessionInput = serde_json::from_value(body).map_err(|_| INVALID)?;
+    let id = uuid::Uuid::try_parse(&input.connection_id).map_err(|_| INVALID)?;
+    let d = &input.display;
+    if input.connection_id.len() != 36
+        || (!id.is_nil()
+            && !id.is_max()
+            && (id.get_variant() != uuid::Variant::RFC4122
+                || !(1..=8).contains(&id.get_version_num())))
+        || !matches!(input.mode.as_str(), "native" | "guacamole")
+        || !(320..=3840).contains(&d.width)
+        || !(240..=2160).contains(&d.height)
+        || !(72..=192).contains(&d.dpi)
+        || input.trust.as_ref().is_some_and(|t| {
+            t.host.is_empty()
+                || t.port == 0
+                || !valid_fingerprint(&t.fingerprint)
+                || t.previous_fingerprint
+                    .as_deref()
+                    .is_some_and(|fp| !valid_fingerprint(fp))
+        })
+    {
+        return Err(INVALID);
+    }
+    Ok(input)
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Profile {
+    id: String,
+    #[serde(rename = "type")]
+    protocol: String,
+    host: String,
+    port: u16,
+    domain: Option<String>,
+    credential_id: Option<String>,
+    #[serde(skip)]
+    revision: [u8; 32],
+}
+
+#[derive(Default)]
+struct Identity {
+    username: String,
+    domain: String,
+    password: String,
+}
+
+fn lookup(host: &dyn Host, plugin: &str, method: &str, id: &str) -> Option<Value> {
+    let mut response = host
+        .invoke(
+            c"plugin.call",
+            json!({"pluginId":plugin,"method":method,"input":{"id":id}}),
+        )
+        .ok()?;
+    (response["status"] == 200).then(|| response["body"].take())
+}
+
+fn connection(host: &dyn Host, id: &str) -> Option<Profile> {
+    let body = lookup(host, "@nexus-terminal/connections", "get", id)?;
+    let revision = Sha256::digest(serde_json::to_vec(&body).ok()?).into();
+    let mut profile: Profile = serde_json::from_value(body).ok()?;
+    profile.revision = revision;
+    (profile.id == id && !profile.host.is_empty() && profile.port != 0).then_some(profile)
+}
+
+fn resolve(host: &dyn Host, p: &Profile) -> Option<Identity> {
+    let Some(id) = p.credential_id.as_deref().filter(|v| !v.is_empty()) else {
+        return (p.protocol == "vnc").then(Identity::default);
+    };
+    let credentials = lookup(host, "@nexus-terminal/credentials", "resolve", id)?;
+    if credentials["type"] != "password" {
+        return None;
+    }
+    let mut login = Identity {
+        password: credentials["password"].as_str()?.to_owned(),
+        ..Default::default()
+    };
+    if p.protocol == "rdp" {
+        let user = credentials["username"].as_str().unwrap_or_default();
+        let (domain, username) = user.split_once('\\').unwrap_or(("", user));
+        login.username = username.to_owned();
+        login.domain = p
+            .domain
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .unwrap_or(domain)
+            .to_owned();
+    }
+    Some(login)
+}
+
+const MAX_GRANTS: usize = 64;
+const MAX_PEERS: usize = 16;
+type Endpoint = (String, u16);
+
+struct Grant {
+    session: String,
+    origin: String,
+    expires: Instant,
+    profile: Profile,
+    display: Display,
+    gateway: Option<Endpoint>,
+    fingerprint: Option<String>,
+}
+
+const UNAVAILABLE: Problem = Problem(502, "DESKTOP_ENDPOINT_UNAVAILABLE");
+
+fn random_token() -> Result<String, Problem> {
+    let mut token = [0; 32];
+    SystemRandom::new().fill(&mut token).map_err(|_| INTERNAL)?;
+    Ok(URL_SAFE_NO_PAD.encode(token))
+}
+
+fn reply(status: u16, result: Value) -> Value {
+    json!({"status":status,"headers":{"Cache-Control":"no-store"},"body":{"result":result}})
+}
+
+fn cancelled(host: &dyn Host) -> bool {
+    !host
+        .invoke(c"request.cancelled", json!({}))
+        .is_ok_and(|r| r["cancelled"] == false)
+}
+
+struct Probe {
+    grant: Grant,
+    trust: Option<Approval>,
+    task: tokio::task::JoinHandle<std::io::Result<rdp::Leaf>>,
+}
+
+impl Probe {
+    fn stop(&mut self, runtime: &Handle) {
+        self.task.abort();
+        let _ = runtime.block_on(&mut self.task);
+    }
+}
+
+struct Service {
+    probes: HashMap<String, Probe>,
+    runtime: Handle,
+    workers: Option<Runtime>,
+    gateway: Option<Endpoint>,
+    grants: HashMap<String, Grant>,
+    peers: HashMap<String, socket::Peer>,
+}
+
+impl Service {
+    fn new(gateway: Option<Endpoint>) -> Result<Self, Problem> {
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .map_err(|_| INTERNAL)?;
+        Ok(Self {
+            runtime: runtime.handle().clone(),
+            workers: Some(runtime),
+            gateway,
+            grants: HashMap::new(),
+            probes: HashMap::new(),
+            peers: HashMap::new(),
+        })
+    }
+
+    fn expire(&mut self, now: Instant) {
+        self.probes.retain(|_, p| {
+            if p.grant.expires <= now {
+                p.stop(&self.runtime);
+                return false;
+            }
+            true
+        });
+        self.grants.retain(|_, g| g.expires > now);
+        self.peers.retain(|_, p| {
+            if now.duration_since(p.last_contact) > Duration::from_secs(60) {
+                p.stop(&self.runtime);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    fn handle(&mut self, host: &dyn Host, req: Request) -> Result<Value, Problem> {
+        if req.session.is_empty() || req.origin.is_empty() {
+            return Err(Problem(401, "AUTH_REQUIRED"));
+        }
+        if !req.query.is_empty() || !req.data.is_empty() || !req.upload.is_empty() {
+            return Err(INVALID);
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/modes") if req.body.is_null() || req.body == json!({}) => {
+                Ok(json!({"status":200,"body":{"guacamole":self.gateway.is_some()}}))
+            }
+            ("GET", "/modes") => Err(INVALID),
+            ("POST", "/sessions") => {
+                let input = parse(req.body)?;
+                self.issue(host, req.session, req.origin, input)
+            }
+            ("POST", "/sessions/poll" | "/sessions/cancel") => self.poll_probe(host, req),
+            _ => Err(NOT_FOUND),
+        }
+    }
+
+    fn issue(
+        &mut self,
+        host: &dyn Host,
+        session: String,
+        origin: String,
+        input: SessionInput,
+    ) -> Result<Value, Problem> {
+        self.expire(Instant::now());
+        if self.grants.len() + self.probes.len() >= MAX_GRANTS {
+            return Err(Problem(429, "DESKTOP_BUSY"));
+        }
+        let gateway = if input.mode == "guacamole" {
+            Some(
+                self.gateway
+                    .clone()
+                    .ok_or(Problem(503, "DESKTOP_GATEWAY_UNAVAILABLE"))?,
+            )
+        } else {
+            None
+        };
+        let p = connection(host, &input.connection_id)
+            .ok_or(Problem(404, "DESKTOP_CONNECTION_NOT_FOUND"))?;
+        if p.protocol != "rdp" && (p.protocol != "vnc" || input.trust.is_some()) {
+            return Err(Problem(422, "DESKTOP_PROTOCOL_UNSUPPORTED"));
+        }
+        let login = resolve(host, &p).ok_or(Problem(422, "DESKTOP_PASSWORD_REQUIRED"))?;
+        let grant = Grant {
+            session,
+            origin,
+            expires: Instant::now() + Duration::from_secs(15),
+            profile: p,
+            display: input.display,
+            gateway,
+            fingerprint: None,
+        };
+        if grant.profile.protocol == "rdp" {
+            if self.probes.len() >= MAX_PEERS {
+                return Err(Problem(429, "DESKTOP_BUSY"));
+            }
+            if cancelled(host) {
+                return Err(UNAVAILABLE);
+            }
+            // Only the endpoint crosses the ABI invocation boundary into Tokio.
+            let id = random_token()?;
+            let task = self
+                .runtime
+                .spawn(rdp::probe(grant.profile.host.clone(), grant.profile.port));
+            self.probes.insert(
+                id.clone(),
+                Probe {
+                    grant,
+                    trust: input.trust,
+                    task,
+                },
+            );
+            return Ok(reply(202, json!({"kind":"pending","probeId":id})));
+        }
+        self.ticket(grant, login)
+    }
+
+    fn poll_probe(&mut self, host: &dyn Host, req: Request) -> Result<Value, Problem> {
+        let id = req.body["probeId"].as_str().ok_or(INVALID)?;
+        if req.body.as_object().map(|m| m.len()) != Some(1)
+            || id.len() != 43
+            || URL_SAFE_NO_PAD.decode(id).is_err()
+        {
+            return Err(INVALID);
+        }
+        let probe = self
+            .probes
+            .get(id)
+            .filter(|p| p.grant.session == req.session && p.grant.origin == req.origin)
+            .ok_or(NOT_FOUND)?;
+        let cancel = req.path == "/sessions/cancel";
+        if cancel || probe.grant.expires <= Instant::now() || cancelled(host) {
+            self.probes.remove(id).ok_or(NOT_FOUND)?.stop(&self.runtime);
+            return if cancel {
+                Ok(json!({"status":204}))
+            } else {
+                Err(UNAVAILABLE)
+            };
+        }
+        if !probe.task.is_finished() {
+            return Ok(reply(202, json!({"kind":"pending","probeId":id})));
+        }
+        let Probe {
+            mut grant,
+            trust,
+            task,
+        } = self.probes.remove(id).ok_or(NOT_FOUND)?;
+        // The handle is terminal. Never wait for network I/O on the ABI thread.
+        let cert = self
+            .runtime
+            .block_on(task)
+            .map_err(|_| UNAVAILABLE)?
+            .map_err(|_| UNAVAILABLE)?;
+        let profile = connection(host, &grant.profile.id)
+            .filter(|p| *p == grant.profile)
+            .ok_or(Problem(404, "DESKTOP_CONNECTION_NOT_FOUND"))?;
+        let login = resolve(host, &profile).ok_or(Problem(422, "DESKTOP_PASSWORD_REQUIRED"))?;
+        if cancelled(host) || grant.expires <= Instant::now() {
+            return Err(UNAVAILABLE);
+        }
+        if let Some(prompt) = rdp::confirm(host, &profile, &cert, trust)? {
+            return Ok(reply(201, prompt));
+        }
+        grant.fingerprint = Some(cert.fingerprint);
+        self.ticket(grant, login)
+    }
+
+    fn ticket(&mut self, mut grant: Grant, login: Identity) -> Result<Value, Problem> {
+        let p = &grant.profile;
+        let ticket = random_token()?;
+        // Native clients authenticate in the browser. Gateway credentials
+        // are resolved at attach time. Neither kind is retained in grants.
+        let result = if grant.gateway.is_none() {
+            json!({"kind":"native","ticket":ticket,"protocol":p.protocol,"host":p.host,"port":p.port,
+                "username":login.username,"domain":login.domain,"password":login.password})
+        } else {
+            json!({"kind":"guacamole","ticket":ticket})
+        };
+        grant.expires = Instant::now() + Duration::from_secs(30);
+        self.grants.insert(ticket, grant);
+        Ok(reply(201, result))
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        for probe in self.probes.values_mut() {
+            probe.stop(&self.runtime);
+        }
+        for peer in self.peers.values_mut() {
+            peer.stop(&self.runtime);
+        }
+        // The network tasks have joined. A system resolver call may still be
+        // running on Tokio's blocking pool after its caller was cancelled.
+        if let Some(workers) = self.workers.take() {
+            workers.shutdown_timeout(Duration::from_millis(100));
+        }
+    }
+}

@@ -9,6 +9,7 @@
 	import TransferFileTree from './TransferFileTree.vue';
 	import TransferReceiverStatus from './TransferReceiverStatus.vue';
 	import TransferRoute from './TransferRoute.vue';
+	import { transferLabel } from './transfer-presentation';
 	import { transferDisplayState, transferFileTree, transferReadout, transferRoute } from './transfer-view';
 
 	const props = defineProps<{
@@ -29,6 +30,8 @@
 		conflict: [];
 	}>();
 	const { t, n } = props.i18n;
+	const label = computed(() => transferLabel(props.task, props.i18n));
+	const partialFallback = computed(() => props.task.fallback && props.members.some((member) => !member.fallback));
 	const finished = computed(() => isTransferFinished(props.task.state));
 	const cancelable = computed(() => props.members.filter(canCancelTransfer));
 	const state = computed(() => transferDisplayState(props.task, props.members));
@@ -39,7 +42,7 @@
 		if (finished.value && Number.isFinite(date.getTime()))
 			return { value: date.toISOString(), text: props.timeFormat.format(date) };
 	});
-	const progressLabel = computed(() => t('transferCenter.progress', { name: props.task.label }));
+	const progressLabel = computed(() => t('transferCenter.progress', { name: label.value }));
 	const pageSize = 32;
 	const visibleCount = ref(pageSize);
 	const files = computed(() => transferFileTree(props.paths, visibleCount.value, props.task, props.members));
@@ -65,10 +68,10 @@
 		<header class="workspace-transfer-summary" :data-active="!finished || undefined">
 			<div class="workspace-transfer-summary-heading">
 				<span class="workspace-transfer-summary-icon">
-					<FileIcon :name="task.label" :kind="showFiles ? 'directory' : 'file'" />
+					<FileIcon :name="label" :kind="showFiles ? 'directory' : 'file'" />
 				</span>
 				<div class="workspace-transfer-summary-name">
-					<h3 dir="auto">{{ task.label }}</h3>
+					<h3 dir="auto">{{ label }}</h3>
 					<p>
 						<span>{{ t('transferCenter.kinds.' + task.kind) }}</span>
 						<span v-if="task.method"> · {{ t('transferCenter.methods.' + task.method) }}</span>
@@ -126,7 +129,7 @@
 				</div>
 				<dl v-if="readout.amount || readout.rate" class="workspace-transfer-detail-metrics">
 					<div v-if="readout.amount">
-						<dt>{{ t('transferCenter.sent') }}</dt>
+						<dt>{{ t(readout.archive ? 'transferCenter.processed' : 'transferCenter.sent') }}</dt>
 						<dd>{{ readout.amount }}</dd>
 					</div>
 					<div v-if="readout.rate">
@@ -201,7 +204,9 @@
 				>{{ t('transferCenter.moreFiles') }}</UiButton
 			>
 		</section>
-		<p v-if="task.fallback" class="workspace-transfer-detail-note">{{ t('transferCenter.fallback') }}</p>
+		<p v-if="task.fallback" class="workspace-transfer-detail-note">
+			{{ t(partialFallback ? 'transferCenter.partialFallback' : 'transferCenter.fallback') }}
+		</p>
 	</UiScrollArea>
 </template>
 

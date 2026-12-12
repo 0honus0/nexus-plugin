@@ -1,6 +1,7 @@
 import type { TextEncoding } from './text-encoding.js';
 
 const MiB = 1024 * 1024;
+const textLimit = 16 * MiB;
 const imageTypes = new Map([
 	['png', 'image/png'],
 	['jpg', 'image/jpeg'],
@@ -69,18 +70,18 @@ export function previewFormat(name: string): PreviewFormat {
 	if (extension === 'docx') return { kind: 'docx', maxBytes: 20 * MiB };
 	if (extension === 'xls' || extension === 'xlsx') return { kind: 'spreadsheet', maxBytes: 10 * MiB, extension };
 	if (extension === 'md' || extension === 'markdown')
-		return { kind: 'markdown', maxBytes: 2 * MiB, language: 'markdown' };
-	if (extension === 'csv' || extension === 'tsv') return { kind: 'csv', maxBytes: 2 * MiB, language: 'text' };
+		return { kind: 'markdown', maxBytes: textLimit, language: 'markdown' };
+	if (extension === 'csv' || extension === 'tsv') return { kind: 'csv', maxBytes: textLimit, language: 'text' };
 	if (gbExtensions.has(extension))
 		return {
 			kind: 'text',
-			maxBytes: 2 * MiB,
+			maxBytes: textLimit,
 			language: 'text',
 			encodingHint: extension === 'gb18030' ? 'gb18030' : 'gbk',
 		};
 	return {
 		kind: 'text',
-		maxBytes: 2 * MiB,
+		maxBytes: textLimit,
 		language:
 			normalized === 'dockerfile'
 				? 'dockerfile'

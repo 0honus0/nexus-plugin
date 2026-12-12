@@ -8,12 +8,12 @@ export const TransferRetrySchema = z.strictObject({
 	fingerprint: FileHostConfirmationSchema.shape.fingerprint.optional(),
 });
 
-export const TransferCancelSchema = z.strictObject({ ids: z.array(z.uuid()).min(1).max(128) });
+export const TransferCancelSchema = z.strictObject({ ids: z.array(z.uuid()).min(1) });
 
 /** Transfer bodies remain raw binary. Query metadata cannot declare filesystem authority. */
-export const TransferFileQuerySchema = z.object({
+export const FileUploadQuerySchema = FilePathQuerySchema.extend({
 	overwrite: z.enum(['true', 'false']).default('false'),
-	conflict: z.enum(['prompt', 'skip']).optional(),
+	conflict: z.literal('prompt').optional(),
 	taskId: z.uuid().optional(),
 	batchId: z.uuid().optional(),
 	size: z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
@@ -23,13 +23,11 @@ export const TransferFileQuerySchema = z.object({
 		.optional(),
 });
 
-export const FileDownloadQuerySchema = FilePathQuerySchema.extend(TransferFileQuerySchema.shape);
+export const FileDownloadQuerySchema = FilePathQuerySchema.extend({ download: z.literal('true').optional() });
 
 export const FileUploadHeadersSchema = z.object({
 	'content-length': z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
 });
-
-export const maxTreeEntries = 100_000;
 
 export function isArchivePathComponent(name: string): boolean {
 	return !!name && !/[\\/:\0]/u.test(name) && !/^[. ]+$/u.test(name);
@@ -53,8 +51,7 @@ export const FolderUploadManifestSchema = z.strictObject({
 				}),
 			]),
 		)
-		.min(1)
-		.max(maxTreeEntries),
+		.min(1),
 });
 
 export const FolderUploadQuerySchema = z.object({ directory: RemotePathSchema, taskId: z.uuid().optional() });
@@ -67,7 +64,7 @@ export const FolderUploadPreflightSchema = z.strictObject({
 export const FolderUploadConflictsSchema = z.strictObject({ conflicts: z.array(TreePathSchema) });
 
 export const ArchiveDownloadSelectionSchema = z.strictObject({
-	paths: z.array(RemotePathSchema).min(1).max(maxTreeEntries),
+	paths: z.array(RemotePathSchema).min(1),
 });
 
 export const ArchiveDownloadTicketSchema = z.strictObject({ ticket: z.uuid(), name: z.string().min(1) });

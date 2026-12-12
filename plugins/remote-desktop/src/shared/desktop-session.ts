@@ -38,6 +38,8 @@ export type DesktopSessionInput = z.infer<typeof DesktopSessionInputSchema>;
 
 const ticket = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
 
+export const DesktopProbeInputSchema = z.strictObject({ probeId: ticket });
+
 export const NativeSessionSchema = z.strictObject({
 	kind: z.literal('native'),
 	ticket,
@@ -51,6 +53,7 @@ export const NativeSessionSchema = z.strictObject({
 
 export const DesktopSessionResponseSchema = z.strictObject({
 	result: z.discriminatedUnion('kind', [
+		DesktopProbeInputSchema.extend({ kind: z.literal('pending') }),
 		NativeSessionSchema,
 		z.strictObject({ kind: z.literal('guacamole'), ticket }),
 		DesktopCertificateIdentitySchema.extend({

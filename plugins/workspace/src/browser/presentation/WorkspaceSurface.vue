@@ -38,6 +38,7 @@
 	} = presentation;
 	const focused = computed(() => props.context.active && props.context.view.state.value.focused);
 	const searchTrigger = ref<HTMLElement>();
+	const searchVisible = ref(false);
 	const statusTitle = ref<HTMLElement>();
 
 	function bindStatusTitle(node: Element | ComponentPublicInstance | null) {
@@ -46,6 +47,10 @@
 
 	function updatePrediction(enabled: boolean) {
 		predictionEnabled.value = enabled;
+	}
+
+	function updateSearch(visible: boolean) {
+		searchVisible.value = visible;
 	}
 
 	const definitions: PresentationItem[] = [
@@ -69,6 +74,7 @@
 					searchTrigger: searchTrigger.value,
 					active: active && visible('terminal'),
 					onPredictionChange: updatePrediction,
+					onSearchChange: updateSearch,
 				};
 			},
 		},
@@ -144,7 +150,7 @@
 					input,
 					i18n,
 					active: active && visible('keyboard'),
-					enabled: active && transport.canInput.value,
+					enabled: active && transport.canInput.value && !searchVisible.value,
 				};
 			},
 		},

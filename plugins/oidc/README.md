@@ -1,14 +1,42 @@
 # OpenID Connect
 
-将身份提供方的一个账户绑定到 Nexus，用于登录。
+在设置中填写身份提供方信息，并根据界面显示的回调地址配置客户端。浏览器使用独立窗口验证绑定或发起登录，需允许本站打开弹窗。授权回调的状态校验由原生后端完成。
 
-## 设计
-
-配置验证和日常登录都在独立小窗打开身份提供方。配置验证将匹配授权 `state` 的回调交回仍打开的配置表单，验证通过后保存。每次日常登录有独立的事务 Cookie。回调页建立会话，原登录页确认会话后关闭小窗。原页重载、关闭或未能确认会话时，回调页直接进入桌面。后端使用 `openid-client` 执行授权码流程和 PKCE，从已验证的 ID Token 绑定 `sub`，通过宿主加密保存客户端密钥。 [后端服务](src/node/oidc-service.ts)
+Nexus 管理员可以绑定一个 OpenID Connect 身份。安装包含网页入口和当前平台 Rust 动态库的完整市场包。首次绑定需要先用密码登录。
 
 ## 配置
 
-1. 在身份提供方登记 Nexus 访问地址加 `/login/oidc/callback` 作为回调地址。绑定与日常登录共用这一个地址。
-2. 填入 HTTPS 签发方地址或完整的 `/.well-known/openid-configuration` URL，以及客户端 ID。这个公开 JSON 提供授权地址、令牌地址和签名公钥地址。
-3. 按身份提供方的设置选择客户端认证方式。`client_secret_basic` 在授权头提交密钥，`client_secret_post` 在请求体提交密钥，`none` 用于公开客户端。
-4. 点击「验证并保存」并在新窗口完成身份验证。返回登录页即可用已绑定的账户登录。
+1. 在身份提供方登记回调地址。例如 Nexus 的访问地址为 `https://nexus.example`，对应的回调地址为 `https://nexus.example/login/oidc/callback`。经 HTTPS 反向代理部署时，将宿主的 `PUBLIC_ORIGIN` 设为浏览器访问的源。
+2. 打开 OpenID Connect，填写签发方地址或该地址的 `/.well-known/openid-configuration` 发现文档、客户端 ID 和认证方式。支持 `client_secret_basic`、`client_secret_post` 和公开客户端 `none`。
+3. 点击验证并保存，在独立窗口完成身份提供方的授权。插件从验证通过的 ID Token 读取绑定主体。授权码采用 PKCE S256，绑定和登录均限时五分钟，回调与发起请求的浏览器和当前配置关联。
+4. 退出 Nexus 后可在绑定时的访问地址用同一身份登录。更换域名、协议或端口后，请通过密码登录，在身份提供方更新回调地址，并在 Nexus 重新验证和保存绑定。停用插件会隐藏登录入口并清除未完成的授权。启用后可继续使用已保存的绑定。清除配置会解除绑定。
+
+签发方应提供标准 OIDC 发现文档、公钥集和授权码流程。签发方、授权端点、令牌端点和公钥集均须使用 HTTPS。只有 Nexus 自身的回环地址可使用 HTTP 进行本地调试。插件通过 `ureq` 和 `rustls` 使用系统信任的 CA。私有 CA 可通过宿主进程的 `SSL_CERT_FILE` 指定 PEM 证书包。插件向签发方发出的请求禁止跟随重定向，每次发现或令牌交换共用十秒的请求时限，单次响应上限为 1 MiB。
+
+## 登录入口
+
+宿主通过 `auth.status` 的 `input.origin` 检查绑定是否匹配当前访问地址。若未设置固定的 `PUBLIC_ORIGIN`，市场用空字符串查询全局配置状态，登录页仍按每次请求的来源判断。登录页并行查询各插件，最多等待 250 毫秒。若插件正忙，登录页仅保留当前实例已为该地址确认的入口，避免打断正在进行的登录。写入插件存储或停用插件时清空记录。提交登录时，宿主会再次实时校验。
+
+## 数据与校验
+
+后端使用 `openidconnect` 校验签名、签发方、受众、有效期和随机数。额外校验签发时间、授权方、多受众场景和可选的访问令牌哈希。签发方信息缓存十五分钟，签名校验失败时允许重新获取公钥集。日常登录仅接受已绑定的主体。
+
+宿主通过 `crypto.seal` 和 `crypto.open` 加解密客户端密钥。保留原密钥要求签发方和客户端 ID 不变。插件仅在交换授权码时解密密钥，令牌和临时授权信息不写入插件数据库。
+
+## 构建与验证
+
+后端使用 [Rust SDK](../../../host/sdk/rust/README.md) 的原生 ABI v1。构建需要 Rust 1.89 或更高版本、Cargo 和本机 C 编译器。Linux glibc 构建产物为 `libnexus_oidc.so`，运行时需提供系统 CA 和 libgcc_s。在插件仓库根目录运行以下命令。
+
+```sh
+cargo fmt --manifest-path plugins/oidc/Cargo.toml --check
+cargo clippy --locked --all-targets --manifest-path plugins/oidc/Cargo.toml -- -D warnings
+cargo test --locked --manifest-path plugins/oidc/Cargo.toml
+```
+
+使用 `scripts/package-all.sh` 构建完整市场包后，将下方路径换成本机生成的目录索引。集成测试仅使用临时宿主、独立本地 CA、回环 HTTPS 签发方与本地插件包。
+
+```sh
+NEXUS_TEST_CATALOG=/path/to/catalog.json go -C ../host test -race -run '^TestNativeOIDC$' -count=1 ./cmd/nexus
+```
+
+安装前端依赖和 Playwright Chromium 后，同时设置 `NEXUS_TEST_OIDC_BROWSER=1` 可验证浏览器弹窗绑定和登录。

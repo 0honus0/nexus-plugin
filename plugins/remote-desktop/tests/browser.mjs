@@ -1,0 +1,310 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { createServer as tcp } from 'node:net';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { dirname, basename, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawn, execFileSync } from 'node:child_process';
+import { createSecureContext, TLSSocket } from 'node:tls';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createInterface } from 'node:readline';
+import assert from 'node:assert/strict';
+import { chromium } from '@playwright/test';
+import manifest from '../package.json' with { type: 'json' };
+
+// Use only the freshly packaged catalog and local protocol fixtures. No external desktops.
+const fullSession = process.env.NEXUS_TEST_RDP_XVFB === '1';
+const catalogFile = process.env.NEXUS_TEST_CATALOG;
+assert.ok(catalogFile, 'Set NEXUS_TEST_CATALOG to the local catalog.json produced by package-all.sh');
+const host = resolve(import.meta.dirname, '../../../../host');
+const entries = JSON.parse(readFileSync(catalogFile)).filter((e) =>
+	['connections', 'credentials', 'remote-desktop', 'ssh'].includes(e.id.split('/').pop()),
+);
+const blobs = {};
+const server = createServer((req, res) => {
+	if (!Object.hasOwn(blobs, req.url)) {
+		res.writeHead(404).end();
+		return;
+	}
+	res.setHeader('content-type', req.url.endsWith('.json') ? 'application/json' : 'application/octet-stream');
+	res.end(blobs[req.url]);
+});
+const vnc = tcp((socket) => {
+	let state = 0,
+		data = Buffer.alloc(0);
+	socket.on('error', () => {});
+	socket.write('RFB 003.008\n');
+	socket.on('data', (chunk) => {
+		if (state === 4) return;
+		data = Buffer.concat([data, chunk]);
+		if (state === 0 && data.length >= 12) {
+			if (data.subarray(0, 12).toString() !== 'RFB 003.008\n') return socket.destroy();
+			state++;
+			data = data.subarray(12);
+			socket.write(Buffer.from([1, 1]));
+		}
+		if (state === 1 && data.length >= 1) {
+			if (data[0] !== 1) return socket.destroy();
+			state++;
+			data = data.subarray(1);
+			socket.write(Buffer.alloc(4));
+		}
+		if (state === 2 && data.length >= 1) {
+			state++;
+			const name = 'VNC loopback';
+			const pixels = Buffer.from([
+				0,
+				64,
+				0,
+				48,
+				32,
+				24,
+				0,
+				1,
+				0,
+				255,
+				0,
+				255,
+				0,
+				255,
+				16,
+				8,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				name.length,
+			]);
+			socket.write(Buffer.concat([pixels, Buffer.from(name)]));
+
+			data = data.subarray(1);
+		}
+		if (state === 3 && data.length >= 20) {
+			state++;
+			const hdr = Buffer.from([0, 0, 0, 1, 0, 0, 0, 0, 0, 64, 0, 48, 0, 0, 0, 0]);
+			socket.write(Buffer.concat([hdr, Buffer.alloc(64 * 48 * 4, Buffer.from([0x34, 0x63, 0xaa, 0]))]));
+		}
+	});
+});
+const gateway = tcp((socket) => {
+	socket.on('error', () => {});
+	let data = '',
+		state = 0;
+	socket.on('data', (chunk) => {
+		if (state === 2) return;
+		data += chunk.toString();
+		if (!state && data.includes('6.select,3.vnc;')) {
+			state++;
+			socket.write('4.args,13.VERSION_1_1_0,8.hostname,4.port,8.password;');
+		}
+		if (state === 1 && data.includes('7.connect,')) {
+			state++;
+			socket.write('5.ready,7.fixture;4.size,1.0,2.64,2.48;4.name,2.测试;4.sync,1.1;');
+		}
+	});
+});
+const root = mkdtempSync(join(tmpdir(), 'nexus-desktop-'));
+const all = [vnc, server, gateway];
+let browser, proc;
+try {
+	const executable = process.env.NEXUS_TEST_HOST || join(root, 'nexus');
+	if (!process.env.NEXUS_TEST_HOST) execFileSync('go', ['build', '-o', executable, './cmd/nexus'], { cwd: host });
+	const cert = join(root, 'cert.pem'),
+		key = join(root, 'key.pem');
+	execFileSync(
+		'openssl',
+		[
+			'req',
+			'-x509',
+			'-newkey',
+			'rsa:2048',
+			'-nodes',
+			'-subj',
+			'/CN=localhost',
+			'-days',
+			'1',
+			'-keyout',
+			key,
+			'-out',
+			cert,
+		],
+		{ stdio: 'ignore' },
+	);
+	const secureContext = createSecureContext({ key: readFileSync(key), cert: readFileSync(cert) });
+	const rdpData = Promise.withResolvers();
+	let probes = 0;
+	// Stop at the first CredSSP message following the certificate check.
+	const rdp = tcp((socket) => {
+		socket.on('error', () => {});
+		let packet = Buffer.alloc(0);
+
+		function negotiate(chunk) {
+			packet = Buffer.concat([packet, chunk]);
+			if (packet.length < 4 || packet.length < packet.readUInt16BE(2)) return;
+			socket.off('data', negotiate);
+			probes++;
+			if (packet[5] !== 0xe0) return socket.destroy();
+			socket.write(Buffer.from([3, 0, 0, 19, 14, 0xd0, 0, 0, 0, 0, 0, 2, 0, 8, 0, 2, 0, 0, 0]));
+			const secure = new TLSSocket(socket, { isServer: true, secureContext });
+			secure.on('error', () => {});
+			secure.once('data', (first) => rdpData.resolve(first[0]));
+		}
+
+		socket.on('data', negotiate);
+	});
+	all.push(rdp);
+	for (const s of all) {
+		s.listen(0, '127.0.0.1');
+		await once(s, 'listening');
+	}
+	const repo = 'http://127.0.0.1:' + server.address().port;
+	for (const entry of entries) {
+		const dist = entry.versions[0].distributions[0],
+			path = '/' + basename(dist.tarball);
+		blobs[path] = readFileSync(join(dirname(catalogFile), path));
+		dist.tarball = repo + path;
+	}
+	blobs['/catalog.json'] = JSON.stringify(entries);
+	proc = spawn(executable, [], {
+		cwd: host,
+		env: {
+			...process.env,
+			HOST: '127.0.0.1',
+			PORT: '0',
+			PUBLIC_ORIGIN: '',
+			DATA_DIRECTORY: root,
+			NEXUS_GUACD_HOST: '127.0.0.1',
+			NEXUS_GUACD_PORT: String(gateway.address().port),
+		},
+	});
+	proc.stderr.resume();
+
+	const origin = await new Promise((resolve, reject) => {
+		proc.on('exit', () => reject(new Error('Host exited before listening')));
+		proc.on('error', reject);
+		createInterface({ input: proc.stdout }).on('line', (line) => {
+			const record = JSON.parse(line);
+			if (record.msg === 'HTTP_LISTENING') resolve(record.origin);
+		});
+	});
+	browser = await chromium.launch();
+	const page = await browser.newPage({ baseURL: origin, locale: 'en-US', viewport: { width: 1440, height: 900 } });
+	page.setDefaultTimeout(12000);
+
+	const plugin = (name) => '/api/plugins/' + encodeURIComponent('@nexus-terminal/' + name);
+
+	async function request(path, body) {
+		const res = await page.request.fetch(path, { method: body ? 'POST' : 'GET', data: body });
+		if (!res.ok()) throw Error(path + ' HTTP ' + res.status());
+		if (res.status() !== 204) return res.json();
+	}
+
+	await request('/api/auth/initialize', { username: 'fixture', password: 'isolated-fixture-only' });
+	const m = plugin('marketplace');
+	const { id: repositoryId } = await request(m + '/repositories', { url: repo + '/catalog.json' });
+	const plan = await request(m + '/manager/install-plan', {
+		kind: 'repository',
+		repositoryId,
+		pluginId: manifest.name,
+		version: manifest.version,
+	});
+	assert.deepEqual(plan.blockers, []);
+	const op = await request(m + '/manager/install', { plan });
+	for (let i = 0; i < 120; i++) {
+		const record = await request(m + '/manager/operations/' + op.id);
+		if (record.state === 'succeeded') break;
+		if (i === 119) throw Error('Installation timed out');
+		if (record.state === 'failed') throw Error('Installation failed: ' + record.error);
+		await delay(100);
+	}
+	await request(plugin('connections') + '/connections', {
+		connection: { type: 'vnc', name: 'Local Fixture', host: '127.0.0.1', port: vnc.address().port },
+	});
+	const login = await request(plugin('credentials') + '/credentials', {
+		credential: { type: 'password', name: 'fixture', username: 'local', password: 'isolated-only' },
+	});
+	await request(plugin('connections') + '/connections', {
+		connection: {
+			type: 'rdp',
+			name: 'Local RDP',
+			host: '127.0.0.1',
+			port: fullSession ? 33389 : rdp.address().port,
+			credentialId: login.id,
+		},
+	});
+	assert.deepEqual(await request(plugin('remote-desktop') + '/modes'), { guacamole: true });
+	await page.goto('/');
+	await page.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().click();
+	await page.getByRole('button', { name: 'Native', exact: true }).click();
+	await page.locator('[data-protocol=vnc]').first().click();
+	await page.waitForFunction(() =>
+		Array.from(document.querySelectorAll('canvas')).some(
+			(c) => c.width === 64 && c.height === 48 && c.getContext('2d')?.getImageData(0, 0, 1, 1).data[0] === 0x34,
+		),
+	);
+	console.log('Native noVNC framebuffer verified');
+	await page.reload();
+	await page.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().click();
+	await page.getByRole('button', { name: 'Guacd', exact: true }).click();
+	await page.locator('[data-protocol=vnc]').first().click();
+	await page.waitForFunction(
+		() =>
+			!document.querySelector('.remote-desktop-setup') &&
+			document.querySelector('.remote-desktop-guacamole canvas'),
+	);
+	console.log('browser Guacamole connected');
+	await page.reload();
+	await page.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().click();
+	await page.getByRole('button', { name: 'Native', exact: true }).click();
+	await page.locator('[data-protocol=rdp]').first().click();
+	await page.getByRole('button', { name: 'Trust once' }).click();
+	if (fullSession) {
+		const screen = page.locator('.remote-desktop-viewport:not([data-setup]) canvas').first();
+		await screen.waitFor({ state: 'visible' });
+
+		async function checkColor(channel) {
+			await page.waitForFunction((channel) => {
+				const canvas = document.querySelector('.remote-desktop-viewport:not([data-setup]) canvas');
+				if (!canvas || canvas.width < 320 || canvas.height < 240) return false;
+				const pixel = canvas.getContext('2d').getImageData(70, 70, 1, 1).data;
+				return (
+					pixel[channel] > 140 &&
+					pixel[channel] > pixel[(channel + 1) % 3] + 40 &&
+					pixel[channel] > pixel[(channel + 2) % 3] + 40
+				);
+			}, channel);
+		}
+
+		await checkColor(2);
+		await screen.click();
+		await checkColor(1);
+		await page.keyboard.press('ArrowRight');
+		await checkColor(0);
+		const handle = page.locator('.remote-desktop-toolbar-handle');
+		if (await handle.count()) await handle.hover();
+		await page.locator('.remote-desktop-disconnect').click();
+		await screen.waitFor({ state: 'detached' });
+		console.log('IronRDP NLA session, framebuffer, mouse, keyboard and disconnect verified');
+	} else {
+		assert.equal(await Promise.race([rdpData.promise, delay(8000, -1, { ref: false })]), 0x30);
+		assert.equal(probes, 3);
+		console.log('IronRDP certificate prompt, TLS and clean path verified');
+	}
+} finally {
+	await browser?.close();
+	if (proc?.pid && proc.exitCode === null && proc.signalCode === null) {
+		const exited = once(proc, 'exit');
+		const deadline = setTimeout(() => proc.kill('SIGKILL'), 5000);
+		proc.kill('SIGTERM');
+		try {
+			await exited;
+		} finally {
+			clearTimeout(deadline);
+		}
+	}
+	for (const s of all) s.close();
+	rmSync(root, { recursive: true, force: true });
+}

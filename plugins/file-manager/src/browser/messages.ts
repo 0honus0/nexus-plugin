@@ -100,7 +100,7 @@ export const messages = {
 			FILE_PREVIEW_CONFLICT: 'The remote file changed. Your edits are still here.',
 			FILE_PREVIEW_ATOMIC_SAVE_UNAVAILABLE:
 				'The server does not support atomic saves. Your edits are still here.',
-			FILE_PREVIEW_TOO_LARGE: 'This file exceeds the 2 MiB editing limit.',
+			FILE_PREVIEW_TOO_LARGE: 'This file exceeds the 16 MiB editing limit.',
 		},
 	},
 	zh: {
@@ -201,7 +201,7 @@ export const messages = {
 			FILE_PREVIEW_LINK_FAILED: '无法打开链接指向的远程文件。',
 			FILE_PREVIEW_CONFLICT: '远程文件已发生变化，当前编辑内容已保留。',
 			FILE_PREVIEW_ATOMIC_SAVE_UNAVAILABLE: '服务器不支持原子保存，当前编辑内容已保留。',
-			FILE_PREVIEW_TOO_LARGE: '文件超过 2 MiB 的编辑大小限制。',
+			FILE_PREVIEW_TOO_LARGE: '文件超过 16 MiB 的编辑大小限制。',
 		},
 	},
 };

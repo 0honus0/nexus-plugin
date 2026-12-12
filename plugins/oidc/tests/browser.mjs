@@ -1,0 +1,43 @@
+import { chromium, expect } from '@playwright/test';
+
+const [origin, issuer, fingerprint] = process.argv.slice(2);
+if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^https:\/\/127\.0\.0\.1:\d+$/.test(issuer))
+	throw new Error('Expected loopback fixtures');
+
+const { username, password } = JSON.parse(process.env.NEXUS_FIXTURE_LOGIN);
+const browser = await chromium.launch({ args: [`--ignore-certificate-errors-spki-list=${fingerprint}`] });
+try {
+	const context = await browser.newContext({ locale: 'en-US' });
+	await context.route('**/*', (route) =>
+		[origin, issuer].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort(),
+	);
+	const page = await context.newPage();
+	page.setDefaultTimeout(8000);
+	const login = page.getByRole('button', { name: 'OpenID Connect', exact: true });
+	const app = page.getByRole('region', { name: 'OpenID Connect', exact: true });
+	await page.goto(origin);
+	await page.getByLabel('Username', { exact: true }).fill(username);
+	await page.getByLabel('Password', { exact: true }).fill(password);
+	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+	await login.click();
+	await app.getByLabel('Issuer URL', { exact: true }).fill(issuer);
+	await app.getByLabel('Client ID', { exact: true }).fill('fixture-client');
+	await app.getByLabel('Client secret', { exact: true }).fill('fixture-only');
+	await app.getByRole('button', { name: 'Verify and save', exact: true }).click();
+	await expect(app.getByText('Configured', { exact: true })).toBeVisible();
+	expect((await page.request.post(origin + '/api/auth/logout', { data: {} })).status()).toBe(204);
+	await page.goto(origin);
+	await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
+	const verify = context.waitForEvent('response', {
+		predicate: (r) => r.url().endsWith('/oidc/finish'),
+
+		timeout: 10000,
+	});
+	await login.click();
+	expect((await verify).status()).toBe(200);
+	await page.getByRole('button', { name: 'Settings', exact: true }).waitFor();
+	const state = await (await page.request.get(origin + '/api/auth/state')).json();
+	expect(state.account.username).toBe(username);
+} finally {
+	await browser.close();
+}

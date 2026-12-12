@@ -1,0 +1,124 @@
+//! The host commits one key at a time. Keep the active slot until the index
+//! points at a complete replacement, even if a callback loses its response.
+pub mod streams;
+#[cfg(test)]
+mod tests;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use nexus_plugin::INTERNAL as FAILED;
+use nexus_plugin::{Host, Problem};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::ops::Range;
+
+const BLOCK: usize = 512 * 1024;
+
+#[derive(Copy, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct Document {
+    slot: bool,
+    size: usize,
+}
+
+impl Document {
+    fn key(self, name: &str, index: usize) -> String {
+        format!("{name}.{}.{index}", self.slot)
+    }
+
+    fn delete(self, host: &dyn Host, name: &str, blocks: Range<usize>) -> Result<(), Problem> {
+        // Even if a delete succeeded but its reply was lost, stopping at the
+        // first error leaves a contiguous prefix discoverable on the next save.
+        for i in blocks.rev() {
+            host.invoke(c"storage.delete", json!({"key":self.key(name,i)}))
+                .map_err(|_| FAILED)?;
+        }
+        Ok(())
+    }
+
+    fn truncate_inactive(self, host: &dyn Host, name: &str, keep: usize) -> Result<(), Problem> {
+        // Discover the entire tail before removing anything. A failed read
+        // cannot establish the end of a generation.
+        let mut end = keep;
+        loop {
+            match host.get(&self.key(name, end)).map_err(|_| FAILED)? {
+                Value::Null => return self.delete(host, name, keep..end),
+                Value::String(_) => end = end.checked_add(1).ok_or(FAILED)?,
+                _ => return Err(FAILED),
+            }
+        }
+    }
+
+    pub fn load<T: serde::de::DeserializeOwned + Default>(
+        host: &dyn Host,
+        name: &str,
+    ) -> Result<(T, Self), Problem> {
+        let mut value = host.get(name).map_err(|_| FAILED)?;
+        if value.is_null() {
+            return Ok((T::default(), Self::default()));
+        }
+        let doc: Self = serde_json::from_value(value.get_mut("document").ok_or(FAILED)?.take())
+            .map_err(|_| FAILED)?;
+        if doc.size == 0 {
+            return Err(FAILED);
+        }
+        let mut bytes = Vec::new();
+        for i in 0..doc.size.div_ceil(BLOCK) {
+            let value = host.get(&doc.key(name, i)).map_err(|_| FAILED)?;
+            let chunk = value.as_str().ok_or(FAILED)?;
+            let size = (doc.size - bytes.len()).min(BLOCK);
+            if chunk.len() != size.div_ceil(3) * 4 {
+                return Err(FAILED);
+            }
+            let decoded = STANDARD.decode(chunk).map_err(|_| FAILED)?;
+            if decoded.len() != size {
+                return Err(FAILED);
+            }
+            bytes.try_reserve(size).map_err(|_| FAILED)?;
+            bytes.extend_from_slice(&decoded);
+        }
+        Ok((serde_json::from_slice(&bytes).map_err(|_| FAILED)?, doc))
+    }
+
+    pub fn write(
+        self,
+        host: &dyn Host,
+        name: &str,
+        value: &impl Serialize,
+    ) -> Result<Self, Problem> {
+        let bytes = serde_json::to_vec(value).map_err(|_| FAILED)?;
+        let next = Self {
+            slot: !self.slot,
+            size: bytes.len(),
+        };
+        let count = next.size.div_ceil(BLOCK);
+        next.truncate_inactive(host, name, count)?;
+        for (i, chunk) in bytes.chunks(BLOCK).enumerate() {
+            if host
+                .set(&next.key(name, i), &Value::String(STANDARD.encode(chunk)))
+                .is_err()
+            {
+                // A previous interrupted cleanup may have left untouched
+                // blocks beyond i. Deleting only the new prefix creates a hole.
+                next.truncate_inactive(host, name, 0)?;
+                return Err(FAILED);
+            }
+        }
+        let index = json!({"document":next});
+        if host.set(name, &index).is_err() {
+            let current = host.get(name).map_err(|_| FAILED)?;
+            if current != index {
+                // Never delete a slot after an ambiguous response. An unchanged
+                // index, including the empty first generation, proves ownership.
+                if (self.size == 0 && current.is_null())
+                    || (self.size != 0 && current == json!({"document":self}))
+                {
+                    next.delete(host, name, 0..count)?;
+                }
+                return Err(FAILED);
+            }
+        }
+        // The index is committed. Returning an error here could cause the
+        // caller to undo references belonging to the published document.
+        // A later reuse of this slot will reclaim any remaining prefix.
+        let _ = self.delete(host, name, 0..self.size.div_ceil(BLOCK));
+        Ok(next)
+    }
+}

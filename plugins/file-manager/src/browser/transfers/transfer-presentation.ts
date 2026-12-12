@@ -16,8 +16,17 @@ export function transferIssueReason(task: TransferTask, i18n: FileManagerI18n): 
 	);
 }
 
+export function transferLabel(task: TransferTask, { t, n }: FileManagerI18n) {
+	if (!task.pathCount || task.kind === 'compress' || task.kind === 'download') return task.label;
+	return t('transferCenter.entries', { count: n(task.pathCount) });
+}
+
 export function transferPaths(task: TransferTask, { t, n }: FileManagerI18n) {
 	const { kind, label, paths, destinationPath } = task;
+	if (task.pathCount) {
+		const count = t('transferCenter.entries', { count: n(task.pathCount) });
+		return { from: count, to: kind === 'download' ? label : destinationPath };
+	}
 	const singlePath = paths.length === 1 ? paths[0] : undefined;
 	const selection = paths.length > 1 ? t('transferCenter.entries', { count: n(paths.length) }) : undefined;
 	// Upload records store the remote output paths.
@@ -60,7 +69,10 @@ export function groupTransferTasks(tasks: TransferTask[]) {
 		.map((members) => {
 			if (members.length === 1) return members[0];
 			const live = members.filter((task) => !isTransferFinished(task.state));
-			const current = live.find((task) => task.state !== 'queued' && task.state !== 'canceling') ?? live[0];
+			const current =
+				live.find((task) => task.state === 'transferring') ??
+				live.find((task) => task.state !== 'queued' && task.state !== 'canceling') ??
+				live[0];
 			const failed =
 				members.find((task) => task.state === 'unknown') ??
 				members.find((task) => task.state === 'failed') ??
@@ -68,6 +80,8 @@ export function groupTransferTasks(tasks: TransferTask[]) {
 			return {
 				...members[0],
 				id: members[0].batchId!,
+				method: members.every(({ method }) => method === members[0].method) ? members[0].method : undefined,
+				fallback: members.some(({ fallback }) => fallback),
 				state:
 					current?.state ??
 					failed?.state ??
@@ -82,8 +96,8 @@ export function groupTransferTasks(tasks: TransferTask[]) {
 				speed: live.reduce((n, task) => n + task.speed, 0),
 				currentFile: current?.label ?? '',
 				error: failed?.error,
-				createdAt: Math.min(...members.map((task) => task.createdAt)),
-				updatedAt: Math.max(...members.map((task) => task.updatedAt)),
+				createdAt: members.reduce((earliest, task) => Math.min(earliest, task.createdAt), Infinity),
+				updatedAt: members.reduce((latest, task) => Math.max(latest, task.updatedAt), 0),
 			};
 		})
 		.sort((a, b) => b.createdAt - a.createdAt);

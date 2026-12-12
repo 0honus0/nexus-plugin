@@ -15,11 +15,21 @@ export const FileHostConfirmationSchema = z.strictObject({
 	jump: z.strictObject({ connectionId: z.uuid(), host: z.string(), port: z.number().int() }).optional(),
 });
 
-export const FileSessionSchema = z.strictObject({
-	id: z.uuid(),
+export const FileSessionIdentitySchema = z.object({
 	connectionId: z.uuid(),
+	serverIdentity: z.hash('sha256'),
+});
+
+export type FileSessionIdentity = z.output<typeof FileSessionIdentitySchema>;
+
+export const FileSessionSchema = FileSessionIdentitySchema.strict().extend({
+	id: z.uuid(),
 	name: z.string(),
 });
+
+export function sameFileSessionIdentity(left: FileSessionIdentity, right: FileSessionIdentity): boolean {
+	return left.connectionId === right.connectionId && left.serverIdentity === right.serverIdentity;
+}
 
 export const FileSessionListSchema = z.strictObject({ items: z.array(FileSessionSchema) });
 

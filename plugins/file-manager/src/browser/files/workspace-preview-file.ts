@@ -46,7 +46,9 @@ export class WorkspacePreviewFile implements FileManagerFile {
 	}
 
 	async read(maxBytes: number, signal: AbortSignal): Promise<ArrayBuffer> {
+		if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new RangeError('WORKSPACE_INVALID_REQUEST');
 		const active = AbortSignal.any([this.lifetime, signal]);
+		active.throwIfAborted();
 		const response = await this.client.binary(this.endpoint + new URLSearchParams({ path: this.path }), {
 			signal: active,
 		});
@@ -55,7 +57,30 @@ export class WorkspacePreviewFile implements FileManagerFile {
 			await response.body?.cancel();
 			throw new Error('WORKSPACE_PREVIEW_TOO_LARGE');
 		}
-		return response.arrayBuffer();
+		const bytes = new Uint8Array(Number(length));
+		const reader = response.body?.getReader();
+		let offset = 0;
+		if (reader) {
+			try {
+				for (;;) {
+					active.throwIfAborted();
+					const { value, done } = await reader.read();
+					active.throwIfAborted();
+					if (done) break;
+					if (offset + value.byteLength > maxBytes) throw new Error('WORKSPACE_PREVIEW_TOO_LARGE');
+					if (offset + value.byteLength > bytes.length) throw new Error('WORKSPACE_TRANSFER_SIZE_MISMATCH');
+					bytes.set(value, offset);
+					offset += value.byteLength;
+				}
+			} catch (cause) {
+				await reader.cancel().catch(() => {});
+				throw cause;
+			} finally {
+				reader.releaseLock();
+			}
+		}
+		if (offset !== bytes.length) throw new Error('WORKSPACE_TRANSFER_SIZE_MISMATCH');
+		return bytes.buffer;
 	}
 
 	async save(body: Blob, expectedHash: string, signal: AbortSignal): Promise<void> {

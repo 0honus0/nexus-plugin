@@ -6,15 +6,4 @@
 
 浅色和深色的编辑值分别保存在当前浏览器。「恢复默认」只重置正在编辑的方案。本体保存主题来源，停用插件后回退到内置主题。
 
-插件通过 `ctx.contribute({ themes })` 注册两个方案。主题变量引用插件作用域内维护的 CSS 变量，宿主管理应用、切换和撤销覆盖。 [本体主题 API](https://github.com/0honus0/nexus-terminal/blob/dev/docs/plugin-architecture.md#主题插件)
-
-## 本地开发
-
-在插件仓根目录执行构建和打包，再通过 Nexus 的本地测试仓库安装产物。
-
-```sh
-pnpm --dir plugins/theme build
-pnpm --dir plugins/theme pack
-docker build -t nexus-theme-test ../nexus-terminal
-NEXUS_TEST_IMAGE=nexus-theme-test pnpm test:plugin theme
-```
+插件通过 `ctx.contribute({ themes })` 注册两个方案。主题变量引用插件作用域内维护的 CSS 变量，宿主管理应用、切换和撤销覆盖。

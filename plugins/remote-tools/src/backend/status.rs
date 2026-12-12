@@ -1,0 +1,231 @@
+use crate::{ssh, Service};
+use nexus_plugin::{Host, Problem, Response};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::time::SystemTime;
+
+const WINDOW_MS: u64 = 10_000;
+const SAMPLE_MAX_AGE_MS: u64 = 3_000;
+const UNAVAILABLE: Problem = Problem(502, "REMOTE_TOOLS_STATUS_UNAVAILABLE");
+
+#[derive(Default)]
+pub(super) struct Sample {
+    at: u64,
+    total: f64,
+    idle: f64,
+    device: String,
+    rx: f64,
+    tx: f64,
+}
+
+impl Service {
+    pub(super) fn status(&mut self, host: &dyn Host, handle: &str) -> Response {
+        let reply = ssh(host, "status.poll", json!({"handle":handle}));
+        if matches!(reply, Ok((202, _))) {
+            return reply;
+        }
+        // Failed, expired and malformed samples interrupt the rate baseline.
+        let previous = self.samples.remove(handle);
+        let (code, data) = reply?;
+        if code != 200 {
+            return Ok((code, data));
+        }
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(|_| UNAVAILABLE)?
+            .as_millis() as u64;
+        self.samples
+            .retain(|_, sample| now.saturating_sub(sample.at) <= WINDOW_MS);
+        let at = data["timestamp"].as_u64().ok_or(UNAVAILABLE)?;
+        if at > now || now - at > SAMPLE_MAX_AGE_MS {
+            return Ok((202, json!({})));
+        }
+        let raw = data["sample"].as_str().ok_or(UNAVAILABLE)?;
+        let (report, current) = parse(raw, at, previous.as_ref()).ok_or(UNAVAILABLE)?;
+        self.samples.insert(handle.into(), current);
+        Ok((200, report))
+    }
+}
+
+fn number(text: &str) -> Option<f64> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() && *n >= 0.0)
+}
+
+fn percent(part: f64, total: f64) -> f64 {
+    ((part / total).clamp(0.0, 1.0) * 1000.0).round() / 10.0
+}
+
+fn parse(raw: &str, at: u64, previous: Option<&Sample>) -> Option<(Value, Sample)> {
+    let mut sample = Sample {
+        at,
+        ..Default::default()
+    };
+    let mut report = json!({"timestamp":at});
+    let mut section = "";
+    let mut default_device = "";
+    let mut mem = HashMap::new();
+    let mut devices = HashMap::new();
+    for line in raw.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        if line.starts_with("__") && line.ends_with("__") {
+            section = line;
+            continue;
+        }
+        let fields: Vec<_> = line.split_whitespace().collect();
+        match section {
+            "__OS__" => {
+                if let Some(name) = line.strip_prefix("PRETTY_NAME=").filter(|s| s.len() <= 512) {
+                    report["osName"] = json!(name.trim_matches(['"', '\'']));
+                }
+            }
+            "__MODEL__" if line.len() <= 512 => report["cpuModel"] = json!(line),
+            "__CPU__" if fields.len() >= 5 && fields[0] == "cpu" => {
+                for (i, field) in fields.iter().skip(1).take(8).enumerate() {
+                    let n = number(field)?;
+                    sample.total += n;
+                    if i == 3 || i == 4 {
+                        sample.idle += n;
+                    }
+                }
+            }
+            "__MEMORY__" if fields.len() > 1 => {
+                if let Some(value) = number(fields[1]) {
+                    mem.insert(fields[0].trim_end_matches(':'), value * 1024.0);
+                }
+            }
+            "__DISK__" if fields.len() >= 6 && fields.last() == Some(&"/") => {
+                if let (Some(total), Some(used)) =
+                    (number(fields[1]).filter(|n| *n > 0.0), number(fields[2]))
+                {
+                    report["diskTotal"] = json!(total * 1024.0);
+                    report["diskUsed"] = json!(used * 1024.0);
+                    report["diskPercent"] = json!(percent(used, total));
+                }
+            }
+            "__LOAD__" if fields.len() >= 3 => {
+                if let (Some(a), Some(b), Some(c)) =
+                    (number(fields[0]), number(fields[1]), number(fields[2]))
+                {
+                    report["loadAvg"] = json!([a, b, c]);
+                }
+            }
+            "__ROUTE__" if fields.get(1) == Some(&"00000000") => default_device = fields[0],
+            "__NET__" => {
+                let Some((name, counters)) = line.split_once(':') else {
+                    continue;
+                };
+                if name == "lo" || name.is_empty() || name.len() > 128 {
+                    continue;
+                }
+                let mut values = counters.split_whitespace();
+                if let (Some(rx), Some(tx)) = (
+                    values.next().and_then(number),
+                    values.nth(7).and_then(number),
+                ) {
+                    devices.insert(name, (rx, tx));
+                    if sample.device.is_empty() {
+                        sample.device = name.into();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let bytes = |key: &str| mem.get(key).copied().unwrap_or_default();
+    if sample.total <= 0.0 || !sample.total.is_finite() || bytes("MemTotal") <= 0.0 {
+        return None;
+    }
+    let available = mem
+        .get("MemAvailable")
+        .copied()
+        .unwrap_or_else(|| bytes("MemFree") + bytes("Buffers") + bytes("Cached"));
+    for (key, total, free) in [
+        ("mem", bytes("MemTotal"), available),
+        ("swap", bytes("SwapTotal"), bytes("SwapFree")),
+    ] {
+        if total > 0.0 {
+            let used = (total - free).max(0.0);
+            report[format!("{key}Used")] = json!(used);
+            report[format!("{key}Total")] = json!(total);
+            report[format!("{key}Percent")] = json!(percent(used, total));
+        }
+    }
+    if devices.contains_key(default_device) {
+        sample.device = default_device.into();
+    }
+    if let Some(&(rx, tx)) = devices.get(sample.device.as_str()) {
+        report["netInterface"] = json!(sample.device);
+        (sample.rx, sample.tx) = (rx, tx);
+    }
+    if let Some(prev) =
+        previous.filter(|p| p.at != 0 && (1..=WINDOW_MS).contains(&at.saturating_sub(p.at)))
+    {
+        let total = sample.total - prev.total;
+        let idle = sample.idle - prev.idle;
+        if total > 0.0 && idle >= 0.0 {
+            report["cpuPercent"] = json!(percent(total - idle, total));
+        }
+        if !sample.device.is_empty()
+            && sample.device == prev.device
+            && sample.rx >= prev.rx
+            && sample.tx >= prev.tx
+        {
+            let elapsed = (at - prev.at) as f64;
+            report["netRxRate"] = json!(((sample.rx - prev.rx) * 1000.0 / elapsed).round());
+            report["netTxRate"] = json!(((sample.tx - prev.tx) * 1000.0 / elapsed).round());
+        }
+    }
+    Some((report, sample))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"__OS__
+PRETTY_NAME="Fixture Linux"
+__MODEL__
+Example CPU
+__MEMORY__
+MemTotal: 1024 kB
+MemAvailable: 256 kB
+SwapTotal: 1024 kB
+SwapFree: 512 kB
+__DISK__
+tmpfs 100 20 80 20% /
+__CPU__
+cpu 2 3 5 90 0 0 0 0
+__LOAD__
+0.1 0.01 0.05
+__ROUTE__
+eth0 00000000
+__NET__
+eth1: 1 0 0 0 0 0 0 0 2
+eth0: 100 1 0 0 0 0 0 0 200 2 0 0 0 0 0 0
+"#;
+
+    #[test]
+    fn server_status() {
+        let (first, prev) = parse(SAMPLE, 1000, None).unwrap();
+        assert!(first["cpuPercent"].is_null() && first["netTxRate"].is_null());
+        assert_eq!(first["osName"], "Fixture Linux");
+        assert_eq!(first["cpuModel"], "Example CPU");
+        assert_eq!(first["memPercent"], 75.0);
+        assert_eq!(first["swapPercent"], 50.0);
+        assert_eq!(first["diskPercent"], 20.0);
+        assert_eq!(first["loadAvg"], json!([0.1, 0.01, 0.05]));
+        assert_eq!(first["netInterface"], "eth0");
+        let raw = SAMPLE
+            .replace("2 3 5 90", "2 3 10 95")
+            .replace("100 1", "300 1")
+            .replace("200 2", "600 2");
+        let (second, _) = parse(&raw, 3000, Some(&prev)).unwrap();
+        assert_eq!(second["cpuPercent"], 50.0);
+        assert_eq!(second["netRxRate"], 100.0);
+        assert_eq!(second["netTxRate"], 200.0);
+        let (stale, _) = parse(&raw, 12000, Some(&prev)).unwrap();
+        assert!(stale["cpuPercent"].is_null() && stale["netTxRate"].is_null());
+        assert!(parse(&raw.replace("cpu 2", "cpu NaN"), 3000, Some(&prev)).is_none());
+    }
+}

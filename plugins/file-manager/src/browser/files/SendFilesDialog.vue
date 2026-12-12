@@ -58,8 +58,11 @@
 	const sendMethods = computed(() =>
 		SendMethodSchema.options.map((value) => ({
 			value,
-			label: value === 'auto' ? t('filesMenu.automaticMethod') : value === 'sftp' ? 'SFTP' : value,
+			label: value === 'auto' ? t('filesMenu.automaticMethod') : value === 'rsync' ? value : value.toUpperCase(),
 		})),
+	);
+	const methodHint = computed(() =>
+		t('filesMenu.' + (s.method === 'auto' ? 'autoHint' : s.method === 'sftp' ? 'relayHint' : 'directHint')),
 	);
 	const disabled = computed(() => !operations.valid.value || !!edit.value);
 
@@ -367,6 +370,8 @@
 						:id="field.id"
 						:model-value="s.method"
 						:options="sendMethods"
+						:data-ui-tooltip="methodHint"
+						:aria-description="methodHint"
 						:disabled="busy"
 						density="compact"
 						appearance="filled"

@@ -35,6 +35,7 @@
 	import type { FileManagerListEmits, FileManagerListNavigation, FileManagerListProps } from './file-list-types.js';
 	import type { FileManagerWindow } from './file-manager-window.js';
 	import { directoryCacheLimit } from './files/directory-cache';
+	import { fileMenuContext, fileMenuTargets, type FileMenuContext } from './files/file-menu';
 	import { useFileOrder } from './files/use-file-order';
 	import type { FileSort, FileSortField } from './files/file-order';
 	import FileList from './files/FileList.vue';
@@ -125,7 +126,7 @@
 	const textClipboard = useClipboard({ legacy: true });
 	const selected = shallowRef<string[]>([]),
 		anchor = ref(''),
-		context = shallowRef<FileEntry>();
+		context = shallowRef<FileMenuContext>();
 	const syncing = ref<'toTerminal' | 'fromTerminal'>();
 	const touchAvailable = useMediaQuery('(any-pointer: coarse)');
 	const mouseAvailable = useMediaQuery('(any-pointer: fine)');
@@ -377,16 +378,18 @@
 		if (entry.kind !== 'directory') void openEntry(entry);
 	}
 
-	function targets(entry?: FileEntry) {
-		if (!entry || isParent(entry)) return [];
-		return selectedPaths.value.has(entry.path) ? selectedEntries.value : [entry];
+	const menuTargets = computed(() => fileMenuTargets(context.value, selectedEntries.value));
+
+	function setContext(entry?: FileEntry) {
+		context.value = fileMenuContext(entry, multiSelect.value, selectedEntries.value);
 	}
 
 	function prepareContext(entry?: FileEntry) {
-		context.value = entry;
-		if (entry && !multiSelect.value && !selectedPaths.value.has(entry.path)) {
+		setContext(entry);
+		if (entry && context.value !== 'selection' && !isParent(entry)) {
 			selected.value = [entry.path];
 			anchor.value = entry.path;
+			context.value = 'selection';
 		}
 	}
 
@@ -427,8 +430,8 @@
 					? 'tar.bz2'
 					: undefined;
 
-	function entryItems(entry?: FileEntry): UiMenuItem[] {
-		const entries = targets(entry);
+	const menuItems = computed<UiMenuItem[]>(() => {
+		const { entry, entries } = menuTargets.value;
 		const first = entries[0];
 		const single = entries.length === 1;
 		const noTargets = !entries.length;
@@ -482,21 +485,27 @@
 				tone: 'danger',
 				separatorBefore: true,
 			},
-			{ id: 'copyPath', label: t('copyPath'), icon: Copy, separatorBefore: true },
+			{
+				id: 'copyPath',
+				label: t('copyPath'),
+				icon: Copy,
+				separatorBefore: true,
+				disabled: context.value === 'selection' && !entry,
+			},
 		];
-	}
+	});
 
-	async function menuAction(id: string, entry = context.value) {
+	async function menuAction(id: string) {
 		if (
 			!props.enabled ||
 			!loaded.value ||
 			directoryChanging.value ||
 			busy.value ||
-			!entryItems(entry).some((item) => item.id === id && !item.disabled)
+			!menuItems.value.some((item) => item.id === id && !item.disabled)
 		)
 			return;
-		const entries = targets(entry),
-			directory = entry?.kind === 'directory' ? entry.path : path.value;
+		const { entry, entries } = menuTargets.value;
+		const directory = entry?.kind === 'directory' ? entry.path : path.value;
 		if (id === 'select' && entry) {
 			if (!multiSelect.value) toggleMultiSelect();
 			toggleSelection(entry);
@@ -683,7 +692,7 @@
 		enabled: props.enabled,
 		busy: showDirectoryLoading.value || searching.value || showSortLoading.value,
 		menuDisabled: !props.enabled || !loaded.value || directoryChanging.value || mutating.value,
-		menuItems: entryItems(context.value),
+		menuItems: menuItems.value,
 		emptyTitle:
 			loaded.value &&
 			browserSearch.active.value &&
@@ -706,15 +715,13 @@
 	}));
 
 	const listListeners = {
-		menu: (id) => menuAction(id, context.value),
+		menu: menuAction,
 
 		select,
 		open: doubleClick,
 		enter: activateWithKeyboard,
 
-		context: (entry) => {
-			context.value = entry;
-		},
+		context: setContext,
 
 		prepare: prepareContext,
 		prefetch: prefetchEntry,

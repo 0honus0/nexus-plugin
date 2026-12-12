@@ -9,6 +9,7 @@ type LatencyReply = Extract<Control, { type: 'latency' }>;
 type Output = Exclude<Control, LatencyReply> | { type: 'output'; data: Uint8Array };
 
 const reconnectCloseCode = 4000;
+const detachGraceMs = 120_000;
 
 /** The connection tab owns its attachment. Switching terminal/files never detaches SSH. */
 export function useSessionTransport(
@@ -35,6 +36,7 @@ export function useSessionTransport(
 	let revision = 0;
 	let resuming = false;
 	let exhausted = false;
+	let reconnectUntil: number | undefined;
 	let probeSequence = 0;
 	let latencyProbe: { id: number; sentAt: number; timeout: ReturnType<typeof setTimeout> } | undefined;
 
@@ -73,16 +75,23 @@ export function useSessionTransport(
 
 		const url = '/terminal?sessionId=' + encodeURIComponent(id) + (resuming ? '&resume=1' : '');
 		let failures = 0;
+
+		const retryDelay = () =>
+			reconnectUntil === undefined ? 1000 : Math.min(1000 * 2 ** Math.min(failures - 1, 3), 5000);
+
 		stream = ctx.app.ws.connect(url, {
 			signal,
 			autoReconnect: {
-				retries: () =>
-					isCurrent() &&
-					(resuming || !options?.suspended()) &&
-					(options?.canReconnect() ?? true) &&
-					++failures <= 5,
+				retries: () => {
+					if (!isCurrent() || (!resuming && options?.suspended()) || (options && !options.canReconnect()))
+						return false;
+					failures++;
+					return reconnectUntil === undefined
+						? failures <= 5
+						: performance.now() + retryDelay() < reconnectUntil;
+				},
 
-				delay: 1000,
+				delay: retryDelay,
 
 				onFailed: () => {
 					if (!isCurrent()) return;
@@ -98,6 +107,7 @@ export function useSessionTransport(
 
 			onDisconnected() {
 				if (!isCurrent()) return;
+				if (attached.value) reconnectUntil = performance.now() + detachGraceMs;
 				clearLatency();
 				attached.value = false;
 				rendered.value = false;
@@ -123,6 +133,7 @@ export function useSessionTransport(
 				if (message.type === 'snapshot') {
 					clearLatency();
 					failures = 0;
+					reconnectUntil = undefined;
 					snapshot = message;
 					rendered.value = false;
 					const next = message.generation;

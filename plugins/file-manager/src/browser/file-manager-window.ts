@@ -85,7 +85,12 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			),
 			computed(() => connections.value?.catalog.value.connections ?? []),
 		);
-		this.#transfers = new WorkspaceTransfers(context, this.#signal, this.#files.changed);
+		this.#transfers = new WorkspaceTransfers(
+			context,
+			this.#signal,
+			this.#files.changed,
+			() => this.#files.sessions.value,
+		);
 		resume.track(this, this.#signal);
 		this.activeTransfers = computed(() => this.#transfers.active.value.length);
 		this.transfersOpen = computed(() => this.#transfers.open.value);

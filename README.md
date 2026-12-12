@@ -1,23 +1,31 @@
-# Nexus 插件
+# Nexus 官方插件
 
-本仓库为 Nexus Terminal 提供连接、终端、文件、远程桌面和登录插件。插件独立构建和发布，可在本体的插件市场预览依赖后安装。 [官方插件目录](https://raw.githubusercontent.com/0honus0/nexus-plugin/main/catalog.json) · [插件发布](https://github.com/0honus0/nexus-plugin/releases)
+每个插件独立打包、安装和更新。七个应用同时提供 Vue 界面和 Rust 后端，主题只有浏览器入口，SSH 和远程工具只提供后端服务。
 
-浏览器和 Node.js 入口通过本体 SDK 使用窗口、通信、状态、数据库和加密能力。插件通过 `nexus.dependsOn` 声明直接依赖，用 `ctx.provide` 和 `ctx.use` 发布和消费服务。 [Nexus Terminal 本体](https://github.com/0honus0/nexus-terminal)
+| 插件                                         | 功能                                 |
+| -------------------------------------------- | ------------------------------------ |
+| [认证管理](plugins/credentials/README.md)    | 管理凭据                             |
+| [连接管理](plugins/connections/README.md)    | 管理 SSH、RDP、VNC 档案              |
+| [远程终端](plugins/workspace/README.md)      | 终端、文件面板、服务器状态和快捷指令 |
+| [文件管理器](plugins/file-manager/README.md) | 文件列表、传输、预览和编辑           |
+| [远程桌面](plugins/remote-desktop/README.md) | RDP 和 VNC 客户端                    |
+| [OpenID Connect](plugins/oidc/README.md)     | 登录配置与授权窗口                   |
+| [通行密钥](plugins/passkey/README.md)        | 登记和管理 WebAuthn 凭据             |
+| [主题](plugins/theme/README.md)              | 本地主题与控件样式                   |
+| [SSH](plugins/ssh/README.md)                 | SSH 连接、PTY 和 SFTP 通道           |
+| [远程工具](plugins/remote-tools/README.md)   | 文件操作、压缩解压与状态采样         |
 
-## 插件文档
+## 开发
 
-| 插件                                           | 类型     |
-| ---------------------------------------------- | -------- |
-| [认证管理](plugins/credentials/README.md)      | 应用     |
-| [连接管理](plugins/connections/README.md)      | 应用     |
-| [远程终端](plugins/workspace/README.md)        | 应用     |
-| [文件管理器](plugins/file-manager/README.md)   | 应用     |
-| [远程桌面](plugins/remote-desktop/README.md)   | 应用     |
-| [OpenID Connect](plugins/oidc/README.md)       | 应用     |
-| [通行密钥](plugins/passkey/README.md)          | 应用     |
-| [SSH](plugins/ssh/README.md)                   | 扩展     |
-| [Remote Tools](plugins/remote-tools/README.md) | 扩展     |
-| [主题](plugins/theme/README.md)                | 应用     |
-| [SDK 测试插件](plugins/test/README.md)         | 私有测试 |
+把 [Nexus Terminal](https://github.com/0honus0/nexus-terminal) 和本仓库分别检出到同级的 `host/` 和 `plugin/`，使用匹配的分支。浏览器 SDK、Rust SDK 和格式工具由宿主维护。宿主单独构建时无需检出插件。
 
-[开发、测试与发布](DEVELOPMENT.md)
+每个插件的 `plugins/<名称>/package.json` 统一声明版本、入口和依赖。按需在 `src/browser/`、`src/backend/`、`src/shared/` 中放置 Vue 界面、Rust 实现和浏览器契约。后端的 Cargo.toml 和 Cargo.lock 与清单同级。跨插件复用的源码放在 `shared/browser/` 和 `shared/rust/`。其中 [document](shared/rust/document/README.md) 在编译时链接。
+
+在插件仓库根目录执行以下命令即可构建本机架构的全部插件。
+
+```sh
+bash scripts/package-all.sh http://127.0.0.1:8765 "$PWD/dist/native"
+python3 scripts/check-packages.py dist/native/catalog.json
+```
+
+[工具链与验证步骤](DEVELOPMENT.md) · [宿主加载机制](../host/docs/native-plugins.md)

@@ -1,0 +1,885 @@
+use super::*;
+use crate::model::{Connection, Profile};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ffi::CStr,
+    net::TcpListener,
+    sync::{Mutex, MutexGuard},
+};
+
+const LOGIN: &str = "aaaaaaaa-1111-4444-8888-000000000001";
+const PROXY: &str = "aaaaaaaa-1111-4444-8888-000000000002";
+const SECRET: &str = "fixture-secret";
+fn pin(c: char) -> String {
+    format!("SHA256:{}", c.to_string().repeat(43))
+}
+
+// Each fixture models a separate plugin load. The native loader serializes
+// an instance, while Rust's test runner otherwise shares its static state.
+struct Instance {
+    _lease: MutexGuard<'static, ()>,
+}
+
+impl Default for Instance {
+    fn default() -> Self {
+        static SLOT: Mutex<()> = Mutex::new(());
+        let lease = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        storage::reset_sync();
+        Self { _lease: lease }
+    }
+}
+
+#[derive(Default)]
+struct Fixture {
+    _instance: Instance,
+    catalog_reads: Cell<usize>,
+    protected: RefCell<std::collections::HashSet<String>>,
+    data: RefCell<HashMap<String, Value>>,
+    reject: Cell<Option<&'static str>>,
+    lost_reply: Cell<bool>,
+    refs: RefCell<Vec<Value>>,
+    fail_final: Cell<bool>,
+    events: RefCell<Vec<Value>>,
+    next: Cell<u32>,
+    attempts: RefCell<Vec<Value>>,
+    cancelled: Cell<bool>,
+    cancel_at: Cell<Option<(&'static str, usize)>>,
+    waiting: Cell<usize>,
+    polls: Cell<usize>,
+    closed_jobs: Cell<usize>,
+    malformed_poll: Cell<bool>,
+    closed: RefCell<Vec<String>>,
+    rotated: Cell<bool>,
+    ssh_error: Cell<Option<&'static str>>,
+    metadata_missing: Cell<bool>,
+    update_during_dial: Cell<bool>,
+    rename_during_dial: Cell<bool>,
+    omit_shell: Cell<bool>,
+}
+
+impl Host for Fixture {
+    fn get(&self, key: &str) -> Result<Value, Problem> {
+        if key == "catalog" {
+            self.catalog_reads.set(self.catalog_reads.get() + 1);
+        }
+        Ok(self.data.borrow().get(key).cloned().unwrap_or_default())
+    }
+    fn set(&self, key: &str, value: &Value) -> Result<(), Problem> {
+        assert!(
+            serde_json::to_vec(&json!({"key":key,"value":value}))
+                .unwrap()
+                .len()
+                <= 1 << 20
+        );
+        if self.reject.get() == Some(key) {
+            return Err(FAILED);
+        }
+        self.data.borrow_mut().insert(key.into(), value.clone());
+        if key == "catalog" && self.lost_reply.get() {
+            return Err(FAILED);
+        }
+        Ok(())
+    }
+    fn uuid(&self) -> Result<String, Problem> {
+        self.next.set(self.next.get() + 1);
+        Ok(format!("cccccccc-1111-4444-8888-{:012}", self.next.get()))
+    }
+    fn invoke(&self, method: &CStr, request: Value) -> Result<Value, Problem> {
+        match method.to_bytes() {
+            b"request.cancelled" => Ok(json!({"cancelled":self.cancelled.get()})),
+            b"storage.delete" => {
+                self.data
+                    .borrow_mut()
+                    .remove(request["key"].as_str().unwrap());
+                Ok(json!({}))
+            }
+            b"state.publish" => {
+                self.events.borrow_mut().push(request);
+                Ok(json!({}))
+            }
+            b"plugin.call" => {
+                let input = &request["input"];
+                if let Some((method, issued)) = self.cancel_at.get() {
+                    if request["method"] == method && self.attempts.borrow().len() == issued {
+                        self.cancelled.set(true);
+                    }
+                }
+                let (status, body) = match (
+                    request["pluginId"].as_str().unwrap(),
+                    request["method"].as_str().unwrap(),
+                ) {
+                    (CREDENTIALS, "connections.references") => {
+                        self.refs.borrow_mut().push(input.clone());
+                        if self.fail_final.get() && input["reserve"] == false {
+                            return Err(FAILED);
+                        }
+                        if input["desktops"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&json!(PROXY))
+                        {
+                            return Ok(
+                                json!({"status":409,"body":{"code":"CREDENTIALS_KEY_TYPE_UNSUPPORTED"}}),
+                            );
+                        }
+                        let status = if input["targets"].as_array().unwrap().contains(&json!(PROXY))
+                        {
+                            404
+                        } else {
+                            200
+                        };
+                        if status == 200 {
+                            let mut active = self.protected.borrow_mut();
+                            if input["reserve"] == false {
+                                active.clear();
+                            }
+                            for kind in ["targets", "proxies", "desktops"] {
+                                for id in input[kind].as_array().unwrap() {
+                                    active.insert(id.as_str().unwrap().into());
+                                }
+                            }
+                        }
+                        (status, json!({}))
+                    }
+                    (CREDENTIALS, "resolve") => (
+                        200,
+                        json!({"type":"password","username":"fixture-user","password":SECRET,"updatedAt":99}),
+                    ),
+                    (CREDENTIALS, "get") if self.metadata_missing.get() => (404, Value::Null),
+                    (CREDENTIALS, "get") => {
+                        let connected = self.polls.get() > 0;
+                        let version = if connected && self.update_during_dial.get() {
+                            100
+                        } else {
+                            99
+                        };
+                        let user = if connected && self.rename_during_dial.get() {
+                            "renamed"
+                        } else {
+                            "fixture-user"
+                        };
+                        (200, json!({"updatedAt":version,"username":user}))
+                    }
+                    (SSH, "ssh.close") => {
+                        self.closed
+                            .borrow_mut()
+                            .push(input["handle"].as_str().unwrap().to_owned());
+                        (200, Value::Null)
+                    }
+                    (SSH, "ssh.connect") => {
+                        self.attempts.borrow_mut().push(input.clone());
+                        (
+                            202,
+                            json!({"job":format!("job-{}",self.attempts.borrow().len())}),
+                        )
+                    }
+                    (SSH, "ssh.connect.close") => {
+                        assert_eq!(
+                            input,
+                            &json!({"job":format!("job-{}",self.attempts.borrow().len())})
+                        );
+                        self.closed_jobs.set(self.closed_jobs.get() + 1);
+                        (200, json!({}))
+                    }
+                    (SSH, "ssh.connect.poll") => {
+                        assert_eq!(
+                            input,
+                            &json!({"job":format!("job-{}",self.attempts.borrow().len())})
+                        );
+                        self.polls.set(self.polls.get() + 1);
+                        if self.malformed_poll.get() {
+                            return Ok(json!({"status":202,"body":{"job":"unrelated"}}));
+                        }
+                        if self.waiting.get() > 0
+                            && (self.cancel_at.get().is_none() || self.cancelled.get())
+                        {
+                            self.waiting.set(self.waiting.get() - 1);
+                            return Ok(json!({"status":202,"body":input}));
+                        }
+                        let input = self.last();
+                        let expected = if input["host"] == "jump.test" {
+                            pin('B')
+                        } else if self.rotated.get() {
+                            pin('C')
+                        } else {
+                            pin('A')
+                        };
+                        if let Some(code) = self.ssh_error.get() {
+                            (409, json!({"code":code,"detail":SECRET}))
+                        } else if input["hostKeyFingerprint"] != expected {
+                            (
+                                409,
+                                json!({"code":"SSH_HOST_KEY_REJECTED","fingerprint":expected,"privateDetail":SECRET}),
+                            )
+                        } else {
+                            let mut response = json!({"handle":format!("transport-{}",self.attempts.borrow().len()),"fingerprint":expected,"username":input["username"]});
+                            if input.get("terminal").is_some() && !self.omit_shell.get() {
+                                response["shell"] = json!("pty-handle");
+                            }
+                            (200, response)
+                        }
+                    }
+                    _ => panic!("unexpected RPC"),
+                };
+                Ok(json!({"status":status,"body":body}))
+            }
+            _ => panic!("unexpected host callback"),
+        }
+    }
+}
+
+fn conn(host: &str) -> Value {
+    json!({"type":"ssh","host":host,"name":host,"port":22,"credentialId":LOGIN})
+}
+
+impl Fixture {
+    fn http(&self, method: &str, path: &str, body: Value) -> Result<Value, Problem> {
+        let result = dispatch(
+            self,
+            "http.handle",
+            json!({"method":method,"path":path,"body":body}),
+        )?;
+        let text = result.to_string();
+        for forbidden in [
+            SECRET,
+            "transport-",
+            "targetPins",
+            "jumpPins",
+            "privateDetail",
+        ] {
+            assert!(!text.contains(forbidden));
+        }
+        Ok(result)
+    }
+    fn create(&self, connection: Value) -> String {
+        let r = self
+            .http("POST", "/connections", json!({"connection":connection}))
+            .unwrap();
+        assert_eq!(r["status"], 201);
+        r["body"]["id"].as_str().unwrap().into()
+    }
+    fn test(&self, body: Value) -> Value {
+        let r = self.http("POST", "/connections/test", body).unwrap();
+        assert_eq!(r["status"], 200);
+        r["body"]["result"].clone()
+    }
+    fn list(&self) -> Value {
+        self.http("GET", "/catalog", Value::Null).unwrap()["body"].clone()
+    }
+    fn last(&self) -> Value {
+        self.attempts.borrow().last().unwrap().clone()
+    }
+}
+
+#[test]
+fn catalog_tag_counts_and_revision() {
+    let f = Fixture::default();
+    let mut c = conn("server.test");
+    c["tags"] = json!(["QA", "ｑａ", " Admin "]);
+    let id = f.create(c.clone());
+    let path = format!("/connections/{id}");
+    let r = f.http("GET", &path, Value::Null).unwrap();
+    assert_eq!(r["body"]["tags"], json!(["Admin", "ｑａ"]));
+    assert_eq!(r["body"]["username"], "");
+    assert_eq!(r["body"]["notes"], "");
+    assert_eq!(rpc(&f, "get", json!({"id":id})).unwrap().1, r["body"]);
+    let items = f.list();
+    assert_eq!(items["tags"][0]["count"], 1);
+    assert_eq!(items["revision"], 1);
+    let tag = items["tags"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        f.http("DELETE", &format!("/tags/{tag}"), Value::Null)
+            .unwrap()["status"],
+        204
+    );
+    assert_eq!(f.list()["connections"][0]["tags"], json!(["ｑａ"]));
+    c["tags"] = json!([]);
+    c["credentialId"] = Value::Null;
+    f.http("PUT", &path, json!({"connection":c})).unwrap();
+    assert_eq!(f.refs.borrow().last().unwrap()["targets"], json!([]));
+    f.http("DELETE", &path, Value::Null).unwrap();
+    let empty = f.list();
+    assert_eq!(empty["revision"], 4);
+    assert_eq!(empty["connections"], json!([]));
+    assert_eq!(empty["tags"][0]["count"], 0);
+    assert_eq!(rpc(&f, "list", json!({})).unwrap().1, empty);
+    assert_eq!(f.http("GET", &path, Value::Null), Err(MISSING));
+}
+
+#[test]
+fn references_routes_and_atomic_failure() {
+    let f = Fixture::default();
+    let jump = f.create(conn("jump.test"));
+    let jump_path = format!("/connections/{jump}");
+    let mut c = conn("server.test");
+    c["route"] = json!({"kind":"jump","connectionIds":[jump]});
+    let id = f.create(c.clone());
+    let path = format!("/connections/{id}");
+    assert_eq!(
+        f.http("DELETE", &jump_path, Value::Null),
+        Err(Problem(409, "CONNECTIONS_JUMP_IN_USE"))
+    );
+    assert_eq!(
+        f.http(
+            "PUT",
+            &jump_path,
+            json!({"connection":{"name":"new","type":"vnc","host":"desktop.test","port":5900}})
+        ),
+        Err(Problem(409, "CONNECTIONS_JUMP_IN_USE"))
+    );
+    c["route"]["connectionIds"] = json!([id]);
+    assert_eq!(
+        f.http("PUT", &path, json!({"connection":c})),
+        Err(Problem(409, "CONNECTIONS_JUMP_INVALID"))
+    );
+    c["route"] = json!({"kind":"proxy","protocol":"socks5","host":"proxy.test","port":1080,"credentialId":PROXY});
+    f.reject.set(Some("catalog"));
+    assert_eq!(f.http("PUT", &path, json!({"connection":c})), Err(FAILED));
+    {
+        let r = f.refs.borrow();
+        let reserve = &r[r.len() - 2];
+        let restore = r.last().unwrap();
+        assert_eq!(reserve["reserve"], true);
+        assert_eq!(reserve["proxies"], json!([PROXY]));
+        assert_eq!(restore["reserve"], false);
+        assert_eq!(restore["proxies"], json!([]));
+    }
+    assert_eq!(f.list()["revision"], 2);
+    f.reject.set(None);
+    f.lost_reply.set(true);
+    f.http("PUT", &path, json!({"connection":c})).unwrap();
+    assert_eq!(f.list()["revision"], 3);
+    assert_eq!(f.refs.borrow().last().unwrap()["proxies"], json!([PROXY]));
+    f.http("DELETE", &jump_path, Value::Null).unwrap();
+    assert_eq!(
+        rpc(&f, "dial", json!({"id":id,"hostKeyFingerprint":pin('A')}))
+            .unwrap()
+            .0,
+        200
+    );
+    let args = f.last();
+    assert_eq!(args["proxy"]["type"], "socks5");
+    assert_eq!(args["proxy"]["password"], SECRET);
+    c["credentialId"] = json!(PROXY);
+    assert_eq!(
+        f.http("PUT", &path, json!({"connection":c})),
+        Err(Problem(409, "CREDENTIALS_NOT_FOUND"))
+    );
+    c["credentialId"] = json!(LOGIN);
+    c["route"]["protocol"] = json!("http-connect");
+    f.ssh_error.set(Some("SSH_CONNECTION_REFUSED"));
+    let result = f.test(json!({"connection":c}));
+    assert_eq!(
+        result["issue"],
+        json!({"code":"CONNECTIONS_PROXY_FAILED","stage":"proxy","host":"proxy.test","port":1080})
+    );
+    assert_eq!(f.last()["proxy"]["type"], "http-connect");
+}
+
+#[test]
+fn host_trust_and_transport_cleanup() {
+    let f = Fixture::default();
+    let mut c = conn("server.test");
+    let id = f.create(c.clone());
+    let ask = rpc(&f, "dial", json!({"id":id})).unwrap();
+    assert_eq!(ask.0, 409);
+    assert_eq!(ask.1["code"], "CONNECTIONS_TARGET_HOST_KEY_CONFIRM");
+    assert!(ask.1.get("privateDetail").is_none());
+    f.reject.set(Some("catalog"));
+    assert_eq!(
+        rpc(&f, "dial", json!({"id":id,"hostKeyFingerprint":pin('A')})),
+        Err(FAILED)
+    );
+    assert_eq!(f.closed.borrow().len(), 1);
+    f.reject.set(None);
+    let (_, saved) = rpc(&f, "dial", json!({"id":id,"hostKeyFingerprint":pin('A')})).unwrap();
+    assert!(saved["handle"].is_string());
+    assert_eq!(saved["credentialUpdatedAt"], 99);
+    assert_eq!(rpc(&f, "dial", json!({"id":id})).unwrap().0, 200);
+    assert_eq!(f.closed.borrow().len(), 1);
+    f.metadata_missing.set(true);
+    assert_eq!(
+        rpc(&f, "dial", json!({"id":id})).unwrap().1["code"],
+        "CONNECTIONS_CREDENTIAL_CHANGED"
+    );
+    assert_eq!(f.closed.borrow().len(), 2);
+    f.metadata_missing.set(false);
+    f.rotated.set(true);
+    let (_, changed) = rpc(&f, "dial", json!({"id":id})).unwrap();
+    assert_eq!(changed["code"], "CONNECTIONS_TARGET_HOST_KEY_CHANGED");
+    assert_eq!(changed["previousFingerprint"], pin('A'));
+    assert_eq!(changed["fingerprint"], pin('C'));
+    c["host"] = json!("moved.test");
+    assert_eq!(
+        f.test(json!({"connection":c,"connectionId":id}))["issue"]["code"],
+        "CONNECTIONS_TARGET_HOST_KEY_CONFIRM"
+    );
+    f.http(
+        "PUT",
+        &format!("/connections/{id}"),
+        json!({"connection":c}),
+    )
+    .unwrap();
+    assert_eq!(
+        rpc(&f, "dial", json!({"id":id})).unwrap().1["code"],
+        "CONNECTIONS_TARGET_HOST_KEY_CONFIRM"
+    );
+}
+
+#[test]
+fn test_only_remembers_requested_hops_after_success() {
+    let f = Fixture::default();
+    let jump = f.create(conn("jump.test"));
+    let mut c = conn("server.test");
+    c["route"] = json!({"kind":"jump","connectionIds":[jump]});
+    c["credentialId"] = Value::Null;
+    let mut input = json!({"connection":c,"credential":{"type":"password","username":" draft ","password":SECRET}});
+    assert_eq!(
+        f.test(input.clone())["issue"]["code"],
+        "CONNECTIONS_JUMP_HOST_KEY_CONFIRM"
+    );
+    input["jumpHostFingerprints"] = json!({&jump:pin('B')});
+    input["rememberJumpHosts"] = json!([jump]);
+    assert_eq!(
+        f.test(input.clone())["issue"]["code"],
+        "CONNECTIONS_TARGET_HOST_KEY_CONFIRM"
+    );
+    assert!(Database::load(&f).unwrap().jump_pins.is_empty());
+    assert_eq!(f.closed.borrow().len(), 1);
+    input["targetFingerprint"] = json!(pin('A'));
+    assert_eq!(f.test(input.clone())["ok"], true);
+    assert_eq!(f.last()["ownJump"], true);
+    assert_eq!(f.last()["username"], "draft");
+    assert_eq!(f.closed.borrow().len(), 2);
+    input
+        .as_object_mut()
+        .unwrap()
+        .remove("jumpHostFingerprints");
+    input["credential"] = json!({"type":"privateKey","username":"draft","privateKey":"fixture-key","passphrase":null});
+    assert_eq!(f.test(input)["ok"], true);
+    assert_eq!(f.last()["privateKey"], "fixture-key");
+    assert!(f.last().get("passphrase").is_none());
+    let db = Database::load(&f).unwrap();
+    assert!(db.target_pins.is_empty());
+    assert_eq!(db.jump_pins[&jump], pin('B'));
+    let raw = serde_json::to_string(&db).unwrap();
+    assert!(!raw.contains("fixture-key") && !raw.contains(SECRET));
+    assert_eq!(f.closed.borrow().len(), 3);
+}
+
+#[test]
+fn reject_invalid_fields_and_uploads() {
+    let f = Fixture::default();
+    for (key, value) in [
+        ("port", json!(65536)),
+        ("port", json!(0)),
+        ("host", json!("bad host")),
+        ("tags", json!([""])),
+        ("credentialId", json!("x")),
+        ("name", json!(" ")),
+        ("name", json!("😀".repeat(61))),
+        ("extra", json!(true)),
+        ("route", json!(null)),
+        ("route", json!({"kind":"direct","host":"invalid"})),
+        (
+            "route",
+            json!({"kind":"jump","connectionIds":[LOGIN,LOGIN]}),
+        ),
+    ] {
+        let mut c = conn("server.test");
+        c[key] = value;
+        assert_eq!(
+            f.http("POST", "/connections", json!({"connection":c})),
+            Err(BAD),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        dispatch(
+            &f,
+            "http.handle",
+            json!({"method":"POST","path":"/connections","upload":"opaque"})
+        ),
+        Err(Problem(415, "HTTP_UNSUPPORTED_MEDIA_TYPE"))
+    );
+    assert_eq!(
+        f.http(
+            "POST",
+            "/connections/test",
+            json!({"connection":conn("a"),"targetFingerprint":"bad"})
+        ),
+        Err(BAD)
+    );
+    assert_eq!(f.http("POST","/connections/test",json!({"connection":conn("a"),"credential":{"type":"password","username":"u","password":"p","extra":1}})),Err(BAD));
+    assert!(f.data.borrow().is_empty());
+    assert!(f.attempts.borrow().is_empty());
+}
+
+#[test]
+fn desktop_connection_uses_only_loopback_fixture() {
+    let f = Fixture::default();
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let input = json!({"connection":{"name":"local","host":"127.0.0.1","type":"rdp","port":socket.local_addr().unwrap().port()}});
+    assert_eq!(f.test(input.clone())["ok"], true);
+    drop(socket);
+    assert_eq!(f.test(input)["issue"]["code"], "CONNECTIONS_PORT_REFUSED");
+}
+
+#[test]
+fn large_catalog_stream_is_an_immutable_public_snapshot() {
+    let f = Fixture::default();
+    let mut db = Database::default();
+    let mut p = Profile::parse(conn("fixture.test")).unwrap();
+    p.notes = "界".repeat(1900);
+    for _ in 0..740 {
+        db.catalog.connections.push(Connection {
+            id: f.uuid().unwrap(),
+            profile: p.clone(),
+            created_at: 1,
+            updated_at: 1,
+        });
+    }
+    db.commit(&f).unwrap();
+    assert_eq!(f.refs.borrow()[0]["targets"], json!([LOGIN]));
+    let response = f.http("GET", "/catalog", Value::Null).unwrap();
+    assert_eq!(response["headers"]["content-type"], "application/json");
+    let event = |event: &str| {
+        dispatch(
+            &f,
+            "stream.handle",
+            json!({"id":response["stream"],"event":event}),
+        )
+    };
+    f.reject.set(Some("catalog.false.1"));
+    assert_eq!(db.remove(&f, 0), Err(FAILED));
+    assert!(f.get("catalog.false.0").unwrap().is_null());
+    f.reject.set(None);
+    let mut current = Database::load(&f).unwrap();
+    assert_eq!(current.catalog.connections.len(), 740);
+    current.remove(&f, 0).unwrap();
+    let mut data = Vec::new();
+    loop {
+        let part = event("read").unwrap();
+        let bytes = STANDARD.decode(part["data"].as_str().unwrap()).unwrap();
+        assert!(!bytes.is_empty() && bytes.len() <= 256 * 1024);
+        data.extend(bytes);
+        if part["done"] == true {
+            break;
+        }
+    }
+    assert!(data.len() > 4 << 20);
+    let catalog: Value = serde_json::from_slice(&data).unwrap();
+    assert_eq!(catalog["connections"].as_array().unwrap().len(), 740);
+    assert_eq!(catalog["revision"], 1);
+    assert!(catalog.get("targetPins").is_none());
+    assert_eq!(event("read"), Err(FAILED));
+    assert_eq!(event("close").unwrap()["done"], true);
+    assert_eq!(Database::load(&f).unwrap().catalog.connections.len(), 739);
+}
+
+#[test]
+fn committed_create_survives_reference_cleanup_and_lost_response() {
+    let f = Fixture::default();
+    f.fail_final.set(true);
+    let mut c = conn("new.test");
+    c["tags"] = json!(["dev", "DEV"]);
+    let request = json!({"connection":c,"requestId":LOGIN});
+    let created = f.http("POST", "/connections", request.clone()).unwrap();
+    assert_eq!(created["status"], 201);
+    assert_eq!(created["body"]["id"], LOGIN);
+    assert_eq!(f.events.borrow().len(), 1);
+    assert!(
+        f.refs
+            .borrow()
+            .iter()
+            .filter(|r| r["reserve"] == false)
+            .count()
+            >= 2
+    );
+    f.fail_final.set(false);
+    let replay = f.http("POST", "/connections", request.clone()).unwrap();
+    assert_eq!(replay["status"], 200);
+    assert_eq!(replay["body"], created["body"]);
+    assert_eq!(f.events.borrow().len(), 1);
+    let catalog = f.list();
+    assert_eq!(catalog["revision"], 1);
+    assert_eq!(catalog["connections"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        f.http(
+            "POST",
+            "/connections",
+            json!({"connection":conn("other.test"),"requestId":LOGIN})
+        ),
+        Err(Problem(409, BAD.1))
+    );
+    assert_eq!(
+        f.http("PUT", &format!("/connections/{LOGIN}"), request),
+        Err(BAD)
+    );
+    f.fail_final.set(true);
+    assert_eq!(
+        f.http("DELETE", &format!("/connections/{LOGIN}"), Value::Null)
+            .unwrap()["status"],
+        204
+    );
+    assert_eq!(f.list()["revision"], 2);
+}
+
+#[test]
+fn desktops_require_password_if_linked() {
+    let f = Fixture::default();
+    for protocol in ["rdp", "vnc"] {
+        let mut c = conn("example.test");
+        c["type"] = json!(protocol);
+        c["credentialId"] = json!(PROXY);
+        assert_eq!(
+            f.http("POST", "/connections", json!({"connection":c})),
+            Err(Problem(409, "CREDENTIALS_KEY_TYPE_UNSUPPORTED"))
+        );
+        c["credentialId"] = json!(LOGIN);
+        f.create(c);
+        let refs = f.refs.borrow();
+        assert_eq!(refs.last().unwrap()["desktops"], json!([LOGIN]));
+        assert_eq!(refs.last().unwrap()["targets"], json!([]));
+    }
+    let mut vnc = conn("public.test");
+    vnc["type"] = json!("vnc");
+    vnc["credentialId"] = Value::Null;
+    f.create(vnc);
+    assert_eq!(f.list()["revision"], 3);
+}
+
+#[test]
+fn dial_waits_for_the_same_job_and_releases_malformed_replies() {
+    let f = Fixture::default();
+    let id = f.create(conn("server.test"));
+    f.waiting.set(2);
+    let (_, result) = rpc(&f, "dial", json!({"id":id,"hostKeyFingerprint":pin('A')})).unwrap();
+    assert_eq!(result["connectionId"], id);
+    assert_eq!(result["name"], "server.test");
+    assert_eq!(result.get("route"), Some(&Value::Null));
+    assert_eq!(result["handle"], "transport-1");
+    assert_eq!(f.attempts.borrow().len(), 1);
+    assert_eq!(f.polls.get(), 3);
+    assert_eq!(f.closed_jobs.get(), 1);
+    assert!(f.closed.borrow().is_empty());
+    f.malformed_poll.set(true);
+    let (status, problem) = rpc(&f, "dial", json!({"id":id})).unwrap();
+    assert_eq!(status, 409);
+    assert_eq!(problem["code"], "CONNECTIONS_DIAL_FAILED");
+    assert_eq!(f.closed_jobs.get(), 2);
+    assert_eq!(f.attempts.borrow().len(), 2);
+}
+
+#[test]
+fn cancelling_a_handshake_closes_the_current_owner_only() {
+    for (event, attempts, waiting, polls, released) in [
+        ("ssh.connect", 1, 0, 1, "transport-1"),
+        ("ssh.connect.poll", 2, 1, 2, "transport-1"),
+        ("ssh.connect.poll", 2, 0, 2, "transport-2"),
+        ("get", 2, 0, 2, "transport-2"),
+    ] {
+        let f = Fixture::default();
+        let jump = f.create(conn("jump.test"));
+        let mut target = conn("server.test");
+        target["route"] = json!({"kind":"jump","connectionIds":[jump]});
+        let id = f.create(target);
+        f.cancel_at.set(Some((event, attempts)));
+        f.waiting.set(waiting);
+        let (status, problem) = rpc(
+            &f,
+            "dial",
+            json!({"id":id,"hostKeyFingerprint":pin('A'),"jumpHostFingerprints":{jump:pin('B')}}),
+        )
+        .unwrap();
+        assert_eq!(status, 409);
+        assert_eq!(problem["code"], "SSH_OPERATION_CANCELLED");
+        assert_eq!(f.polls.get(), polls);
+        assert_eq!(f.closed_jobs.get(), 2);
+        assert_eq!(*f.closed.borrow(), [released]);
+    }
+    let f = Fixture::default();
+    let id = f.create(conn("server.test"));
+    f.cancelled.set(true);
+    let (_, problem) = rpc(&f, "dial", json!({"id":id})).unwrap();
+    assert_eq!(problem["code"], "SSH_OPERATION_CANCELLED");
+    assert!(f.attempts.borrow().is_empty());
+}
+
+#[test]
+fn reconnect_checks_target_and_credentials_before_opening_a_jump() {
+    let f = Fixture::default();
+    let jump = f.create(conn("jump.test"));
+    let mut target = conn("server.test");
+    let route = json!({"kind":"jump","connectionIds":[jump]});
+    target["route"] = route.clone();
+    let id = f.create(target);
+    let expected = json!({"host":"SERVER.TEST","port":22,"route":route,"username":"fixture-user",
+        "credentialId":LOGIN,"credentialUpdatedAt":99,"manual":false});
+    let request = json!({"id":id,"hostKeyFingerprint":pin('A'),"jumpHostFingerprints":{&jump:pin('B')},"expected":expected});
+    for (field, value, code) in [
+        ("host", json!("other.test"), "CONNECTIONS_TARGET_CHANGED"),
+        ("port", json!(2222), "CONNECTIONS_TARGET_CHANGED"),
+        ("route", Value::Null, "CONNECTIONS_TARGET_CHANGED"),
+        (
+            "username",
+            json!("other-user"),
+            "CONNECTIONS_CREDENTIAL_CHANGED",
+        ),
+        (
+            "credentialId",
+            json!(PROXY),
+            "CONNECTIONS_CREDENTIAL_CHANGED",
+        ),
+        (
+            "credentialUpdatedAt",
+            json!(98),
+            "CONNECTIONS_CREDENTIAL_CHANGED",
+        ),
+    ] {
+        let mut wrong = request.clone();
+        wrong["expected"][field] = value;
+        let (status, problem) = rpc(&f, "dial", wrong.clone()).unwrap();
+        assert_eq!(status, 409);
+        assert_eq!(problem["code"], code);
+        if matches!(field, "host" | "port") {
+            wrong["expected"]["manual"] = json!(true);
+            assert_eq!(rpc(&f, "dial", wrong).unwrap().1["code"], code);
+        }
+        assert!(f.attempts.borrow().is_empty());
+    }
+    let (status, result) = rpc(&f, "dial", request.clone()).unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(result["route"], route);
+    assert_eq!(result["credentialId"], LOGIN);
+    let mut manual = request;
+    manual["expected"]["manual"] = json!(true);
+    manual["expected"]["credentialUpdatedAt"] = json!(77);
+    manual["expected"]["route"] = Value::Null;
+    assert_eq!(rpc(&f, "dial", manual).unwrap().0, 200);
+}
+
+#[test]
+fn tick_releases_stale_reservations_without_another_catalog_request() {
+    let f = Fixture::default();
+    let id = f.create(conn("removed.test"));
+    let mut keep = conn("kept.test");
+    keep["credentialId"] = Value::Null;
+    keep["route"] = json!({"kind":"proxy","protocol":"socks5","host":"proxy.test","port":1080,"credentialId":PROXY});
+    f.create(keep);
+    assert!(f.protected.borrow().contains(LOGIN));
+    assert!(f.protected.borrow().contains(PROXY));
+
+    f.fail_final.set(true);
+    let result = f
+        .http("DELETE", &format!("/connections/{id}"), Value::Null)
+        .unwrap();
+    assert_eq!(result["status"], 204);
+    assert!(f.protected.borrow().contains(LOGIN));
+    let tick = || dispatch(&f, "plugin.tick", json!({}));
+    assert_eq!(tick(), Err(FAILED));
+    assert!(f.protected.borrow().contains(LOGIN));
+    f.fail_final.set(false);
+    tick().unwrap();
+    assert!(!f.protected.borrow().contains(LOGIN));
+    assert!(f.protected.borrow().contains(PROXY));
+    assert_eq!(f.events.borrow().len(), 3);
+    let reads = f.catalog_reads.get();
+    let calls = f.refs.borrow().len();
+    for _ in 0..10 {
+        tick().unwrap();
+    }
+    assert_eq!(f.catalog_reads.get(), reads);
+    assert_eq!(f.refs.borrow().len(), calls);
+    assert_eq!(f.events.borrow().len(), 3);
+}
+
+#[test]
+fn startup_tick_never_releases_reservations_from_an_unreadable_catalog() {
+    let f = Fixture::default();
+    f.create(conn("kept.test"));
+    f.protected.borrow_mut().insert(PROXY.into());
+    dispatch(&f, "plugin.stop", json!({})).unwrap();
+    let saved = f
+        .data
+        .borrow_mut()
+        .insert("catalog".into(), json!({"broken":true}))
+        .unwrap();
+    let calls = f.refs.borrow().len();
+    assert_eq!(dispatch(&f, "plugin.tick", json!({})), Err(FAILED));
+    assert_eq!(f.refs.borrow().len(), calls);
+    assert!(f.protected.borrow().contains(PROXY));
+    f.data.borrow_mut().insert("catalog".into(), saved);
+    dispatch(&f, "plugin.tick", json!({})).unwrap();
+    assert!(!f.protected.borrow().contains(PROXY));
+    assert!(f.protected.borrow().contains(LOGIN));
+}
+
+#[test]
+fn dial_attaches_the_requested_terminal_only_to_the_target() {
+    let f = Fixture::default();
+    let jump = f.create(conn("jump.test"));
+    let mut target = conn("server.test");
+    target["route"] = json!({"kind":"jump","connectionIds":[jump]});
+    let id = f.create(target);
+    let terminal = json!({"term":"xterm-256color","cols":80,"rows":25});
+    let mut request = json!({"id":id,"hostKeyFingerprint":pin('A'),"jumpHostFingerprints":{&jump:pin('B')},"terminal":terminal});
+    for field in ["terminal", "expected"] {
+        let mut invalid = request.clone();
+        invalid[field] = Value::Null;
+        assert_eq!(rpc(&f, "dial", invalid), Err(BAD));
+    }
+    for (field, bad) in [
+        ("term", json!("line\nfeed")),
+        ("rows", json!(0)),
+        ("cols", json!(4097)),
+        ("extra", json!(true)),
+    ] {
+        let mut invalid = request.clone();
+        invalid["terminal"][field] = bad;
+        assert_eq!(rpc(&f, "dial", invalid), Err(BAD));
+    }
+    assert!(f.attempts.borrow().is_empty());
+    let (_, reply) = rpc(&f, "dial", request.clone()).unwrap();
+    assert_eq!(reply["shell"], "pty-handle");
+    assert_eq!(reply["handle"], "transport-2");
+    assert!(f.attempts.borrow()[0].get("terminal").is_none());
+    assert_eq!(f.last()["terminal"], terminal);
+    assert!(f.last().get("updatedAt").is_none());
+
+    f.omit_shell.set(true);
+    let (status, problem) = rpc(&f, "dial", request.clone()).unwrap();
+    assert_eq!(status, 409);
+    assert_eq!(problem["code"], "SSH_CHANNEL_FAILED");
+    assert_eq!(*f.closed.borrow(), ["transport-4"]);
+    request.as_object_mut().unwrap().remove("terminal");
+    let (status, reply) = rpc(&f, "dial", request).unwrap();
+    assert_eq!(status, 200);
+    assert!(reply.get("shell").is_none());
+    assert!(f.last().get("terminal").is_none());
+}
+
+#[test]
+fn credential_edits_during_first_dial_and_reconnect_close_the_new_transport() {
+    for manual in [None, Some(true), Some(false)] {
+        for rename in [false, true] {
+            let f = Fixture::default();
+            let id = f.create(conn("server.test"));
+            f.update_during_dial.set(!rename);
+            f.rename_during_dial.set(rename);
+            let mut request = json!({"id":id,"hostKeyFingerprint":pin('A'),"terminal":{"term":"xterm","cols":80,"rows":25}});
+            if let Some(manual) = manual {
+                request["expected"] = json!({"host":"server.test","port":22,"route":null,"username":"fixture-user",
+                    "credentialId":LOGIN,"credentialUpdatedAt":99,"manual":manual});
+            }
+            let (status, problem) = rpc(&f, "dial", request).unwrap();
+            assert_eq!(status, 409);
+            assert_eq!(problem["code"], "CONNECTIONS_CREDENTIAL_CHANGED");
+            assert_eq!(*f.closed.borrow(), ["transport-1"]);
+            assert_eq!(f.closed_jobs.get(), 1);
+            assert!(Database::load(&f).unwrap().target_pins.is_empty());
+        }
+    }
+}

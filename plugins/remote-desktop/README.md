@@ -1,41 +1,57 @@
-# Nexus Remote Desktop
+# 远程桌面
 
-Open Remote Desktop to connect to a saved RDP or VNC profile. Connection Management owns the saved profiles.
+从连接管理选择 RDP 或 VNC 档案。浏览器按需加载 IronRDP 和 noVNC 客户端，使用网关模式时需在服务端配置网关。部署时保持独立的 IronRDP WASM 与 JavaScript 文件位于同一目录。
 
-## Design
+远程桌面使用连接管理保存的 RDP 与 VNC 连接。RDP 必须关联密码凭据，VNC 可以连接允许无密码访问的服务器。原生模式使用浏览器中的 IronRDP 和 noVNC。Guacamole 模式由独立的 guacd 进程连接目标。
 
-The browser reads the saved profiles from Connection Management. The Node.js service resolves the profile and its credentials, verifies RDP certificate trust and issues a short-lived ticket for the desktop WebSocket. [Connection Management](../connections/README.md) · [Credentials](../credentials/README.md) · [Session service](src/node/desktop-service.ts)
+后端通过 Rust SDK 实现 Nexus 原生 ABI，发布包中的入口为 `native/backend.so`。插件直接调用连接管理和凭据管理的公开接口。WebSocket 的网络任务由插件实例统一管理，宿主回调仅在当前请求中使用。
 
-- **Native** uses IronRDP WebAssembly for RDP and noVNC for VNC. Nexus forwards the protocol to the browser and delivers session credentials over the signed-in connection. Use HTTPS when deploying the host.
-- **Guacamole** uses guacd to connect to the target. Nexus passes credentials to guacd on the server and gives the browser a short-lived session ticket.
+## 部署
 
-Select **Guacd** or **Native** and click the green lightning bolt on a saved connection card. If the card shows a yellow exclamation mark, click it to see which credential is needed. Connections are grouped by tag and searchable by name, address, or tag. The first connection uses the current viewport. The browser remembers each connection's last windowed viewport size for its next session. RDP continues to adapt as the window is resized.
+- 通过 HTTPS 提供服务。原生模式的客户端需要直接认证，登录用户的会话创建响应会包含当前连接的凭据。该响应禁止缓存，代理和日志不得记录请求体、响应体或 WebSocket 查询参数。
+- 使用 Guacamole 模式时，在宿主环境配置 `NEXUS_GUACD_HOST` 和可选的 `NEXUS_GUACD_PORT`，端口默认为 `4822`。凭据仅在服务端传给 guacd。请在可信的隔离网络内运行 guacd，使用支持 `cert-fingerprints` 参数的版本连接 RDP。
+- 宿主必须可以直连 RDP 目标以核验证书。插件使用 rustls 与 ring，支持 TLS 1.2 和 TLS 1.3，从 `/etc/ssl/certs/ca-certificates.crt` 读取系统 CA。证书未受系统信任或已变更时，请通过独立渠道核对 SHA-256 指纹，按需仅信任一次或记住此主机和端口的指纹。安装内持久保存的指纹不会包含在桌面连接配置中。
 
-When there are no saved RDP or VNC connections, **Add connection** opens a form inside Remote Desktop with RDP selected. The form saves through the Connection Management browser API and can use or create a password credential through the Credentials browser API.
+## 会话与资源
 
-## Configuration
+插件的 `GET /modes` 返回网关可用性。`POST /sessions` 为 VNC 直接签发票据。RDP 返回 HTTP 202 和 `{ "result": { "kind": "pending", "probeId": "..." } }`，由独立任务探测证书。客户端每 100 毫秒向 `POST /sessions/poll` 提交 `{ "probeId": "..." }`，直到收到 HTTP 201 的证书确认请求或票据。放弃连接时向 `POST /sessions/cancel` 提交相同内容，取消成功返回 HTTP 204。
 
-Set `NEXUS_GUACD_HOST` to enable Guacamole. `NEXUS_GUACD_PORT` defaults to `4822`. Keep guacd on a private network reachable from Nexus. Both must be able to reach RDP targets because Nexus checks the endpoint certificate before starting the session.
+探测任务绑定当前登录会话与来源，网络超时为 10 秒，15 秒后回收未领取的结果。插件重新核对连接快照和凭据后才会确认指纹或签发票据。一次性票据有效期 30 秒。票据绑定当前登录会话、来源和连接快照。使用 `/desktop` WebSocket 时会重新读取连接，拒绝已修改的记录。每个插件实例的探测任务和待用票据合计最多 64 项，并发探测与并发桌面各最多 16 个。
 
-RDP uses the linked username and password. VNC can connect without a credential when the server allows it. The RDP certificate prompt groups the server address and SHA-256 fingerprint below its title. Expand **Certificate details** to see the subject and issuer. You can trust the certificate once or save the fingerprint for that host and port. A changed fingerprint requires confirmation.
+RDP 先通过 X.224 与 TLS 探测证书。原生转发会核对实际连接的叶证书，逐个转发 CredSSP、TPKT 和 Fast-Path 消息。网关模式通过 guacd 的握手参数限制目标证书。原生连接使用二进制帧，网关使用 UTF-8 文本帧。
 
-## Session controls
+网关按 Unicode 字符数解析完整指令。每条连接的业务输出队列最多缓存 4 MiB 或 512 帧，达到上限时暂停读取上游。心跳回复单独保留最新一条，在下一次轮询的完整指令之后发送，不占用业务队列。上游结束后先转发余下数据，再返回关闭码。网关与原生输入队列上限分别为 1 MiB 和 4 MiB。
 
-The floating toolbar starts hidden. Hover over its top handle or tap it to reveal the controls. Pinning keeps the same toolbar visible without resizing the remote picture. The browser remembers the pin preference in windowed mode. Fullscreen keeps the toolbar on auto-hide.
+宿主超过一分钟未轮询时会回收连接。探测任务、待用票据与活动连接全部释放后，插件在下一次定时回调中关闭运行时。停用插件会取消拨号、回收连接并清空票据。网络任务停止后，运行时最多等待 100 毫秒回收线程。已开始的系统 DNS 解析可能继续到系统返回，迟到的结果会被丢弃。插件同时最多执行 16 次域名解析，重新创建运行时仍共用该限额。直接连接 IP 地址无需等待解析。
 
-The toolbar offers fullscreen, keyboard control and a switch between direct touch and touchpad input. Swipe with two fingers to scroll. On touchscreens, open **Keyboard** to use the system keyboard and remote keys such as Tab, the arrow keys and function keys. Toggle Ctrl, Alt, Shift or Super to send a combination. Leaving the keyboard releases held modifiers.
+## 本地验证
 
-**Text clipboard** works with RDP and VNC in both connection modes. Read or paste local text into the dialog, send it to the remote clipboard, then paste it in the remote application. On touchscreens the **Keyboard** toolbar has a remote **Ctrl+V** command. For terminals that use Shift+Insert, toggle Shift and tap Ins. Text copied remotely appears in the dialog and can be copied locally. The active session also synchronizes with the system clipboard where browser permissions allow it. If access is denied, paste into the local field or select and copy the received text manually.
-
-Native VNC supports Unicode clipboard text when it negotiates Extended Clipboard. Classic VNC and the default Guacamole VNC gateway use Latin-1. If the clipboard cannot carry a character or the server disables clipboard transfer, use **Paste as typing** with the intended remote field focused. Some RDP servers, including the xrdp fixture, omit characters sent as Unicode keys. On those servers use **Text clipboard** and the remote application's paste command for text such as Chinese. Native RDP has a separate **File clipboard** for servers that support it.
-
-## Tests
-
-Run `pnpm test:plugin remote-desktop` with Docker and Playwright Chromium. For live xrdp, TigerVNC and guacd sessions, build the fixtures and enable the live suite. Run these commands from the plugin repository root.
+在插件目录运行以下命令。契约检查使用仓库内的浏览器 Zod 定义，需要 Node.js 和已安装依赖的浏览器工程。
 
 ```sh
-docker build -t nexus-desktop-test:fixtures plugins/remote-desktop/tests/fixtures
-NEXUS_TEST_REAL_DESKTOP=1 pnpm test:plugin remote-desktop
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+NEXUS_TEST_DESKTOP_CONTRACT=1 cargo test --locked
+cargo build --locked --release
 ```
 
-The live suite verifies clipboard text against the remote X11 selection in both directions and compares the bytes received for mobile keyboard combinations and IME commits.
+运行 `pnpm --dir ../host build:frontend` 并构建本地插件目录后，在插件仓库根目录，使用 Playwright Chromium 与 OpenSSL 运行浏览器联调。将环境变量指向 `scripts/package-all.sh` 的本地输出文件。
+
+```sh
+pnpm exec tsx --test plugins/remote-desktop/tests/session-client.test.mjs
+NEXUS_TEST_CATALOG=/path/to/catalog.json node plugins/remote-desktop/tests/browser.mjs
+```
+
+该测试启动独立宿主和回环协议服务，验证市场安装、noVNC 像素显示、Guacamole 握手与 IronRDP 证书确认。默认 RDP 测试验证到 TLS 连接内的首个 CredSSP 消息。也可指定 `NEXUS_TEST_HOST` 使用已构建的宿主。
+
+### 隔离的 RDP 完整会话
+
+Linux 下可在独立网络命名空间运行 FreeRDP 3 服务和 Xvfb。Debian 测试机需安装 `freerdp3-shadow-x11`、`winpr3-utils`、`python3-xlib`、`xvfb`、`xauth`、`iproute2`、OpenSSL 和 Playwright Chromium。先构建带前端的原生宿主和本地插件包，运行时需要创建网络命名空间的权限。
+
+```sh
+export NEXUS_TEST_CATALOG="$PWD/dist/native/catalog.json"
+export NEXUS_TEST_HOST="$PWD/../host/dist/nexus"
+unshare --net --mount --propagation private bash plugins/remote-desktop/tests/rdp-session.sh
+```
+
+测试使用独立的临时账户和虚拟显示器，通过 Nexus 市场加载插件，执行证书确认与 NLA 登录。浏览器验证首帧为蓝色，点击和键盘输入使对端窗口依次变绿、变红，最后断开。测试结束后清理临时数据。微软 Windows 桌面、真实 guacd 服务和剪贴板传输需另做验证。

@@ -1,7 +1,7 @@
 import { PluginHttpError } from 'nexus-terminal/browser';
 import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue';
 import type { FileSessionInfo } from '../../shared/file-session-types';
-import { DirectorySchema, RemotePathSchema, type RemoteDirectory } from '../../shared/workspace-file-types';
+import { RemotePathSchema, type RemoteDirectory } from '../../shared/workspace-file-types';
 import type { FileManagerWindow } from '../file-manager-window';
 import { WorkspaceClient } from '../workspace-client';
 import { workspaceUuid } from '../workspace-uuid';
@@ -63,15 +63,8 @@ export function useSendDirectory(
 		request = controller;
 		reading.value = true;
 		const active = AbortSignal.any([signal, controller.signal]);
-		const reader = new WorkspaceClient(manager.context, active);
 
-		const read = (directory: string) =>
-			reader.request(
-				'sessions/' + activeSession.id + '/directory?' + new URLSearchParams({ path: directory }),
-				undefined,
-				undefined,
-				DirectorySchema,
-			);
+		const read = (directory: string) => client.directory(activeSession.id, directory, active);
 
 		try {
 			const result = await read(path).catch((cause: unknown) => {

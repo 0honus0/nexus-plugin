@@ -66,7 +66,7 @@
 		{ id: 'actual', icon: ZoomIn, label: copy.value.actualSize, disabled: position.value.scale === '1' },
 		{ id: 'width', icon: Maximize, label: labels.value.fitWidth, disabled: position.value.scale === 'page-width' },
 	]);
-	const assets = new URL('pdf-assets/', import.meta.url);
+	const assets = new URL(/* @vite-ignore */ 'pdf-assets/', import.meta.url);
 	const stylesheet = new URL('pdf_viewer.css', assets).href;
 	const lifetime = new AbortController();
 	const signal = AbortSignal.any([lifetime.signal, props.signal]);
@@ -115,7 +115,7 @@
 					viewer?.panBy(x * scaleX, y * scaleY);
 				},
 			});
-			GlobalWorkerOptions.workerSrc = new URL('pdf.wasm.worker.mjs', import.meta.url).href;
+			GlobalWorkerOptions.workerSrc = new URL(/* @vite-ignore */ 'pdf.wasm.worker.mjs', import.meta.url).href;
 			task = getDocument({
 				data: new Uint8Array(props.bytes),
 				cMapUrl: new URL('cmaps/', assets).href,

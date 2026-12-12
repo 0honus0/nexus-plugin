@@ -37,11 +37,16 @@
 		view: PluginWindowApi;
 		i18n: WorkspaceI18n;
 	}>();
-	const emit = defineEmits<{ predictionChange: [enabled: boolean] }>();
+	const emit = defineEmits<{ predictionChange: [enabled: boolean]; searchChange: [visible: boolean] }>();
 	const root = ref<HTMLElement>();
 	const inputId = useId();
 	const container = ref<HTMLElement>();
 	const search = ref<InstanceType<typeof TerminalSearch>>();
+	watch(
+		() => search.value?.visible ?? false,
+		(visible) => emit('searchChange', visible),
+		{ flush: 'sync' },
+	);
 	const active = computed(() => props.active && props.view.state.value.mode !== 'minimized');
 	const historyOpen = ref(false);
 	const atHistoryBoundary = ref(false);

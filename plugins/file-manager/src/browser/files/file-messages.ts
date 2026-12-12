@@ -34,6 +34,10 @@ export const fileMessages = {
 		sendSelected: '发送至 {count} 台',
 		sendMethod: '传输方式',
 		automaticMethod: '自动',
+		autoHint: '优先使用 rsync，普通文件还会尝试 SCP。直传条件不满足时通过 SFTP 中转。',
+		directHint:
+			'直传需要源服务器已配置到目标服务器的免交互 SSH 公钥认证。传输前确认无法直传时改用 SFTP 中转，不会复制目标凭据。',
+		relayHint: '通过 Nexus 使用 SFTP 中转文件。',
 		browse: '浏览目录',
 		subfolders: '子目录',
 		noSubfolders: '没有子目录',
@@ -92,6 +96,10 @@ export const fileMessages = {
 		sendSelected: 'Send to {count}',
 		sendMethod: 'Transfer method',
 		automaticMethod: 'Auto',
+		autoHint: 'Try rsync first, then SCP for regular files. Use SFTP relay if direct transfer is unavailable.',
+		directHint:
+			'Direct transfer requires non-interactive SSH public key access from the source. If unavailable before transfer, Nexus uses SFTP relay. Destination credentials stay off the source.',
+		relayHint: 'Relay files through Nexus using SFTP.',
 		browse: 'Browse directories',
 		subfolders: 'Subfolders',
 		noSubfolders: 'No subfolders',
@@ -123,7 +131,7 @@ export const fileMessages = {
 export const fileErrors = {
 	'zh-CN': {
 		WORKSPACE_INVALID_REQUEST: '文件名、路径或传输信息无效。',
-		WORKSPACE_TRANSFER_LIMIT: '所选文件太多，或传输队列已满。',
+		WORKSPACE_TRANSFER_LIMIT: '传输队列已满，请稍后重试。',
 		WORKSPACE_TRANSFER_UNKNOWN: '文件操作结果未确认，请先检查服务器上的目标文件。',
 		WORKSPACE_TRANSFER_ROLLBACK_FAILED: '文件替换未完成，已保留远程临时目录中的原文件，请检查服务器。',
 		REMOTE_TOOLS_SHELL_DIRECTORY_INVALID: '无法读取终端当前目录。',
@@ -131,7 +139,10 @@ export const fileErrors = {
 		REMOTE_TOOLS_SHELL_UNSUPPORTED: '此 Shell 不支持安全目录同步。',
 		REMOTE_TOOLS_SHELL_SETUP_TIMEOUT: '终端目录集成初始化超时。',
 		WORKSPACE_TRANSFER_SAME_PATH: '不能将文件复制到自身或自己的子目录。',
-		WORKSPACE_TRANSFER_METHOD_UNAVAILABLE: '这条连接线路或所选文件不支持指定的传输方式。',
+		WORKSPACE_OPERATION_FAILED: '文件操作失败。',
+		WORKSPACE_TRANSFER_SIZE_MISMATCH: '传输后的文件大小与源文件不一致，请检查目标文件。',
+		WORKSPACE_TRANSFER_METHOD_UNAVAILABLE:
+			'指定的传输方式不可用。请检查源服务器的工具和免交互 SSH 授权，或选择 SFTP 中转。',
 		WORKSPACE_TRANSFER_SOURCE_CHANGED: '源文件在传输期间发生变化，已保留源文件。',
 		WORKSPACE_FILE_KIND_UNSUPPORTED: '此操作不支持所选的文件类型。',
 		WORKSPACE_DIRECTORY_UNCHANGED: '终端未切换到目标目录，请确认终端处于命令提示符。',
@@ -139,7 +150,6 @@ export const fileErrors = {
 		WORKSPACE_DIRECTORY_REPLACED: '目录请求已被后续请求替换。',
 		WORKSPACE_DIRECTORY_CANCELED: '目录切换等待已取消。',
 		WORKSPACE_FILE_EXISTS: '目标已有同名文件。',
-		WORKSPACE_FILE_BATCH_LIMIT: '此操作最多处理 {limit} 项，请缩小选择范围后重试。',
 		REMOTE_TOOLS_FILE_EXISTS: '目标已有同名文件。请更改目标位置，或明确允许覆盖后重新操作。',
 		WORKSPACE_FILE_NOT_FOUND: '找不到远程文件。',
 		WORKSPACE_NOT_A_DIRECTORY: '目标目录不存在，或该路径不是目录。',
@@ -147,12 +157,13 @@ export const fileErrors = {
 		REMOTE_TOOLS_ARCHIVE_UNSAFE: '压缩包包含不安全的路径或文件类型。',
 		REMOTE_TOOLS_ARCHIVE_PASSWORD_REQUIRED: '需要压缩密码。',
 		REMOTE_TOOLS_ARCHIVE_PASSWORD_INVALID: '压缩密码不正确。',
-		REMOTE_TOOLS_ARCHIVE_TOOL_MISSING: '服务器缺少此操作所需的工具。',
+		REMOTE_TOOLS_ARCHIVE_TOOL_MISSING:
+			'服务器缺少归档工具或版本不符合要求。请检查 ZIP 所需的 zip、unzip，或 TAR 所需的 GNU tar 和 gzip 或 bzip2。解压还需 GNU cp。安装后请重试。',
 		REMOTE_TOOLS_ARCHIVE_FAILED: '远程压缩操作失败。',
 	},
 	en: {
 		WORKSPACE_INVALID_REQUEST: 'The file name, path, or transfer data is invalid.',
-		WORKSPACE_TRANSFER_LIMIT: 'Too many files are selected, or the transfer queue is full.',
+		WORKSPACE_TRANSFER_LIMIT: 'The transfer queue is full. Try again later.',
 		WORKSPACE_TRANSFER_UNKNOWN:
 			'The file operation could not be confirmed. Check the destination on the server first.',
 		WORKSPACE_TRANSFER_ROLLBACK_FAILED:
@@ -162,8 +173,11 @@ export const fileErrors = {
 		REMOTE_TOOLS_SHELL_UNSUPPORTED: 'This shell does not support safe directory synchronization.',
 		REMOTE_TOOLS_SHELL_SETUP_TIMEOUT: 'Terminal directory integration timed out.',
 		WORKSPACE_TRANSFER_SAME_PATH: 'A file cannot be copied onto itself or into its own directory.',
+		WORKSPACE_OPERATION_FAILED: 'The file operation failed.',
+		WORKSPACE_TRANSFER_SIZE_MISMATCH:
+			'The transferred file size differs from the source. Check the destination file.',
 		WORKSPACE_TRANSFER_METHOD_UNAVAILABLE:
-			'The selected transfer method is unavailable for this route or file selection.',
+			'The selected transfer method is unavailable. Check the tools and non-interactive SSH access on the source server, or select SFTP relay.',
 		WORKSPACE_TRANSFER_SOURCE_CHANGED: 'The source changed during transfer and has been retained.',
 		WORKSPACE_FILE_KIND_UNSUPPORTED: 'The selected file type is not supported by this operation.',
 		WORKSPACE_DIRECTORY_UNCHANGED: 'The terminal did not change directory. Check that it is at a shell prompt.',
@@ -171,7 +185,6 @@ export const fileErrors = {
 		WORKSPACE_DIRECTORY_REPLACED: 'A newer directory request replaced this request.',
 		WORKSPACE_DIRECTORY_CANCELED: 'Waiting for the directory change was canceled.',
 		WORKSPACE_FILE_EXISTS: 'The destination already exists.',
-		WORKSPACE_FILE_BATCH_LIMIT: 'Select up to {limit} items for this action and try again.',
 		REMOTE_TOOLS_FILE_EXISTS:
 			'The destination already exists. Choose another destination or explicitly allow replacement and try again.',
 		WORKSPACE_FILE_NOT_FOUND: 'The remote file was not found.',
@@ -180,7 +193,8 @@ export const fileErrors = {
 		REMOTE_TOOLS_ARCHIVE_UNSAFE: 'The archive contains unsafe paths or file types.',
 		REMOTE_TOOLS_ARCHIVE_PASSWORD_REQUIRED: 'An archive password is required.',
 		REMOTE_TOOLS_ARCHIVE_PASSWORD_INVALID: 'The archive password is incorrect.',
-		REMOTE_TOOLS_ARCHIVE_TOOL_MISSING: 'The server is missing a required tool.',
+		REMOTE_TOOLS_ARCHIVE_TOOL_MISSING:
+			'Missing or incompatible archive tools on the server. Check zip and unzip for ZIP, or GNU tar with gzip or bzip2 for TAR. Extraction also needs GNU cp. Install the required tools and retry.',
 		REMOTE_TOOLS_ARCHIVE_FAILED: 'The remote archive operation failed.',
 	},
 };

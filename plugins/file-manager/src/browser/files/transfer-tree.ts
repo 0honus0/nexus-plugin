@@ -1,4 +1,4 @@
-import { isArchivePathComponent, maxTreeEntries } from '../../shared/workspace-transfer-http-types';
+import { isArchivePathComponent } from '../../shared/workspace-transfer-http-types';
 import { WorkspaceModuleError } from '../workspace-error';
 
 export interface UploadTreeEntry {
@@ -17,7 +17,6 @@ type DroppedEntry = FileSystemEntry | File;
 function append(entries: UploadTreeEntry[], path: string, file?: File) {
 	if (path.length > 4096 || !path.split('/').every(isArchivePathComponent))
 		throw new WorkspaceModuleError('WORKSPACE_INVALID_REQUEST');
-	if (entries.length >= maxTreeEntries) throw new WorkspaceModuleError('WORKSPACE_TRANSFER_LIMIT');
 	entries.push({ path, file });
 }
 

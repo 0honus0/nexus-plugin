@@ -3,7 +3,7 @@ import type {
 	PublicKeyCredentialCreationOptionsJSON,
 	PublicKeyCredentialRequestOptionsJSON,
 	RegistrationResponseJSON,
-} from '@simplewebauthn/server';
+} from '@simplewebauthn/browser';
 import { z } from 'zod';
 
 export const EmptySchema = z.strictObject({});

@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023", "ES2024.Promise", "DOM", "DOM.Iterable"],
+    "types": ["node", "vite/client"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "paths": {
+      "@nexus-terminal/connections/connections-client-api": [
+        "./plugins/connections/src/browser/connections-client-contract.ts"
+      ],
+      "@nexus-terminal/remote-tools/remote-tools-types": ["./plugins/remote-tools/src/shared/remote-tools-types.ts"],
+      "@nexus-terminal/credentials/credentials-client-api": [
+        "./plugins/credentials/src/browser/credentials-client-contract.ts"
+      ],
+      "@nexus-terminal/file-manager/file-manager-api": ["./plugins/file-manager/src/browser/file-manager-api.ts"]
+    }
+  },
+  "include": [
+    "plugins/*/src/**/*.ts",
+    "plugins/*/src/**/*.vue",
+    "plugins/*/vite.config.ts",
+    "shared/browser/**/*.ts",
+    "shared/browser/**/*.vue"
+  ]
+}

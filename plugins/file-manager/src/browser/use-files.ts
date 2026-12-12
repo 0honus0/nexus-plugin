@@ -1,7 +1,7 @@
 import { useWorkspaceTransfers } from './transfers/workspace-transfers';
 import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue';
 import { PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
-import { DirectorySchema, FileEntrySchema, type FileEntry } from '../shared/workspace-file-types';
+import { FileEntrySchema, type FileEntry } from '../shared/workspace-file-types';
 import { DirectoryCache } from './files/directory-cache';
 import type { UploadTreeEntry } from './files/transfer-tree';
 import { useWorkspaceFilesState } from './files/workspace-files-state';
@@ -30,7 +30,9 @@ export function useFiles(
 		mutating = ref(false);
 	let revision = 0,
 		appliedRevision = -1;
+	let intent = 0;
 	const requestedPath = ref(path.value);
+	const directoryRevision = computed(() => shared.directoryRevision(sessionId));
 	const directoryChanging = computed(() => loading.value && (!loaded.value || requestedPath.value !== path.value));
 	let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
 	let rejectedPrefetchTarget: string | undefined;
@@ -48,10 +50,7 @@ export function useFiles(
 	);
 
 	const directoryCache = new DirectoryCache(
-		(remote, requestSignal) =>
-			ctx.app.http.json(root + '/directory?' + new URLSearchParams({ path: remote }), DirectorySchema, {
-				signal: requestSignal,
-			}),
+		(remote, requestSignal) => client.directory(sessionId, remote, requestSignal),
 		signal,
 	);
 
@@ -93,6 +92,7 @@ export function useFiles(
 		rejectedPrefetchTarget = undefined;
 		directoryCache.invalidate();
 		revision++;
+		intent++;
 		appliedRevision = -1;
 		loading.value = false;
 		loadingOrigin.value = undefined;
@@ -111,22 +111,32 @@ export function useFiles(
 		clearReadNotice();
 		cancelPrefetch(remote);
 		const current = ++revision;
+		if (origin !== 'background') intent++;
 		requestedPath.value = remote;
 		const cached = directoryCache.get(remote);
 		loadingOrigin.value = origin;
 		loading.value = !cached;
+		let refreshAfterRead = false;
 		try {
 			let candidate = remote;
-			let value;
 			for (;;) {
+				const readingRevision = directoryRevision.value;
 				try {
-					value = await directoryCache.read(candidate);
-					break;
+					const value = await directoryCache.read(candidate);
+					if (current !== revision || signal.aborted) return;
+					refreshAfterRead = readingRevision !== directoryRevision.value;
+					if (refreshAfterRead) directoryCache.clear();
+					requestedPath.value = value.path;
+					path.value = value.path;
+					entries.value = value.entries;
+					loaded.value = true;
+					appliedRevision = readingRevision;
+					return value.path;
 				} catch (cause) {
+					if (current !== revision || signal.aborted) return;
+					if (readingRevision !== directoryRevision.value) continue;
 					if (
 						!recover ||
-						current !== revision ||
-						signal.aborted ||
 						!candidate.startsWith('/') ||
 						candidate === '/' ||
 						!(cause instanceof PluginHttpError) ||
@@ -136,13 +146,6 @@ export function useFiles(
 					candidate = candidate.replace(/\/[^/]+\/?$/, '') || '/';
 				}
 			}
-			if (current !== revision || signal.aborted) return;
-			requestedPath.value = value.path;
-			path.value = value.path;
-			entries.value = value.entries;
-			loaded.value = true;
-			appliedRevision = shared.revision.value;
-			return value.path;
 		} catch (cause) {
 			if (current !== revision || signal.aborted) return;
 			requestedPath.value = path.value;
@@ -162,6 +165,8 @@ export function useFiles(
 			if (current === revision) {
 				loading.value = false;
 				loadingOrigin.value = undefined;
+				if (refreshAfterRead && enabled() && connected() && !signal.aborted)
+					void navigate(requestedPath.value, 'background', true);
 			}
 		}
 	}
@@ -175,14 +180,14 @@ export function useFiles(
 	/** CWD lookup must not supersede a newer directory navigation. */
 	async function followTerminal() {
 		if (!enabled() || !connected() || signal.aborted) return;
-		const current = revision;
+		const current = ++intent;
 		try {
 			const remote = await readTerminalDirectory?.();
 			if (!remote) return;
-			if (current !== revision || !enabled() || !connected() || signal.aborted) return;
+			if (current !== intent || !enabled() || !connected() || signal.aborted) return;
 			return navigate(remote, 'terminal');
 		} catch (cause) {
-			if (current === revision && !signal.aborted) client.report(cause);
+			if (current === intent && !signal.aborted) client.report(cause);
 		}
 	}
 
@@ -240,15 +245,27 @@ export function useFiles(
 	}
 
 	watch(
-		[enabled, connected, shared.revision],
+		[enabled, connected, directoryRevision],
 		([active, online, current], [, wasOnline, previous]) => {
-			if ((wasOnline && !online) || (previous !== undefined && current !== previous)) invalidate();
+			if (wasOnline && !online) invalidate();
+			else if (previous !== undefined && current !== previous) {
+				cancelPrefetch();
+				rejectedPrefetchTarget = undefined;
+				if (loadingOrigin.value === undefined) directoryCache.invalidate();
+				else directoryCache.clear();
+			}
 			if (!active) {
 				clearReadNotice();
 				cancelPrefetch();
 			}
 			// The first directory read opens the SFTP channel, even while the panel is hidden.
-			if (online && (active || !wasOnline) && !signal.aborted && appliedRevision !== current && !loading.value)
+			if (
+				online &&
+				(active || !wasOnline) &&
+				!signal.aborted &&
+				appliedRevision !== current &&
+				loadingOrigin.value === undefined
+			)
 				void navigate(requestedPath.value, 'background', true);
 		},
 		{ immediate: true, flush: 'sync' },

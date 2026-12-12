@@ -38,7 +38,6 @@
 	import { groupConnections } from '../../../../shared/browser/connections/group-connections.mjs';
 	import {
 		DesktopDisplaySchema,
-		DesktopSessionResponseSchema,
 		type DesktopCertificate,
 		type DesktopDisplay,
 		type DesktopMode,
@@ -56,6 +55,7 @@
 	import RdpCertificateDialog from './RdpCertificateDialog.vue';
 	import TextClipboardDialog from './TextClipboardDialog.vue';
 	import CreateDesktopConnection from './CreateDesktopConnection.vue';
+	import { requestDesktopSession } from './desktop-session-client';
 	import { messages } from './messages';
 
 	const props = defineProps<
@@ -301,13 +301,11 @@
 		const requested = initialDisplay(id);
 		sessionDisplay.value = requested;
 		try {
-			const { result } = await props.context.app.http.json('/sessions', DesktopSessionResponseSchema, {
-				method: 'POST',
-				cache: 'no-store',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ connectionId: chosen.id, mode: mode.value, display: requested, trust }),
+			const result = await requestDesktopSession(
+				props.context.app.http,
+				{ connectionId: chosen.id, mode: mode.value, display: requested, trust },
 				signal,
-			});
+			);
 			if (signal.aborted) return;
 			if (result.kind === 'certificate') {
 				clearTimeout(connectionTimer);

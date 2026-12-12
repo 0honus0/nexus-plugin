@@ -1,44 +1,48 @@
-# Nexus 插件开发与发布
+# 构建和验证官方插件
 
-## 开发
+在 `plugin/` 根目录执行。使用 Node.js 26.13.1、pnpm 12.18.0、Rust 1.89 或更高版本、Cargo、本机 C 工具链、Bash 和 Python 3。目标平台为 Linux glibc amd64 或 arm64。宿主集成测试另需 Go 1.27.5。
 
-使用 Node.js 26.13.1 与 pnpm 12.18.0。SDK 与格式化工具位于 `vendor/`。打包测试需要 Docker 和 Playwright Chromium。
+## 浏览器与原生模块
 
 ```sh
+pnpm --dir ../host install --frozen-lockfile
+pnpm --dir ../host build:sdk
 pnpm install --frozen-lockfile
 pnpm check
-pnpm exec playwright install chromium
-pnpm test:plugin credentials
+pnpm test:unit
+pnpm build
+bash scripts/check-rust.sh
 ```
 
-插件的浏览器、后端和共享契约分别位于 `src/browser`、`src/node` 和 `src/shared`，测试位于 `tests/`。跨插件复用的源码在 `shared/browser/` 和 `shared/node/` 下按功能归档。`pnpm test:sdk` 通过私有测试插件检查 SDK 在实际宿主内的集成。可用 `NEXUS_TEST_IMAGE` 指定本地候选镜像。
+浏览器入口为 `src/browser/index.ts`，输出到各插件的 `dist/browser/`。构建时校验入口、分块和外部导入。Rust 入口为 `src/backend/lib.rs`。检查脚本逐个运行 rustfmt、Clippy 和单元测试，含远程桌面的跨语言契约验证。
 
-局域网浏览器测试使用 `NEXUS_TEST_CDP` 指定 Chrome 地址，`NEXUS_TEST_CDP_BIND` 指定测试宿主的中继地址。验证 Windows 下载落盘时，另外提供浏览器机器上的独立目录 `NEXUS_TEST_CDP_DOWNLOAD_DIR`。
+## 本地插件目录
 
-开发后端插件时，先运行 `pnpm --dir plugins/<插件目录名> build`，再通过宿主的 `PLUGIN_DIRECTORIES` 指定本地插件目录。验证完整浏览器界面时，将构建产物打包并从本地测试仓库安装。 [本地目录加载示例](https://github.com/0honus0/nexus-terminal/blob/dev/docs/host-guide.md#本地目录插件)
-
-## CI
-
-推送到 `main` 或向它提交 PR 时，CI 测试有改动的插件及其直接和间接依赖方。共享源码、构建配置或锁文件等仓库级改动运行全套插件测试。只改根目录 `catalog.json` 时仍运行格式和工具检查，插件矩阵为空。手动运行 CI 会测试全部插件。
+根目录的 `catalog.json` 记录已发布版本。开发和联调请使用本次构建输出的 `dist/native/catalog.json`。
 
 ```sh
-gh workflow run ci.yml --ref main
+bash scripts/package-all.sh http://127.0.0.1:8765 "$PWD/dist/native"
+python3 scripts/check-packages.py dist/native/catalog.json
+python3 -m http.server 8765 --bind 127.0.0.1 --directory dist/native
 ```
 
-## 发布
+完整打包自动构建宿主浏览器 SDK、插件前端与后端。第二个参数为绝对路径。生成的十个归档和 `catalog.json` 位于指定目录。首个参数决定目录中的下载地址，本地测试时向市场添加 `http://127.0.0.1:8765/catalog.json`。如使用容器，应将基址改为宿主进程可访问的地址。
 
-插件通过 `peerDependencies.nexus-terminal` 声明最低宿主版本，例如 `>=0.0.2`。宿主读取该声明的下限，版本达到下限即可加载。使用新增宿主能力时提高最低版本。
+仅验证工作区后端时可运行 `bash scripts/package-native.sh http://127.0.0.1:8765 dist/headless`。在命令末尾追加插件目录名可指定打包范围。该模式从同一份清单移除浏览器入口，登录插件安装需使用完整包。
 
-同一 `0.0.x` 系列的兼容更新递增正式版本的补丁号，例如 `0.0.2`、`0.0.3`。插件间依赖通过 `nexus.dependsOn` 声明。用 `~0.0.2` 可覆盖从 `0.0.2` 起的 `0.0.x` 正式补丁版本。提供方改变公开契约时，同步调整调用方和依赖范围，并用实际打包的 SDK 及插件验证安装和调用。
+## 宿主集成测试
 
-插件 CI 从本体 `dev` 的最新代码构建测试镜像，供各插件及预发布打包复用。手动预发布也使用本体 `dev`。`pnpm test:plugin` 和正式发布验证默认拉取 `scripts/ci/host-image.txt` 中的本体 `latest` 镜像。显式设置 `NEXUS_TEST_IMAGE` 时使用指定镜像。额外的原生端到端测试由插件通过 `test:native` 声明，在 CI 和发布验证中运行。
-
-插件提高最低宿主版本时，先发布满足该范围的正式宿主镜像，再合入对应的插件版本。
-
-在空数据库验证当前首版结构。新版插件更新 `plugins/<插件目录名>/package.json` 的 `version` 后合入 `main`。主分支的 CI 通过后，自动打包尚未进入市场的版本，按依赖顺序发布并生成 `<插件目录名>/v<版本>` 标签。需要重试时可从 `main` 手动选择插件。
+使用上一步的本地构建，测试会启动临时实例和回环服务，无需自行启动 HTTP 服务。
 
 ```sh
-gh workflow run release.yml --ref main -f plugin=ssh
+export NEXUS_TEST_CATALOG="$PWD/dist/native/catalog.json"
+go -C ../host test -race -count=1 ./...
+pnpm exec playwright install --with-deps --only-shell chromium
+pnpm --dir ../host build:frontend
+pnpm --dir ../host build:backend
+NEXUS_TEST_PASSKEY_CATALOG="$NEXUS_TEST_CATALOG" NEXUS_TEST_OIDC_BROWSER=1 go -C ../host test -count=1 -run '^(TestNativeOIDC|TestPasskeyLogin)$' ./cmd/nexus
+node plugins/workspace/tests/browser.mjs
+node plugins/remote-desktop/tests/browser.mjs
 ```
 
-发布流程校验产物后更新 `main` 的 `catalog.json`。已经列入市场的版本会跳过。 [插件发布](https://github.com/0honus0/nexus-plugin/releases) · [官方插件目录](https://raw.githubusercontent.com/0honus0/nexus-plugin/main/catalog.json)
+Chromium 通过插件市场安装工作区，核对临时 SSH 主机指纹，验证终端输入和回显，再在文件管理器中编辑、保存并重新打开文件。SSH 测试服务使用内存文件系统。桌面和认证测试的覆盖范围见各插件文档。

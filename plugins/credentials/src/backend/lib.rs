@@ -1,0 +1,137 @@
+//! Nexus credentials backend. Secrets are sealed and opened by the host.
+mod material;
+mod storage;
+mod streams;
+
+use nexus_plugin::{export_plugin, Host, Problem, Request, Response, INVALID, NOT_FOUND};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use storage::{References, Vault};
+use uuid::Uuid;
+
+export_plugin!(
+    "@nexus-terminal/credentials",
+    &["http.handle", "rpc.handle", "stream.handle", "plugin.stop"],
+    dispatch
+);
+
+const FAILED: Problem = Problem(500, "CREDENTIALS_OPERATION_FAILED");
+const BAD: Problem = Problem(400, "CREDENTIALS_INVALID_REQUEST");
+const MISSING: Problem = Problem(404, "CREDENTIALS_NOT_FOUND");
+const IN_USE: Problem = Problem(409, "CREDENTIALS_IN_USE");
+
+type Object = Map<String, Value>;
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 36
+        && Uuid::try_parse(id).is_ok_and(|v| {
+            (1..=8).contains(&v.get_version_num()) && v.get_variant() == uuid::Variant::RFC4122
+        })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rpc {
+    method: String,
+    input: Option<Object>,
+}
+
+fn dispatch(host: &dyn Host, event: &str, input: Value) -> Result<Value, Problem> {
+    match event {
+        "stream.handle" => nexus_document::streams::event(input).map_err(|_| FAILED),
+        "plugin.stop" => nexus_document::streams::stop().map_err(|_| FAILED),
+        "http.handle" => http(host, serde_json::from_value(input).map_err(|_| INVALID)?),
+        "rpc.handle" => {
+            let req: Rpc = serde_json::from_value(input).map_err(|_| INVALID)?;
+            if req.method.is_empty() {
+                return Err(INVALID);
+            }
+            rpc(host, &req.method, req.input.unwrap_or_default()).map(reply)
+        }
+        _ => Err(NOT_FOUND),
+    }
+}
+
+fn reply((status, body): (u16, Value)) -> Value {
+    json!({"status":status,"body":body})
+}
+
+fn payload(body: Value, key: &str) -> Result<Object, Problem> {
+    let Value::Object(mut obj) = body else {
+        return Err(BAD);
+    };
+    match obj.remove(key) {
+        Some(Value::Object(input)) if obj.is_empty() && !input.is_empty() => Ok(input),
+        _ => Err(BAD),
+    }
+}
+
+fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
+    if req.method.is_empty() || req.path.is_empty() || !(req.body.is_null() || req.body.is_object())
+    {
+        return Err(INVALID);
+    }
+    if !req.data.is_empty() || !req.upload.is_empty() {
+        return Err(Problem(415, "HTTP_UNSUPPORTED_MEDIA_TYPE"));
+    }
+    if !req.query.is_empty()
+        || (matches!(req.method.as_str(), "GET" | "DELETE")
+            && req.body.as_object().is_some_and(|obj| !obj.is_empty()))
+    {
+        return Err(BAD);
+    }
+    let id = match req.path.strip_prefix("/credentials/") {
+        Some(id) if valid_id(id) => Some(id),
+        Some(_) => return Err(BAD),
+        None if req.path == "/credentials" => None,
+        None => return Err(NOT_FOUND),
+    };
+    let mut vault = Vault::load(host)?;
+    let index = id.map(|id| vault.find(id)).transpose()?;
+    match (req.method.as_str(), index) {
+        ("GET", None) => {
+            vault.publish(host);
+            return streams::list(host, &vault);
+        }
+        ("GET", Some(i)) => Ok((200, json!(vault.items[i].metadata))),
+        ("POST", None) => vault.save(host, None, payload(req.body, "credential")?),
+        ("PATCH", Some(i)) => vault.save(host, Some(i), payload(req.body, "patch")?),
+        ("DELETE", Some(i)) => {
+            let refs = References::read(host)?;
+            let id = &vault.items[i].metadata.id;
+            if refs.targets.contains(id) || refs.requires_password(id) {
+                return Err(IN_USE);
+            }
+            vault.items.remove(i);
+            vault.commit(host)?;
+            Ok((204, Value::Null))
+        }
+        _ => Err(NOT_FOUND),
+    }
+    .map(reply)
+}
+
+fn rpc(host: &dyn Host, method: &str, input: Object) -> Response {
+    let vault = Vault::load(host)?;
+    match method {
+        "connections.references" => vault.references(host, input),
+        "get" | "resolve" => {
+            let id = input.get("id").and_then(Value::as_str).ok_or(BAD)?;
+            if !valid_id(id) || input.len() != 1 {
+                return Err(BAD);
+            }
+            let item = &vault.items[vault.find(id)?];
+            if method == "get" {
+                Ok((200, json!(item.metadata)))
+            } else {
+                let mut resolved = item.open(host)?;
+                resolved.insert("updatedAt".into(), json!(item.metadata.updated_at));
+                Ok((200, Value::Object(resolved)))
+            }
+        }
+        _ => Err(NOT_FOUND),
+    }
+}
+
+#[cfg(test)]
+mod tests;

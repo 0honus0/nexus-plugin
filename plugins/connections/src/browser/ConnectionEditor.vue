@@ -17,6 +17,7 @@
 	import { TestCredentialSchema, type SshRoute } from '../shared/ssh-route-types.js';
 	import { parseQuickAddress } from '../../../../shared/browser/connections/ssh-address.mjs';
 	import { connectionEndpoint } from './connection-presentation.js';
+	import { singleAddedCredential, useCredentialSelection } from './credential-selection.js';
 	import { useConnections } from './connections-view.js';
 	import TagPicker from './TagPicker.vue';
 	import ConnectionRouteFields from './ConnectionRouteFields.vue';
@@ -40,7 +41,6 @@
 		type: defaults?.type ?? ('ssh' as ConnectionType),
 		host: defaults?.host ?? '',
 		username: defaults?.username ?? '',
-		credentialId: defaults?.credentialId ?? null,
 		domain: defaults?.domain ?? '',
 		notes: defaults?.notes ?? '',
 		tags: [...(defaults?.tags ?? [])],
@@ -50,7 +50,6 @@
 	const testing = ref<ConnectionTestInput>();
 	const saving = ref(false);
 	const managing = ref(false);
-	let credentialsBeforeManage = new Set<string>();
 	const keyFileInput = ref<HTMLInputElement>();
 	const active = document.activeElement;
 	const opener = active instanceof HTMLElement && active.closest('.connections-app') ? active : undefined;
@@ -58,13 +57,16 @@
 	const canInlineCreate = computed(
 		() => typeof credentials.value?.create === 'function' && draft.value.type !== 'vnc',
 	);
-	const hasCredentials = computed(() => (credentials.value?.items.value.length ?? 0) > 0);
-	const modeTouched = ref(false);
-	const credentialMode = ref<'select' | 'create'>(
-		!defaults?.credentialId && canInlineCreate.value && credentials.value?.loaded.value && !hasCredentials.value
-			? 'create'
-			: 'select',
-	);
+	const {
+		catalog: credentialCatalog,
+		addressUsername,
+		managerAddition,
+		credentialId,
+		credentialMode,
+		chosenMode,
+	} = useCredentialSelection(credentials, canInlineCreate, defaults?.credentialId);
+
+	let credentialsBeforeManage: typeof credentialCatalog.value;
 
 	const inlineCredential = ref({
 		name: '',
@@ -76,22 +78,13 @@
 	});
 
 	watch(
-		[() => credentials.value?.loaded.value, hasCredentials, canInlineCreate],
-		([loaded, hasAny, inlineAvailable]) => {
-			if (!inlineAvailable && credentialMode.value === 'create') {
-				credentialMode.value = 'select';
-				return;
-			}
-			if (modeTouched.value || !loaded || !inlineAvailable) return;
-			if (!defaults?.credentialId && !draft.value.credentialId && !hasAny) credentialMode.value = 'create';
+		() => draft.value.host,
+		() => {
+			addressUsername.value = undefined;
+			managerAddition.value = undefined;
 		},
-		{ immediate: true },
+		{ flush: 'sync' },
 	);
-
-	function selectCredentialMode(mode: 'select' | 'create'): void {
-		modeTouched.value = true;
-		credentialMode.value = mode;
-	}
 
 	const autoCredentialName = computed(() => {
 		const user = inlineCredential.value.username.trim();
@@ -126,14 +119,6 @@
 			.filter((item) => canUseAsSshJumpHost(item) && (props.duplicate || item.id !== defaults?.id))
 			.map((item) => ({ value: item.id, label: item.name + ' · ' + connectionEndpoint(item) })),
 	);
-	const credentialId = computed({
-		get: () => draft.value.credentialId ?? 'none',
-
-		set: (v: string) => {
-			draft.value.credentialId = v === 'none' ? null : v;
-			if (draft.value.credentialId) draft.value.username = '';
-		},
-	});
 	watch(
 		credentials,
 		(api) => {
@@ -151,13 +136,9 @@
 			// control from the credential window that is being closed.
 			await nextTick();
 			if (!props.view.state.value.focused || !managing.value || props.signal.aborted) return;
-			const added = credentials.value?.items.value.find((item) => !credentialsBeforeManage.has(item.id));
-			if (added) {
-				draft.value.credentialId = added.id;
-				draft.value.username = '';
-				credentialMode.value = 'select';
-				modeTouched.value = true;
-			}
+			const added = singleAddedCredential(credentialsBeforeManage, credentialCatalog.value);
+			if (added && !addressUsername.value) managerAddition.value = added;
+			credentialsBeforeManage = undefined;
 			if (opener?.isConnected && !opener.closest('[inert]')) opener.focus({ preventScroll: true });
 			managing.value = false;
 		},
@@ -166,7 +147,7 @@
 	function manageCredentials(): void {
 		const api = credentials.value;
 		if (!api || props.signal.aborted) return;
-		credentialsBeforeManage = new Set(api.items.value.map((item) => item.id));
+		credentialsBeforeManage = credentialCatalog.value;
 		managing.value = true;
 		try {
 			api.openManager();
@@ -179,20 +160,11 @@
 	function applyQuickAddress(raw: string): boolean {
 		const parsed = parseQuickAddress(raw);
 		if (!parsed) return false;
+		if (!inlineCredential.value.username.trim() || inlineCredential.value.username === addressUsername.value)
+			inlineCredential.value.username = parsed.username ?? '';
 		draft.value.host = parsed.host;
+		addressUsername.value = connectionDefaults[draft.value.type].username ? parsed.username : undefined;
 		if (parsed.port !== undefined) port.value = String(parsed.port);
-		if (parsed.username) {
-			const matched = credentials.value?.items.value.find((item) => item.username === parsed.username);
-			if (matched && credentialMode.value === 'select' && !draft.value.credentialId) {
-				draft.value.credentialId = matched.id;
-				draft.value.username = '';
-			} else {
-				if (!inlineCredential.value.username.trim()) inlineCredential.value.username = parsed.username;
-				if (!matched && !draft.value.credentialId && !modeTouched.value && canInlineCreate.value) {
-					credentialMode.value = 'create';
-				}
-			}
-		}
 		if (!draft.value.name.trim()) draft.value.name = parsed.host;
 		return true;
 	}
@@ -230,7 +202,10 @@
 		(type, previous) => {
 			if (Number(port.value) === connectionDefaults[previous].port)
 				port.value = String(connectionDefaults[type].port);
-			if (!connectionDefaults[type].username) draft.value.username = '';
+			if (!connectionDefaults[type].username) {
+				draft.value.username = '';
+				addressUsername.value = undefined;
+			}
 			if (!connectionDefaults[type].domain) draft.value.domain = '';
 		},
 	);
@@ -244,7 +219,8 @@
 			route: draft.value.type === 'ssh' ? route.value : { kind: 'direct' },
 			name: resolvedName,
 			port: Number(port.value),
-			...(useInlineCredential ? { credentialId: null, username: '' } : {}),
+			credentialId: useInlineCredential || credentialId.value === 'none' ? null : credentialId.value,
+			username: useInlineCredential || credentialId.value !== 'none' ? '' : draft.value.username,
 		});
 		if (!baseCheck.success) {
 			client.report(new Error('CONNECTIONS_INVALID_REQUEST'), props.signal);
@@ -316,10 +292,7 @@
 				});
 				if (props.signal.aborted) return;
 				linkedCredentialId = created.id;
-				draft.value.credentialId = created.id;
-				draft.value.username = '';
-				credentialMode.value = 'select';
-				modeTouched.value = true;
+				credentialId.value = created.id;
 				inlineCredential.value.password = '';
 				inlineCredential.value.privateKey = '';
 				inlineCredential.value.passphrase = '';
@@ -417,7 +390,7 @@
 							class="connections-segmented__item"
 							:aria-pressed="credentialMode === 'select'"
 							:disabled="saving"
-							@click="selectCredentialMode('select')"
+							@click="chosenMode = 'select'"
 						>
 							{{ t('selectExistingCredential') }}
 						</button>
@@ -426,7 +399,7 @@
 							class="connections-segmented__item"
 							:aria-pressed="credentialMode === 'create'"
 							:disabled="saving"
-							@click="selectCredentialMode('create')"
+							@click="chosenMode = 'create'"
 						>
 							{{ t('createNewCredential') }}
 						</button>
@@ -444,7 +417,7 @@
 						t('manageCredentials')
 					}}</UiButton>
 				</div>
-				<div v-else class="connections-inline-cred">
+				<div v-else class="connections-inline-cred" @input="chosenMode = 'create'">
 					<div class="connections-inline-cred__row">
 						<UiField :label="t('credentialUsername')" v-slot="field">
 							<UiInput

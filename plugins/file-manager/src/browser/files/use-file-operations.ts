@@ -4,16 +4,14 @@ import { useWorkspaceTransfers } from '../transfers/workspace-transfers';
 import { computed, reactive, onScopeDispose, ref, shallowRef, watch } from 'vue';
 import type { FileManagerWindow } from '../file-manager-window.js';
 import type { FileEntry } from '../../shared/workspace-file-types';
-import { RemoteNameSchema, RemotePathSchema, DirectorySchema } from '../../shared/workspace-file-types';
-import { SendFilesSchema, workspaceFileBatchLimit, type SendFiles } from '../../shared/workspace-file-operation-types';
+import { RemoteNameSchema, RemotePathSchema } from '../../shared/workspace-file-types';
+import { SendFilesSchema, type SendFiles } from '../../shared/workspace-file-operation-types';
 import { WorkspaceClient } from '../workspace-client';
 import { useWorkspaceFilesState } from './workspace-files-state';
 import { useSendDirectory } from './use-send-directory';
 import { workspaceUuid } from '../workspace-uuid';
 
 export type FileOperation = 'mkdir' | 'file' | 'rename' | 'remove' | 'permissions' | 'compress' | 'extract' | 'send';
-
-const batchOperations = new Set<FileOperation>(['remove', 'permissions', 'compress', 'send']);
 
 /** Dialog state captures a selection. Menu changes never retarget an in-flight operation. */
 export function useFileOperations(
@@ -24,7 +22,6 @@ export function useFileOperations(
 		path: { value: string };
 		entries: { value: readonly FileEntry[] };
 		mutating: { value: boolean };
-		load(path?: string): Promise<unknown>;
 	},
 	confirmDeletion: () => boolean = () => true,
 ) {
@@ -96,11 +93,13 @@ export function useFileOperations(
 	const valid = computed(() => {
 		if (state.kind === 'remove') return state.entries.length > 0;
 		if (state.kind === 'permissions') return /^[0-7]{3,4}$/.test(state.mode);
-		if (state.kind === 'send')
+		if (state.kind === 'send') {
+			const available = new Set(servers.value.map(({ id }) => id));
 			return (
 				SendFilesSchema.shape.targets.safeParse(sendTargets.value).success &&
-				state.targets.every((id) => servers.value.some((connection) => connection.id === id))
+				state.targets.every((id) => available.has(id))
 			);
+		}
 		if (state.kind === 'extract') return state.destination.startsWith('/');
 		return (
 			RemoteNameSchema.safeParse(state.name).success &&
@@ -133,7 +132,7 @@ export function useFileOperations(
 
 	async function perform(
 		action: (overwrite: boolean) => Promise<void>,
-		{ overwrite = false, allowOverwrite = true, refresh = true, refreshOnError = false } = {},
+		{ overwrite = false, allowOverwrite = true } = {},
 	) {
 		if (files.mutating.value) return;
 		files.mutating.value = true;
@@ -141,7 +140,6 @@ export function useFileOperations(
 		try {
 			await action(overwrite);
 			if (signal.aborted) return;
-			if (refresh) shared.changed();
 			state.kind = undefined;
 			state.password = '';
 			state.overwrite = false;
@@ -150,27 +148,12 @@ export function useFileOperations(
 			if (signal.aborted) return;
 			const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined;
 			if (allowOverwrite && !overwrite && code === 'WORKSPACE_FILE_EXISTS') {
-				retry = () => perform(action, { overwrite: true, allowOverwrite, refresh, refreshOnError });
+				retry = () => perform(action, { overwrite: true, allowOverwrite });
 				state.overwrite = true;
-			} else {
-				if (refreshOnError) shared.changed();
-				client.report(cause);
-			}
+			} else client.report(cause);
 		} finally {
 			files.mutating.value = false;
 		}
-	}
-
-	function allowsBatch(count: number): boolean {
-		if (count <= workspaceFileBatchLimit) return true;
-		if (!signal.aborted)
-			ctx.app.log.report({
-				level: 'warn',
-				code: 'WORKSPACE_FILE_BATCH_LIMIT',
-				params: { limit: workspaceFileBatchLimit },
-				userVisible: true,
-			});
-		return false;
 	}
 
 	function open(
@@ -181,7 +164,6 @@ export function useFileOperations(
 		encrypted = false,
 	) {
 		if (files.mutating.value || (kind === 'remove' && !entries.length)) return;
-		if (batchOperations.has(kind) && !allowsBatch(entries.length)) return;
 		// All deletion entry points use this policy; direct deletion never opens a transient dialog.
 		if (kind === 'remove' && !confirmDeletion()) return remove(entries);
 		invalidateBrowse();
@@ -214,12 +196,12 @@ export function useFileOperations(
 
 	async function startTransfer(suffix: string, data: unknown) {
 		const task = await client.request('sessions/' + sessionId + suffix, 'POST', data, TransferTaskSchema);
-		if (task) transfers?.accept([task]);
+		transfers?.accept(task.batchId);
 		return task;
 	}
 
 	function copy(entries: FileEntry[], operation: 'copy' | 'cut'): void {
-		if (entries.length && allowsBatch(entries.length))
+		if (entries.length)
 			shared.copy(
 				sessionId,
 				entries.map((entry) => entry.path),
@@ -229,7 +211,7 @@ export function useFileOperations(
 
 	function paste(directory = files.path.value) {
 		const clipboard = shared.clipboard.value;
-		if (!clipboard || !allowsBatch(clipboard.paths.length)) return;
+		if (!clipboard) return;
 		if (
 			clipboard.sourceSessionId === sessionId &&
 			clipboard.paths.some(
@@ -242,24 +224,21 @@ export function useFileOperations(
 			client.report({ code: 'WORKSPACE_TRANSFER_SAME_PATH' });
 			return;
 		}
-		return perform(
-			async (overwrite) => {
-				const task = await transfer(
-					clipboard.sourceSessionId,
-					clipboard.paths,
-					directory,
-					clipboard.operation === 'cut',
-					overwrite,
-				);
-				if (transfers && task?.id) {
-					const current = transfers.tasks.value.find((item) => item.id === task.id);
-					if (current?.state === 'completed') shared.consumed(clipboard.generation);
-					else if (!current || !['failed', 'canceled', 'unknown'].includes(current.state))
-						pendingCuts.set(task.id, clipboard.generation);
-				} else shared.consumed(clipboard.generation);
-			},
-			{ refresh: false },
-		);
+		return perform(async (overwrite) => {
+			const task = await transfer(
+				clipboard.sourceSessionId,
+				clipboard.paths,
+				directory,
+				clipboard.operation === 'cut',
+				overwrite,
+			);
+			if (transfers && task?.id) {
+				const current = transfers.tasks.value.find((item) => item.id === task.id);
+				if (current?.state === 'completed') shared.consumed(clipboard.generation);
+				else if (!current || !['failed', 'canceled', 'unknown'].includes(current.state))
+					pendingCuts.set(task.id, clipboard.generation);
+			} else shared.consumed(clipboard.generation);
+		});
 	}
 
 	function transfer(
@@ -273,23 +252,20 @@ export function useFileOperations(
 	}
 
 	function move(paths: readonly string[], directory: string) {
-		if (!paths.length || !allowsBatch(paths.length)) return;
-		return perform(
-			async (overwrite) => {
-				submittingMove.value = true;
-				try {
-					await transfer(sessionId, paths, directory, true, overwrite);
-				} finally {
-					submittingMove.value = false;
-				}
-			},
-			{ refresh: false },
-		);
+		if (!paths.length) return;
+		return perform(async (overwrite) => {
+			submittingMove.value = true;
+			try {
+				await transfer(sessionId, paths, directory, true, overwrite);
+			} finally {
+				submittingMove.value = false;
+			}
+		});
 	}
 
 	function remove(entries: FileEntry[]) {
 		const paths = entries.map((entry) => entry.path);
-		return perform(() => post('/files/remove', { paths }), { allowOverwrite: false, refreshOnError: true });
+		return perform(() => post('/files/remove', { paths }), { allowOverwrite: false });
 	}
 
 	async function save() {
@@ -344,22 +320,18 @@ export function useFileOperations(
 						break;
 					case 'send': {
 						const input: SendFiles = { batchId, targets, paths, method: value.method };
-						const result = await client.request(
+						await client.request(
 							'sessions/' + sessionId + '/files/send',
 							'POST',
 							input,
 							z.object({ tasks: z.array(TransferTaskSchema) }),
 						);
-						if (result) transfers?.accept(result.tasks);
+						transfers?.accept(batchId);
 						break;
 					}
 				}
 			},
-			{
-				allowOverwrite: archive,
-				refresh: !archive && value.kind !== 'send',
-				refreshOnError: value.kind === 'permissions',
-			},
+			{ allowOverwrite: archive },
 		);
 	}
 
@@ -370,12 +342,7 @@ export function useFileOperations(
 		const active = AbortSignal.any([signal, request.signal]);
 		state.reading = true;
 		try {
-			const result = await new WorkspaceClient(ctx, active).request(
-				'sessions/' + sessionId + '/directory?' + new URLSearchParams({ path: directory }),
-				undefined,
-				undefined,
-				DirectorySchema,
-			);
+			const result = await client.directory(sessionId, directory, active);
 			if (active.aborted) return;
 			state.destination = result.path;
 			state.directories = result.entries.filter((e) => e.kind === 'directory');

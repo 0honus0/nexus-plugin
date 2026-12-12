@@ -1,0 +1,1195 @@
+//! Exercise the browser DTOs through the same callbacks the native loader supplies.
+//! Files and handles live in this fixture only.
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use runtime::State;
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, VecDeque},
+    io::{Cursor, Read},
+};
+
+const CONNECTION: &str = "c08b50d8-0896-443d-bad3-d54540bf4dbd";
+const PIN: &str = "SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+#[derive(Default)]
+pub(crate) struct Fixture {
+    seq: Cell<u32>,
+    pub(crate) files: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
+    pub(crate) chunks: RefCell<VecDeque<Vec<u8>>>,
+    closed: Cell<u32>,
+    canceled: Cell<bool>,
+    stopping: Cell<bool>,
+    cancel_on_write: Cell<bool>,
+    stage_closes: Cell<u32>,
+    fail_stage_close: Cell<bool>,
+    links: RefCell<BTreeMap<String, String>>,
+    archive_mode: Cell<&'static str>,
+    archive_closes: Cell<u32>,
+    archive_items: Cell<usize>,
+    archive_batches: Cell<u32>,
+    direct_mode: Cell<&'static str>,
+    direct_job: RefCell<Option<Value>>,
+    polls: Cell<u32>,
+    relay_writes: Cell<u32>,
+    rename_issue: Cell<Option<&'static str>>,
+    renames: Cell<u32>,
+    pub(crate) page_size: Cell<usize>,
+}
+impl Host for Fixture {
+    fn get(&self, _: &str) -> ResultValue {
+        Ok(Value::Null)
+    }
+    fn set(&self, _: &str, _: &Value) -> Result<(), Problem> {
+        Ok(())
+    }
+    fn uuid(&self) -> Result<String, Problem> {
+        self.seq.set(self.seq.get() + 1);
+        Ok(format!("c08b50d8-0896-443d-bad3-{:012}", self.seq.get()))
+    }
+    fn invoke(&self, m: &std::ffi::CStr, v: Value) -> ResultValue {
+        match m.to_bytes() {
+            b"upload.read" => {
+                let mut list = self.chunks.borrow_mut();
+                let Some(chunk) = list.pop_front() else {
+                    self.canceled.set(true);
+                    return Err(INTERNAL);
+                };
+                return Ok(
+                    json!({"done":list.is_empty() && v["id"]!="interrupt","data":STANDARD.encode(chunk)}),
+                );
+            }
+            b"request.cancelled" => return Ok(json!({"cancelled":self.canceled.get()})),
+            b"plugin.call"
+                if (self.canceled.get() || self.stopping.get())
+                    && !text(&v["method"])?.ends_with(".close") =>
+            {
+                return Err(INTERNAL)
+            }
+            b"plugin.call" => (),
+            _ => panic!("unexpected callback"),
+        }
+        let args = &v["input"];
+        let method = text(&v["method"])?;
+        let path = args["path"].as_str().unwrap_or_default();
+        let key = format!("{}{path}", args["handle"].as_str().unwrap_or_default());
+        let mut files = self.files.borrow_mut();
+        let missing = || reply(404, json!({"code":"WORKSPACE_FILE_NOT_FOUND"}));
+        let out = match method {
+            "get" => json!({"type":"ssh","credentialId":"example","name":"server"}),
+            "dial" if args["hostKeyFingerprint"] != PIN => {
+                return Ok(reply(
+                    409,
+                    json!({"code":"CONNECTIONS_TARGET_HOST_KEY_CONFIRM","fingerprint":PIN}),
+                ))
+            }
+            "dial" => {
+                json!({"handle":"priv","host":"example","fingerprint":PIN,"port":22,"username":"hidden"})
+            }
+            "ssh.close" => {
+                self.closed.set(self.closed.get() + 1);
+                json!({})
+            }
+            "ssh.state" => json!({"state":"connected"}),
+            "sftp.realpath" => json!({"path":path}),
+            "archive.start" | "archive.append" => {
+                assert!(v.to_string().len() < 1 << 20);
+                if method == "archive.start" {
+                    assert_eq!(args["operation"], "create");
+                    if self.archive_mode.get() == "missing" {
+                        return Ok(reply(
+                            400,
+                            json!({"code":"REMOTE_TOOLS_ARCHIVE_TOOL_MISSING"}),
+                        ));
+                    }
+                } else {
+                    assert_eq!(args["id"], "zip-task");
+                    assert!(args.get("password").is_none());
+                }
+                self.archive_items
+                    .set(self.archive_items.get() + args["paths"].as_array().unwrap().len());
+                self.archive_batches.set(self.archive_batches.get() + 1);
+                json!({"id":"zip-task"})
+            }
+            "archive.poll" => {
+                self.polls.set(self.polls.get() + 1);
+                json!({"state":if self.polls.get()==1{"running"}else{"completed"},"bytes":11,"completedItems":1,"currentFile":"/dst/b.zip"})
+            }
+            "archive.close" => {
+                assert_eq!(args, &json!({"id":"zip-task","handle":"priv"}));
+                self.archive_closes.set(self.archive_closes.get() + 1);
+                match self.archive_mode.get() {
+                    "pending" => json!({"state":"pending"}),
+                    "partial" => json!({"state":"partial","completedItems":1}),
+                    "unknown" => json!({"state":"unknown"}),
+                    "finished" => json!({"state":"completed"}),
+                    _ => json!({"state":"closed","completedItems":0}),
+                }
+            }
+            "transfer.start" => {
+                assert_eq!(args["handle"], "priv");
+                assert_eq!(
+                    args["targetHandle"],
+                    if args["method"] == "local" {
+                        "priv"
+                    } else {
+                        "other"
+                    }
+                );
+                assert_eq!(args.as_object().unwrap().len(), 5);
+                assert!(filename(text(&args["destination"])?).starts_with(".nexus-copy-"));
+                assert_ne!(args["method"], "sftp");
+                if self.direct_mode.get().is_empty() {
+                    return Ok(reply(200, json!({"state":"unavailable"})));
+                }
+                assert!(self.direct_job.borrow().is_none());
+                self.direct_job.replace(Some(args.clone()));
+                self.polls.set(0);
+                return Ok(reply(202, json!({"state":"running","id":"operation"})));
+            }
+            "transfer.poll" | "transfer.close" => {
+                assert_eq!(args["id"], "operation");
+                let op = self.direct_job.borrow().clone().unwrap();
+                let method = if op["method"] == "auto" {
+                    "rsync"
+                } else {
+                    text(&op["method"])?
+                };
+                let stage = format!(
+                    "{}{}",
+                    text(&op["targetHandle"])?,
+                    text(&op["destination"])?
+                );
+                let from = format!("priv{}", op["path"].as_str().unwrap());
+                if method == "sftp" {
+                    panic!("unexpected direct transport")
+                }
+                if v["method"] == "transfer.close" {
+                    self.direct_job.take();
+                    if self.direct_mode.get() == "late" {
+                        files.insert(stage.clone(), Some(vec![1]));
+                    }
+                    json!({"state":if files.contains_key(&stage){"copied"}else{"closed"}})
+                } else {
+                    self.polls.set(self.polls.get() + 1);
+                    if self.direct_mode.get() == "unavailable" {
+                        json!({"state":"unavailable"})
+                    } else if self.direct_mode.get() == "unknown" {
+                        return Ok(reply(409, json!({"code":"WORKSPACE_TRANSFER_UNKNOWN"})));
+                    } else if self.polls.get() == 1 {
+                        json!({"state":"running","method":method,"bytes":3})
+                    } else {
+                        let mut bytes = files[&from].clone().unwrap();
+                        if self.direct_mode.get() == "short" {
+                            bytes.pop();
+                        }
+                        if self.direct_mode.get() == "changed" {
+                            files.insert(from, Some(vec![1]));
+                        }
+                        let len = bytes.len();
+                        files.insert(stage, Some(bytes));
+                        json!({"state":"copied","method":method,"bytes":len})
+                    }
+                }
+            }
+            "sftp.list" => {
+                let entries: Vec<_> = files
+                    .keys()
+                    .filter(|p| parent(p) == key)
+                    .map(|p| json!({"name":filename(p)}))
+                    .collect();
+                let offset = args["offset"].as_u64().unwrap_or_default() as usize;
+                let count = if self.page_size.get() == 0 {
+                    entries.len()
+                } else {
+                    self.page_size.get()
+                };
+                let end = (offset + count).min(entries.len());
+                json!({"path":path,"entries":entries[offset..end],"truncated":end<entries.len()})
+            }
+            "sftp.symlink" => {
+                self.links
+                    .borrow_mut()
+                    .insert(key, text(&args["target"])?.to_owned());
+                json!({})
+            }
+            "sftp.readlink" => json!({"target":self.links.borrow()[&key]}),
+            "sftp.stat" if self.links.borrow().contains_key(&key) => {
+                json!({"path":path,"kind":"link","size":self.links.borrow()[&key].len(),"mode":511})
+            }
+            "sftp.stat" => match files.get(&key) {
+                None => return Ok(missing()),
+                Some(None) => json!({"kind":"directory","path":path,"mode":493}),
+                Some(Some(file)) => json!({"kind":"file","path":path,"size":file.len(),"mode":420}),
+            },
+            "sftp.read" => {
+                let file = files[&key].as_ref().unwrap();
+                let off = args["offset"].as_u64().unwrap() as usize;
+                let n = args["length"].as_u64().unwrap() as usize;
+                json!({"data":STANDARD.encode(&file[off..(off+n).min(file.len())])})
+            }
+            "sftp.write" => {
+                self.relay_writes.set(self.relay_writes.get() + 1);
+                let bytes = STANDARD.decode(text_or_empty(&args["data"])).unwrap();
+                if args["exclusive"] == true {
+                    if filename(path).starts_with(".nexus-copy-")
+                        || filename(path).starts_with(".nexus-upload-")
+                    {
+                        assert_eq!(args["stage"], true);
+                    }
+                    assert!(!files.contains_key(&key))
+                } else if !files.contains_key(&key) {
+                    return Ok(missing());
+                }
+                let file = files
+                    .entry(key)
+                    .or_insert_with(|| Some(vec![]))
+                    .as_mut()
+                    .unwrap();
+                if args["offset"] != file.len() {
+                    return Ok(reply(409, json!({"code":SIZE_MISMATCH.1})));
+                }
+                file.extend(&bytes);
+                if self.cancel_on_write.replace(false) {
+                    self.canceled.set(true);
+                    return Err(INTERNAL);
+                }
+                json!({"written":bytes.len()})
+            }
+            "sftp.mkdir" => {
+                files.insert(key, None);
+                json!({})
+            }
+            "sftp.rename" => {
+                self.renames.set(self.renames.get() + 1);
+                if let Some(code) = self.rename_issue.take() {
+                    return Ok(reply(501, json!({"code":code})));
+                }
+                let to = format!("{}{}", text(&args["handle"])?, text(&args["destination"])?);
+                if args["overwrite"] != true {
+                    assert!(!files.contains_key(&to));
+                }
+                let link = self.links.borrow_mut().remove(&key);
+                if let Some(link) = link {
+                    self.links.borrow_mut().insert(to, link);
+                } else {
+                    let file = files.remove(&key).unwrap();
+                    if file.is_none() {
+                        let children: Vec<_> = files
+                            .keys()
+                            .filter(|p| p.starts_with(&format!("{key}/")))
+                            .cloned()
+                            .collect();
+                        for path in children {
+                            let moved = files.remove(&path).unwrap();
+                            files.insert(format!("{to}{}", &path[key.len()..]), moved);
+                        }
+                    }
+                    files.insert(to, file);
+                }
+                json!({})
+            }
+            "sftp.remove" | "sftp.stage.close" => {
+                if method == "sftp.stage.close" {
+                    self.stage_closes.set(self.stage_closes.get() + 1);
+                    assert_eq!(args.as_object().unwrap().len(), 2);
+                    assert!(
+                        filename(path).starts_with(".nexus-copy-")
+                            || filename(path).starts_with(".nexus-upload-")
+                    );
+                    if self.fail_stage_close.replace(false) {
+                        return Err(INTERNAL);
+                    }
+                }
+                if !files.contains_key(&key) && !self.links.borrow().contains_key(&key) {
+                    return Ok(missing());
+                }
+                if method == "sftp.stage.close" || args["recursive"] == true {
+                    files.retain(|p, _| !p.starts_with(&format!("{key}/")));
+                } else {
+                    assert!(!files.keys().any(|k| parent(k) == key));
+                }
+                files.remove(&key);
+                self.links.borrow_mut().remove(&key);
+                json!({})
+            }
+            "sftp.chmod" => json!({}),
+            _ => panic!("unexpected operation {method}"),
+        };
+        Ok(reply(200, out))
+    }
+}
+fn text_or_empty(v: &Value) -> &str {
+    v.as_str().unwrap()
+}
+pub(crate) fn request(method: &str, path: &str, body: Value) -> Request {
+    Request {
+        method: method.into(),
+        path: path.into(),
+        session: "tester".into(),
+        body,
+        ..Default::default()
+    }
+}
+pub(crate) fn open(h: &Fixture, s: &mut State) -> String {
+    let out = s
+        .http(
+            h,
+            request(
+                "POST",
+                "/sessions",
+                json!({"connectionId":CONNECTION,"hostKeyFingerprint":PIN}),
+            ),
+        )
+        .unwrap();
+    assert_eq!(out["body"]["result"]["state"], "opened");
+    assert!(!out.to_string().contains("priv"));
+    out["body"]["result"]["session"]["id"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+
+#[test]
+fn sessions_require_confirmation_and_are_bound_to_their_owner() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let challenge = s
+        .http(
+            &h,
+            request("POST", "/sessions", json!({"connectionId":CONNECTION})),
+        )
+        .unwrap();
+    assert_eq!(
+        challenge["body"]["result"],
+        json!({"state":"confirm-host","fingerprint":PIN})
+    );
+    assert!(s.sessions.is_empty());
+    let id = open(&h, &mut s);
+    let mut attach = json!({"event":"open","path":"/file-session","session":"other","id":"ws","query":{"sessionId":id}});
+    assert_eq!(s.ws(&h, attach.clone()).unwrap()["close"], 1008);
+    attach["session"] = json!("tester");
+    assert_eq!(s.ws(&h, attach.clone()).unwrap(), json!({}));
+    attach["event"] = json!("close");
+    attach["code"] = json!(1000);
+    s.ws(&h, attach).unwrap();
+    assert_eq!(h.closed.get(), 1);
+    assert!(s.sessions.is_empty());
+}
+
+#[test]
+fn streamed_upload_range_edit_conflict_and_notification() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let id = open(&h, &mut s);
+    let ws =
+        |event: &str| json!({"id":"monitor","session":"tester","path":"/transfers","event":event});
+    s.ws(&h, ws("open")).unwrap();
+    let mut put = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
+    put.query = BTreeMap::from([("path".into(), "/file".into()), ("size".into(), "6".into())]);
+    h.chunks
+        .borrow_mut()
+        .extend([b"abc".to_vec(), b"def".to_vec()]);
+    put.upload = "upload-1".into();
+    assert_eq!(s.http(&h, put).unwrap()["status"], 204);
+    let event = s.ws(&h, ws("poll")).unwrap();
+    let delta: Value = serde_json::from_slice(
+        &STANDARD
+            .decode(text_or_empty(&event["frames"][0]["data"]))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(delta["tasks"][0]["state"], "completed");
+    assert_eq!(delta["directorySessions"], json!([id]));
+    let mut get = request("GET", &format!("/sessions/{id}/file"), Value::Null);
+    get.query.insert("path".into(), "/file".into());
+    get.headers.insert("range".into(), "bytes=2-4".into());
+    let dl = s.http(&h, get).unwrap();
+    assert_eq!(dl["status"], 206);
+    assert_eq!(dl["headers"]["content-range"], "bytes 2-4/6");
+    let chunk = s
+        .stream(&h, json!({"event":"read","id":dl["stream"]}))
+        .unwrap();
+    assert_eq!(chunk, json!({"done":true,"data":STANDARD.encode("cde")}));
+    let mut edit = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
+    edit.query = BTreeMap::from([
+        ("path".into(), "/file".into()),
+        ("size".into(), "3".into()),
+        ("expectedHash".into(), "0".repeat(64)),
+        ("overwrite".into(), "true".into()),
+    ]);
+    edit.data = STANDARD.encode("xyz");
+    assert_eq!(s.http(&h, edit), Err(CONFLICT));
+    let files = h.files.borrow();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files["priv/file"], Some(b"abcdef".to_vec()));
+}
+
+#[test]
+fn multipart_tree_and_one_use_zip_round_trip() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let id = open(&h, &mut s);
+    h.files.borrow_mut().insert("priv/root".into(), None);
+    let dir = format!("/sessions/{id}/files");
+    let manifest = json!({"entries":[{"kind":"directory","path":"dir"},{"kind":"file","path":"dir/测试.txt","size":4}]});
+    let mut upload = request("POST", &format!("{dir}/upload-tree"), Value::Null);
+    upload.query.insert("directory".into(), "/root".into());
+    upload.headers.insert(
+        "content-type".into(),
+        "multipart/form-data; boundary=boundary".into(),
+    );
+    let body=format!("--boundary\r\nContent-Disposition: form-data; name=\"manifest\"\r\n\r\n{manifest}\r\n--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"file\"\r\nContent-Type: application/octet-stream\r\n\r\ndata\r\n--boundary--\r\n");
+    upload.data = STANDARD.encode(body);
+    assert_eq!(s.http(&h, upload).unwrap()["status"], 204);
+    let ticket = s
+        .http(
+            &h,
+            request(
+                "POST",
+                &format!("{dir}/download-archive"),
+                json!({"paths":["/root/dir"]}),
+            ),
+        )
+        .unwrap();
+    let url = format!(
+        "{dir}/download-archive/{}",
+        text_or_empty(&ticket["body"]["ticket"])
+    );
+    let download = s.http(&h, request("GET", &url, Value::Null)).unwrap();
+    assert!(s.http(&h, request("GET", &url, Value::Null)).is_err());
+    let mut zip_bytes = vec![];
+    loop {
+        let chunk = s
+            .stream(&h, json!({"event":"read","id":download["stream"]}))
+            .unwrap();
+        zip_bytes.extend(STANDARD.decode(text_or_empty(&chunk["data"])).unwrap());
+        if chunk["done"] == true {
+            break;
+        }
+    }
+    let mut zip = zip::ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+    let mut data = vec![];
+    zip.by_name("dir/测试.txt")
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    assert_eq!(data, b"data");
+}
+
+#[test]
+fn moves_across_servers_publish_all_files_before_removing_sources() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let a = open(&h, &mut s);
+    let b = open(&h, &mut s);
+    let dest = s.sessions.get_mut(&b).unwrap();
+    dest.handle = "other".into();
+    dest.identity = "other".into();
+    h.files.borrow_mut().extend([
+        ("priv/folder".into(), None),
+        ("priv/folder/file".into(), Some(b"contents".to_vec())),
+        ("other/dst".into(), None),
+    ]);
+    let req = request(
+        "POST",
+        &format!("/sessions/{b}/files/transfer"),
+        json!({"sourceSessionId":a,"destination":"/dst","paths":["/folder"],"move":true,"method":"sftp"}),
+    );
+    assert_eq!(s.http(&h, req).unwrap()["status"], 202);
+    s.advance(&h);
+    s.advance(&h);
+    assert_eq!(
+        h.files.borrow()["other/dst/folder/file"],
+        h.files.borrow()["priv/folder/file"]
+    );
+    s.advance(&h);
+    s.advance(&h);
+    assert!(!h.files.borrow().contains_key("priv/folder"));
+    assert_eq!(s.tasks[0].view["state"], "completed");
+}
+
+#[test]
+fn interrupted_upload_cleans_staging_on_tick() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let id = open(&h, &mut s);
+    let mut req = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
+    req.query.insert("path".into(), "/file".into());
+    h.fail_stage_close.set(true);
+    req.upload = "interrupt".into();
+    h.chunks.borrow_mut().push_back(b"partial".to_vec());
+    assert_eq!(s.http(&h, req), Err(SIZE_MISMATCH));
+    assert_eq!(h.stage_closes.get(), 1);
+    assert_eq!(s.deferred.len(), 1);
+    assert_eq!(h.files.borrow().len(), 1);
+    assert!(!h.files.borrow().contains_key("priv/file"));
+    h.canceled.set(false);
+    s.tick(&h);
+    assert!(s.deferred.is_empty());
+    assert!(h.files.borrow().is_empty());
+}
+
+#[test]
+fn skipped_conflicts_and_owner_only_transfer_history() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let id = open(&h, &mut s);
+    let task = h.uuid().unwrap();
+    let mut put = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
+    put.query = BTreeMap::from([
+        ("path".into(), "/existing".into()),
+        ("taskId".into(), task.clone()),
+        ("batchId".into(), h.uuid().unwrap()),
+        ("conflict".into(), "prompt".into()),
+    ]);
+    h.files
+        .borrow_mut()
+        .insert("priv/existing".into(), Some(vec![]));
+    assert_eq!(s.http(&h, put), Err(EXISTS));
+    assert_eq!(s.tasks[0].view["state"], "conflict");
+    s.cancel(&h, "other", &task, true).unwrap();
+    assert_eq!(s.tasks[0].view["state"], "conflict");
+    s.http(
+        &h,
+        request("POST", &format!("/transfers/{task}/skip"), json!({})),
+    )
+    .unwrap();
+    assert_eq!(s.tasks[0].view["state"], "skipped");
+    let mut clear = request("DELETE", "/transfers/history", Value::Null);
+    clear.session = "other".into();
+    s.http(&h, clear).unwrap();
+    assert_eq!(s.tasks.len(), 1);
+    s.http(&h, request("DELETE", "/transfers/history", Value::Null))
+        .unwrap();
+    assert!(s.tasks.is_empty());
+    assert_eq!(h.files.borrow()["priv/existing"], Some(vec![]));
+}
+
+#[test]
+fn transfer_retries_only_after_confirming_the_reported_fingerprint() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let sid = open(&h, &mut s);
+    let url = format!("/sessions/{sid}/files/send");
+    let body = json!({"paths":["/data"],"batchId":h.uuid().unwrap(),"targets":[{"connectionId":h.uuid().unwrap(),"destination":"/remote"}]});
+    let queued = s.http(&h, request("POST", &url, body.clone())).unwrap();
+    let id = text(&queued["body"]["tasks"][0]["id"]).unwrap();
+    assert_eq!(queued, s.http(&h, request("POST", &url, body)).unwrap());
+    s.advance(&h);
+    assert_eq!(s.tasks[0].view["host"]["fingerprint"], PIN);
+    let retry = format!("/transfers/{id}/retry");
+    assert_eq!(
+        s.http(&h, request("POST", &retry, json!({}))),
+        Err(CONFLICT)
+    );
+    let input = json!({"fingerprint":PIN});
+    let replacement = s.http(&h, request("POST", &retry, input.clone())).unwrap();
+    assert_eq!(s.tasks[1].view["replacedBy"], replacement["body"]["id"]);
+    assert_eq!(s.http(&h, request("POST", &retry, input)), Err(CONFLICT));
+    s.http(
+        &h,
+        request(
+            "POST",
+            "/transfers/cancel",
+            json!({"ids":[replacement["body"]["id"]]}),
+        ),
+    )
+    .unwrap();
+    assert_eq!(s.tasks[0].view["state"], "canceled");
+}
+
+fn queue_move(h: &Fixture, s: &mut State, method: &str) -> String {
+    let src = open(h, s);
+    let dst = open(h, s);
+    let dest = s.sessions.get_mut(&dst).unwrap();
+    dest.handle = "other".into();
+    dest.identity = "other".into();
+    h.files.borrow_mut().extend([
+        ("priv/file".into(), Some(b"archive".to_vec())),
+        ("other/dst".into(), None),
+    ]);
+    let result=s.http(h,request("POST",&format!("/sessions/{dst}/files/transfer"),json!({
+        "sourceSessionId":src,"destination":"/dst","paths":["/file"],"move":true,"method":method
+    }))).unwrap();
+    text(&result["body"]["id"]).unwrap().into()
+}
+
+#[test]
+fn explicit_and_auto_direct_use_the_selected_method_and_report_progress() {
+    for method in ["scp", "rsync", "auto"] {
+        let h = Fixture::default();
+        h.direct_mode.set("copy");
+        let mut s = State::default();
+        queue_move(&h, &mut s, method);
+        s.advance(&h);
+        assert_eq!(s.tasks[0].view["state"], "connecting");
+        s.advance(&h);
+        let t = &s.tasks[0].view;
+        assert_eq!(t["state"], "transferring");
+        assert_eq!(t["method"], if method == "auto" { "rsync" } else { method });
+        assert_eq!(t["bytes"], 3);
+        assert_eq!(t["totalBytes"], 7);
+        assert_eq!(t["fallback"], false);
+        s.advance(&h);
+        assert!(h.direct_job.borrow().is_none());
+        assert_eq!(
+            h.files.borrow()["priv/file"],
+            h.files.borrow()["other/dst/file"]
+        );
+        assert_eq!(h.relay_writes.get(), 0);
+        s.advance(&h);
+        assert_eq!(s.tasks[0].view["state"], "completed");
+        assert_eq!(s.tasks[0].view["bytes"], 7);
+        assert!(!h.files.borrow().contains_key("priv/file"));
+    }
+}
+
+#[test]
+fn preferred_transports_fall_back_only_after_confirmed_unavailability() {
+    for method in ["scp", "rsync", "auto", "sftp"] {
+        let h = Fixture::default();
+        h.direct_mode.set("unavailable");
+        let mut s = State::default();
+        queue_move(&h, &mut s, method);
+        for _ in 0..4 {
+            s.advance(&h);
+        }
+        let t = &s.tasks[0].view;
+        assert_eq!(t["fallback"], method != "sftp");
+        assert_eq!(t["state"], "completed");
+        assert_eq!(t["method"], "sftp");
+        assert_eq!(h.relay_writes.get(), 1);
+        assert!(h.direct_job.borrow().is_none());
+    }
+}
+
+#[test]
+fn direct_move_rejects_short_staging_source_changes_and_ambiguous_completion() {
+    for (mode, error) in [
+        ("short", SIZE_MISMATCH),
+        ("changed", SOURCE_CHANGED),
+        ("unknown", UNKNOWN),
+    ] {
+        let h = Fixture::default();
+        h.direct_mode.set(mode);
+        let mut s = State::default();
+        let id = queue_move(&h, &mut s, "auto");
+        for _ in 0..4 {
+            s.advance(&h);
+        }
+        let t = &s.tasks[0].view;
+        assert_eq!(t["error"]["code"], error.1);
+        assert_eq!(h.relay_writes.get(), 0);
+        assert!(h.direct_job.borrow().is_none());
+        assert!(h.files.borrow().contains_key("priv/file"));
+        assert_eq!(h.files.borrow().len(), 2);
+        if mode == "unknown" {
+            assert_eq!(t["state"], "unknown");
+            assert_eq!(t["retryable"], false);
+            assert_eq!(
+                s.controls(&h, "tester", "POST", &[&id, "retry"], &json!({})),
+                Err(CONFLICT)
+            );
+        }
+    }
+}
+
+#[test]
+fn cancel_handles_late_direct_completion_without_deleting_source_or_foreign_staging() {
+    for mode in ["copy", "late"] {
+        let h = Fixture::default();
+        h.direct_mode.set(mode);
+        let mut s = State::default();
+        let id = queue_move(&h, &mut s, "scp");
+        h.files
+            .borrow_mut()
+            .insert("other/dst/.nexus-copy-other".into(), Some(vec![42]));
+        s.advance(&h);
+        s.cancel(&h, "other", &id, false).unwrap();
+        assert!(h.direct_job.borrow().is_some());
+        h.canceled.set(true);
+        s.cancel(&h, "tester", &id, false).unwrap();
+        assert_eq!(h.stage_closes.get(), u32::from(mode == "late"));
+        assert!(h.direct_job.borrow().is_none());
+        assert_eq!(s.tasks[0].view["state"], "canceled");
+        assert!(h.files.borrow().contains_key("priv/file"));
+        assert_eq!(
+            h.files.borrow()["other/dst/.nexus-copy-other"],
+            Some(vec![42])
+        );
+        assert_eq!(h.files.borrow().len(), 3);
+    }
+}
+
+#[test]
+fn interrupted_relay_move_cannot_publish_or_remove_the_source() {
+    for lost in [true, false] {
+        let h = Fixture::default();
+        let mut s = State::default();
+        queue_move(&h, &mut s, "sftp");
+        let data = vec![7; stream::CHUNK as usize + 12];
+        h.files
+            .borrow_mut()
+            .insert("priv/file".into(), Some(data.clone()));
+        s.advance(&h);
+        let stage = h
+            .files
+            .borrow()
+            .keys()
+            .find(|p| p.contains(".nexus-copy-"))
+            .unwrap()
+            .clone();
+        if lost {
+            h.files.borrow_mut().remove(&stage);
+        } else {
+            h.files.borrow_mut().insert(stage.clone(), Some(vec![]));
+        }
+        s.advance(&h);
+        assert_eq!(s.tasks[0].view["state"], "failed");
+        assert_eq!(s.tasks[0].view["retryable"], true);
+        assert_eq!(h.stage_closes.get(), 1);
+        assert_eq!(h.files.borrow()["priv/file"], Some(data));
+        assert!(!h.files.borrow().contains_key("other/dst/file"));
+        assert!(!h.files.borrow().contains_key(&stage));
+        assert_eq!(h.renames.get(), 0);
+    }
+}
+
+#[test]
+fn moved_files_are_retained_when_a_published_target_changes() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    queue_move(&h, &mut s, "sftp");
+    s.advance(&h);
+    h.files
+        .borrow_mut()
+        .insert("other/dst/file".into(), Some(vec![1]));
+    s.advance(&h);
+    assert_eq!(s.tasks[0].view["error"]["code"], SOURCE_CHANGED.1);
+    assert!(h.files.borrow().contains_key("priv/file"));
+}
+
+#[test]
+fn large_batches_share_paths_and_stream_all_task_pages() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let sid = open(&h, &mut s);
+    let mut paths = vec![format!("/{}", "p".repeat(3500))];
+    paths.extend((1..300).map(|i| format!("/file{i}")));
+    let targets = (0..325)
+        .map(|_| json!({"connectionId":h.uuid().unwrap(),"destination":"/dst"}))
+        .collect::<Vec<_>>();
+    let payload =
+        json!({"paths":paths,"batchId":h.uuid().unwrap(),"method":"auto","targets":targets});
+    let response = s
+        .http(
+            &h,
+            request("POST", &format!("/sessions/{sid}/files/send"), payload),
+        )
+        .unwrap();
+    assert_eq!(response["status"], 202);
+    assert_eq!(s.tasks.len(), 325);
+    if let Some(stream) = response.get("stream") {
+        s.stream(&h, json!({"event":"close","id":stream})).unwrap();
+    }
+    let event =
+        |name: &str| json!({"id":"transfers","session":"tester","path":"/transfers","event":name});
+    let mut ids = vec![];
+    let mut pages = 0;
+    loop {
+        let frame = s
+            .ws(&h, event(if pages == 0 { "open" } else { "poll" }))
+            .unwrap();
+        if frame["frames"].is_null() {
+            break;
+        }
+        assert!(frame.to_string().len() < 4 << 20);
+        let data = STANDARD
+            .decode(frame["frames"][0]["data"].as_str().unwrap())
+            .unwrap();
+        let message: Value = serde_json::from_slice(&data).unwrap();
+        assert_eq!(
+            message["type"],
+            if pages == 0 { "snapshot" } else { "changed" }
+        );
+        for task in message["tasks"].as_array().unwrap() {
+            assert_eq!(task["pathCount"], 300);
+            assert_eq!(task["totalItems"], 300);
+            assert_eq!(task["paths"].as_array().unwrap().len(), 1);
+            ids.push(task["id"].clone());
+        }
+        pages += 1;
+    }
+    assert!(pages > 1);
+    assert_eq!(ids.len(), 325);
+    s.controls(&h, "tester", "POST", &["cancel"], &json!({"ids":ids}))
+        .unwrap();
+    assert!(s.tasks.iter().all(|t| t.view["state"] == "canceled"));
+    s.controls(&h, "tester", "DELETE", &["history"], &Value::Null)
+        .unwrap();
+    assert!(s.tasks.is_empty());
+}
+
+#[test]
+fn local_move_merges_paged_directories_by_renaming_whole_children() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let id = open(&h, &mut s);
+    h.page_size.set(1);
+    h.files.borrow_mut().extend([
+        ("priv/src".into(), None),
+        ("priv/src/a".into(), None),
+        ("priv/src/a/sub".into(), Some(vec![1])),
+        ("priv/src/b".into(), Some(vec![2])),
+        ("priv/src/c".into(), Some(vec![3])),
+        ("priv/dst".into(), None),
+        ("priv/dst/src".into(), None),
+        ("priv/dst/src/keep".into(), Some(vec![4])),
+    ]);
+    let req = request(
+        "POST",
+        &format!("/sessions/{id}/files/transfer"),
+        json!({"sourceSessionId":id,"destination":"/dst","paths":["/src"],"move":true}),
+    );
+    s.http(&h, req).unwrap();
+    while s.advance(&h) {}
+    assert_eq!(s.tasks[0].view["state"], "completed");
+    assert_eq!(s.tasks[0].view["method"], "local");
+    assert_eq!(h.renames.get(), 3);
+    assert_eq!(h.relay_writes.get(), 0);
+    assert!(!h.files.borrow().contains_key("priv/src"));
+    for (path, byte) in [("a/sub", 1), ("b", 2), ("c", 3), ("keep", 4)] {
+        assert_eq!(
+            h.files.borrow()[&format!("priv/dst/src/{path}")],
+            Some(vec![byte])
+        );
+    }
+}
+
+#[test]
+fn local_move_only_uses_remote_copy_after_confirmed_rename_rejection() {
+    for (code, expected) in [
+        ("WORKSPACE_ATOMIC_SAVE_UNAVAILABLE", "completed"),
+        ("WORKSPACE_TRANSFER_UNKNOWN", "unknown"),
+        ("WORKSPACE_PERMISSION_DENIED", "failed"),
+    ] {
+        let h = Fixture::default();
+        let mut s = State::default();
+        let id = open(&h, &mut s);
+        h.files
+            .borrow_mut()
+            .insert("priv/source".into(), Some(vec![5]));
+        h.rename_issue.set(Some(code));
+        h.direct_mode.set("copy");
+        let req = request(
+            "POST",
+            &format!("/sessions/{id}/files/transfer"),
+            json!({"sourceSessionId":id,"destination":"/dst","paths":["/source"],"move":true}),
+        );
+        s.http(&h, req).unwrap();
+        for _ in 0..6 {
+            s.advance(&h);
+        }
+        assert_eq!(s.tasks[0].view["state"], expected);
+        assert_eq!(h.relay_writes.get(), 0);
+        if expected == "completed" {
+            assert_eq!(s.tasks[0].view["method"], "local");
+            assert_eq!(h.files.borrow()["priv/dst/source"], Some(vec![5]));
+            assert!(!h.files.borrow().contains_key("priv/source"));
+        } else {
+            assert_eq!(h.polls.get(), 0);
+            assert_eq!(h.files.borrow()["priv/source"], Some(vec![5]));
+            assert!(!h.files.borrow().contains_key("priv/dst/source"));
+        }
+    }
+}
+
+#[test]
+fn paged_directory_and_recursive_move_include_last_page() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let a = open(&h, &mut s);
+    let b = open(&h, &mut s);
+    let dest = s.sessions.get_mut(&b).unwrap();
+    dest.handle = "other".into();
+    dest.identity = "other".into();
+    h.page_size.set(1);
+    h.files.borrow_mut().extend([
+        ("priv/src".into(), None),
+        ("priv/src/a".into(), Some(vec![1])),
+        ("priv/src/b".into(), Some(vec![2])),
+        ("priv/src/c".into(), Some(vec![3])),
+        ("other/dst".into(), None),
+    ]);
+    let mut get = request("GET", &format!("/sessions/{a}/directory"), Value::Null);
+    get.query = BTreeMap::from([
+        ("path".into(), "/src".into()),
+        ("offset".into(), "1".into()),
+    ]);
+    let result = s.http(&h, get).unwrap();
+    assert_eq!(result["body"]["entries"][0]["name"], "b");
+    assert_eq!(result["body"]["truncated"], true);
+    s.http(
+        &h,
+        request(
+            "POST",
+            &format!("/sessions/{b}/files/transfer"),
+            json!({"sourceSessionId":a,"destination":"/dst","paths":["/src"],"move":true}),
+        ),
+    )
+    .unwrap();
+    for _ in 0..32 {
+        if s.tasks[0].done() {
+            break;
+        }
+        s.advance(&h);
+    }
+    assert_eq!(s.tasks[0].view["state"], "completed");
+    assert_eq!(s.tasks[0].view["fallback"], true);
+    assert_eq!(s.tasks[0].view["completedItems"], 4);
+    assert_eq!(h.files.borrow()["other/dst/src/c"], Some(vec![3]));
+    assert!(!h.files.borrow().contains_key("priv/src"));
+}
+
+#[test]
+fn routed_targets_use_sftp_and_links_keep_their_original_target() {
+    for link in [false, true] {
+        let h = Fixture::default();
+        let mut s = State::default();
+        let src = open(&h, &mut s);
+        let id = open(&h, &mut s);
+        let dst = s.sessions.get_mut(&id).unwrap();
+        dst.identity = "other".into();
+        dst.handle = "other".into();
+        dst.routed = !link;
+        h.direct_mode.set("copy");
+        if link {
+            h.links
+                .borrow_mut()
+                .insert("priv/file".into(), "../missing".into());
+        } else {
+            h.files
+                .borrow_mut()
+                .insert("priv/file".into(), Some(vec![6]));
+        }
+        let result=s.http(&h,request("POST",&format!("/sessions/{id}/files/transfer"),json!({
+            "sourceSessionId":src,"destination":"/dst","paths":["/file"],"method":"scp","move":true
+        }))).unwrap();
+        assert!(result["body"].get("method").is_none());
+        for _ in 0..3 {
+            s.advance(&h);
+        }
+        assert_eq!(s.tasks[0].view["state"], "completed");
+        assert_eq!(s.tasks[0].view["method"], "sftp");
+        assert_eq!(h.polls.get(), 0);
+        if link {
+            assert_eq!(h.links.borrow()["other/dst/file"], "../missing");
+            assert_eq!(h.relay_writes.get(), 0);
+            assert_eq!(h.links.borrow().len(), 1);
+        } else {
+            assert_eq!(h.files.borrow()["other/dst/file"], Some(vec![6]));
+            assert_eq!(s.tasks[0].view["fallback"], true);
+        }
+    }
+}
+
+#[test]
+fn archive_collects_large_manifest_in_pages_and_yields_between_polls() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let id = open(&h, &mut s);
+    let paths: Vec<_> = (0..1100)
+        .map(|n| format!("/src/{n}/{}", "x".repeat(3850)))
+        .collect();
+    let body =
+        json!({"paths":paths,"format":"zip","password":"example-only","destination":"/dst/b.zip"});
+    assert!(body.to_string().len() > 4 << 20);
+    let result = s
+        .http(
+            &h,
+            request("POST", &format!("/sessions/{id}/files/compress"), body),
+        )
+        .unwrap();
+    assert_eq!(result["body"]["pathCount"], 1100);
+    assert!(!result.to_string().contains("example-only"));
+    for _ in 0..40 {
+        s.advance(&h);
+        if h.polls.get() > 0 {
+            break;
+        }
+    }
+    assert!(h.archive_batches.get() > 1);
+    assert_eq!(h.archive_items.get(), 1100);
+    assert_eq!(s.tasks[0].view["state"], "transferring");
+    assert_eq!(s.tasks[0].view["bytes"], 11);
+    assert_eq!(h.archive_closes.get(), 0);
+    s.advance(&h);
+    assert_eq!(s.tasks[0].view["state"], "completed");
+    assert_eq!(h.archive_closes.get(), 1);
+    assert!(!s.tasks[0].view.to_string().contains("example-only"));
+}
+
+#[test]
+fn archive_cancel_keeps_the_same_job_until_cleanup_is_confirmed() {
+    for (mode, expected) in [
+        ("closed", "canceled"),
+        ("partial", "canceled"),
+        ("finished", "completed"),
+        ("unknown", "unknown"),
+        ("disconnect", "unknown"),
+    ] {
+        let h = Fixture::default();
+        let mut s = State::default();
+        let session = open(&h, &mut s);
+        let task = s
+            .http(
+                &h,
+                request(
+                    "POST",
+                    &format!("/sessions/{session}/files/compress"),
+                    json!({"paths":["/src/a","/src/b"],"format":"zip","destination":"/dst/b.zip"}),
+                ),
+            )
+            .unwrap();
+        let id = text(&task["body"]["id"]).unwrap();
+        s.advance(&h);
+        h.archive_mode.set("pending");
+        s.cancel(&h, "tester", id, false).unwrap();
+        assert_eq!(s.tasks[0].view["state"], "canceling");
+        s.tick(&h);
+        assert_eq!(s.tasks[0].view["state"], "canceling");
+        assert_eq!(h.archive_closes.get(), 2);
+        if mode == "disconnect" {
+            s.http(
+                &h,
+                request("DELETE", &format!("/sessions/{session}"), json!({})),
+            )
+            .unwrap();
+        } else {
+            h.archive_mode.set(mode);
+            s.tick(&h);
+        }
+        assert_eq!(s.tasks[0].view["state"], expected);
+        if expected == "canceled" {
+            assert_eq!(
+                s.tasks[0].view["completedItems"],
+                usize::from(mode == "partial")
+            );
+        }
+        assert_eq!(s.tasks[0].view["retryable"], false);
+        assert!(s.tasks[0].done());
+        s.cancel(&h, "tester", id, false).unwrap();
+        s.tick(&h);
+        assert_eq!(h.archive_closes.get(), 3);
+        assert_eq!(h.archive_batches.get(), 1);
+        assert_eq!(h.polls.get(), 0);
+    }
+}
+
+#[test]
+fn archive_cancel_distinguishes_success_uncertainty_and_missing_tools() {
+    for (mode, expected) in [
+        ("closed", "canceled"),
+        ("unknown", "unknown"),
+        ("finished", "completed"),
+        ("missing", "failed"),
+    ] {
+        let h = Fixture::default();
+        h.archive_mode.set(mode);
+        let mut s = State::default();
+        let session = open(&h, &mut s);
+        let body = json!({"paths":["/src/a"],"format":"zip","destination":"/dst/b.zip"});
+        let response = s
+            .http(
+                &h,
+                request("POST", &format!("/sessions/{session}/files/compress"), body),
+            )
+            .unwrap();
+        s.advance(&h);
+        let outcome = s.cancel(&h, "tester", text(&response["body"]["id"]).unwrap(), false);
+        assert_eq!(outcome.is_err(), mode == "unknown");
+        assert_eq!(s.tasks[0].view["state"], expected);
+        assert_eq!(h.archive_closes.get(), u32::from(mode != "missing"));
+        if mode == "missing" {
+            assert_eq!(
+                s.tasks[0].view["error"]["code"],
+                "REMOTE_TOOLS_ARCHIVE_TOOL_MISSING"
+            );
+        }
+        assert_eq!(h.relay_writes.get(), 0);
+        assert_eq!(h.polls.get(), 0);
+    }
+}
+
+#[test]
+fn sessions_allow_parallel_tabs_and_reconnect_for_two_minutes() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let mut last = String::new();
+    for _ in 0..65 {
+        last = open(&h, &mut s);
+    }
+    let event = |name: &str, id: &str| json!({"id":id,"event":name,"session":"tester","path":"/file-session","code":1006,"query":{"sessionId":last}});
+    s.ws(&h, event("open", "first")).unwrap();
+    let start = now();
+    s.ws(&h, event("close", "first")).unwrap();
+    assert!(s.sessions[&last].expires >= start + 120000);
+    assert_eq!(s.ws(&h, event("open", "second")).unwrap(), json!({}));
+    assert_eq!(s.sessions[&last].socket.as_deref(), Some("second"));
+    s.ws(&h, event("close", "second")).unwrap();
+    s.sessions.get_mut(&last).unwrap().expires = now();
+    s.tick(&h);
+    assert!(!s.sessions.contains_key(&last));
+    assert_eq!(h.closed.get(), 1);
+}
+
+#[test]
+fn stop_reclaims_a_paused_relay_or_a_late_direct_stage_before_disconnect() {
+    for method in ["sftp", "scp"] {
+        let h = Fixture::default();
+        let mut state = State::default();
+        h.direct_mode.set("late");
+        queue_move(&h, &mut state, method);
+        let source = vec![9; stream::CHUNK as usize + 1];
+        h.files
+            .borrow_mut()
+            .insert("priv/file".into(), Some(source.clone()));
+        state.advance(&h);
+        assert!(!state.tasks[0].done());
+        h.stopping.set(true);
+        state.stop(&h);
+        assert_eq!(h.stage_closes.get(), 1);
+        assert_eq!(h.closed.get(), 2);
+        assert!(h.direct_job.borrow().is_none());
+        assert_eq!(h.files.borrow()["priv/file"], Some(source));
+        assert_eq!(h.files.borrow().len(), 2);
+        assert_eq!(h.renames.get(), 0);
+    }
+}
+
+#[test]
+fn canceled_tick_cleans_the_partial_write_and_preserves_the_next_job() {
+    let h = Fixture::default();
+    let mut state = State::default();
+    let first = queue_move(&h, &mut state, "sftp");
+    let second = queue_move(&h, &mut state, "sftp");
+    h.canceled.set(true);
+    state.tick(&h);
+    assert!(state.tasks.iter().all(|t| t.view["state"] == "queued"));
+    h.canceled.set(false);
+    h.cancel_on_write.set(true);
+    state.tick(&h);
+    assert_eq!(h.stage_closes.get(), 1);
+    assert_eq!(h.files.borrow().len(), 2);
+    assert_eq!(state.tasks[1].id(), first);
+    assert!(state.tasks[1].done());
+    assert_eq!(state.tasks[0].id(), second);
+    assert_eq!(state.tasks[0].view["state"], "queued");
+    h.canceled.set(false);
+    while state.advance(&h) {}
+    assert_eq!(state.tasks[0].view["state"], "completed");
+    assert_eq!(
+        h.files.borrow()["other/dst/file"],
+        Some(b"archive".to_vec())
+    );
+}

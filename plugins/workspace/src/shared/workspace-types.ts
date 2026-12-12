@@ -40,14 +40,17 @@ export const SessionSchema = z.object({
 	presentation: WorkspaceSessionPresentationSchema.optional(),
 });
 
-export const SessionListResponseSchema = z.object({ items: z.array(SessionSchema) });
+export const SessionListResponseSchema = z.object({ items: z.array(SessionSchema).max(64) });
 
 export type SessionInfo = z.infer<typeof SessionSchema>;
 
 export const SessionRenameSchema = z.object({ name: z.string().trim().min(1).max(160) });
 
 export const SessionHistoryPageSchema = z.strictObject({
-	data: z.string(),
+	data: z
+		.string()
+		.max(256 * 1024)
+		.refine((text) => new TextEncoder().encode(text).length <= 256 * 1024),
 	before: z.number().int().nonnegative().nullable(),
 	truncated: z.boolean(),
 });

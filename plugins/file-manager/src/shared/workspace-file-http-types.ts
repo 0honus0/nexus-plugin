@@ -1,7 +1,11 @@
 import { z } from 'zod';
-import { RemotePathSchema } from './workspace-file-types';
+import { DirectorySchema, RemotePathSchema } from './workspace-file-types';
 
 export const FilePathQuerySchema = z.object({ path: RemotePathSchema });
+
+export const DirectoryPageSchema = DirectorySchema.extend({ truncated: z.boolean() }).refine(
+	({ truncated, entries }) => !truncated || entries.length > 0,
+);
 
 export const FileMutationSchema = z.discriminatedUnion('operation', [
 	z.strictObject({ operation: z.enum(['mkdir', 'file']), path: RemotePathSchema }),

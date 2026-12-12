@@ -19,6 +19,7 @@
 	import { canCancelTransfer, isTransferFinished, type TransferTask } from '../../shared/workspace-transfer-types';
 	import type { FileManagerI18n } from '../file-manager-i18n';
 	import TransferCancelAction from './TransferCancelAction.vue';
+	import { transferLabel } from './transfer-presentation';
 	import { transferDisplayState, transferReadout } from './transfer-view';
 
 	const props = defineProps<{
@@ -30,6 +31,7 @@
 	}>();
 	const emit = defineEmits<{ details: [trigger: HTMLElement]; cancel: [tasks: TransferTask[]]; conflict: [] }>();
 	const { t, n } = props.i18n;
+	const label = computed(() => transferLabel(props.task, props.i18n));
 	const kindId = useId();
 	const summaryId = useId();
 	const resultId = useId();
@@ -80,14 +82,14 @@
 			v-if="readout.progressing"
 			class="workspace-transfer-card-progress"
 			:value="readout.percent"
-			:label="t('transferCenter.progress', { name: task.label })"
+			:label="t('transferCenter.progress', { name: label })"
 			:data-indeterminate="readout.percent === undefined || undefined"
 		/>
 		<div class="workspace-transfer-card-content" :data-finished="finished || undefined">
 			<button
 				class="workspace-transfer-open"
 				type="button"
-				:aria-label="task.label"
+				:aria-label="label"
 				:aria-describedby="kindId + ' ' + summaryId + (finished ? ' ' + resultId : '')"
 				@click="emit('details', $event.currentTarget as HTMLElement)"
 			>
@@ -95,7 +97,7 @@
 				<span class="workspace-transfer-card-icon" :data-ui-tooltip="kind" aria-hidden="true">
 					<component :is="kindIcons[task.kind]" :size="18" :stroke-width="1.8" />
 				</span>
-				<bdi class="workspace-transfer-card-name">{{ task.label }}</bdi>
+				<bdi class="workspace-transfer-card-name">{{ label }}</bdi>
 				<span
 					v-if="finished"
 					:id="resultId"
@@ -153,7 +155,7 @@
 					appearance="ghost"
 					icon-only
 					:aria-label="t('transferCenter.cancel')"
-					:aria-description="task.label"
+					:aria-description="label"
 				>
 					<X :size="15" aria-hidden="true" />
 				</UiButton>

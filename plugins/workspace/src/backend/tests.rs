@@ -1,0 +1,797 @@
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use sessions::{ok, string, State, Terminal, SSH, TOOLS};
+use std::cell::{Cell, RefCell};
+use std::ffi::CStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+const CONNECTION: &str = "80b909a6-ec8a-4f6d-af07-a6c29f156b10";
+const CREDENTIAL: &str = "528d8b3f-5e61-4c4a-939a-ea7241085195";
+const PIN: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const HANDLE: &str = "fixture-private";
+
+#[derive(Default)]
+struct Local {
+    output: RefCell<Vec<u8>>,
+    input: RefCell<String>,
+    closed: Cell<usize>,
+    resizes: RefCell<Vec<Value>>,
+    cancel_after_resize: Cell<bool>,
+    resize_failed: Cell<bool>,
+    changed: Cell<bool>,
+    revision: Cell<u32>,
+    cancelled: Cell<bool>,
+    disconnected: Cell<bool>,
+    pending: Cell<bool>,
+    status_closed: Cell<usize>,
+    state: RefCell<Value>,
+}
+
+impl Host for Local {
+    fn get(&self, _: &str) -> Reply {
+        panic!("unexpected storage read")
+    }
+    fn set(&self, _: &str, _: &Value) -> Result<(), Problem> {
+        panic!("unexpected storage write")
+    }
+    fn uuid(&self) -> Result<String, Problem> {
+        static ID: AtomicU64 = AtomicU64::new(1);
+        Ok(format!(
+            "eeeeeeee-1234-4555-bbbb-{:012}",
+            ID.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+    fn invoke(&self, method: &CStr, input: Value) -> Reply {
+        match method.to_bytes() {
+            b"request.cancelled" => return Ok(json!({"cancelled":self.cancelled.get()})),
+            b"state.publish" => {
+                self.state.replace(input["state"].clone());
+                assert!(!input.to_string().contains(HANDLE));
+                return Ok(json!({}));
+            }
+            b"plugin.call" => {}
+            _ => panic!("unexpected method {method:?}"),
+        }
+        let body = &input["input"];
+        let response = match (string(&input["pluginId"]), string(&input["method"])) {
+            (SSH, "shell.poll") => {
+                json!({"data":STANDARD.encode(self.output.take()),"done":self.disconnected.get()})
+            }
+            (SSH, "shell.input") => {
+                let data = STANDARD.decode(string(&body["data"])).unwrap();
+                self.input
+                    .borrow_mut()
+                    .push_str(std::str::from_utf8(&data).unwrap());
+                json!({})
+            }
+            (SSH, "shell.resize") => {
+                self.resizes.borrow_mut().push(body.clone());
+                if self.cancel_after_resize.get() {
+                    self.cancelled.set(true);
+                }
+                if self.resize_failed.get() {
+                    return Ok(json!({"status":502}));
+                }
+                json!({})
+            }
+            (SSH, "ssh.close") => {
+                self.closed.set(self.closed.get() + 1);
+                json!({})
+            }
+            (SSH, "ssh.state") => {
+                json!({"latencyMs":12,"state":if self.disconnected.get() {"closed"} else {"connected"}})
+            }
+            (TOOLS, "status.close") => {
+                assert_eq!(body["handle"], HANDLE);
+                self.status_closed.set(self.status_closed.get() + 1);
+                json!({})
+            }
+            (TOOLS, "status.poll") => {
+                if self.pending.replace(false) {
+                    return Ok(json!({"status":202}));
+                }
+                json!({"timestamp":123,"cpuPercent":23,"handle":HANDLE})
+            }
+            (TOOLS, "sftp.stat") => json!({"kind":"directory"}),
+            _ => panic!("unknown RPC: {input:?}"),
+        };
+        Ok(ok(response))
+    }
+}
+
+// Model the host RPC outside the workspace call. Local::invoke deliberately
+// rejects any synchronous connections or credentials lookup.
+fn complete(host: &Local, plan: Value) -> Value {
+    assert_eq!(plan["rpc"]["pluginId"], "@nexus-terminal/connections");
+    assert_eq!(plan["rpc"]["method"], "dial");
+    assert_eq!(
+        plan["discard"],
+        json!({"pluginId":SSH,"method":"ssh.close"})
+    );
+    let input = &plan["rpc"]["input"];
+    assert_eq!(input["id"], CONNECTION);
+    assert_eq!(input["terminal"]["term"], "xterm-256color");
+    if plan["state"]["kind"] == "create" {
+        assert_eq!(
+            input["terminal"],
+            json!({"term":"xterm-256color","cols":80,"rows":24})
+        );
+    }
+    let expected = &input["expected"];
+    let reply = if input["hostKeyFingerprint"] != PIN && input["previousFingerprint"] != PIN {
+        json!({"status":409,"body":{"code":"CONNECTIONS_TARGET_HOST_KEY_CONFIRM","fingerprint":PIN,"private":HANDLE}})
+    } else if host.changed.get() {
+        json!({"status":409,"body":{"code":"CONNECTIONS_TARGET_CHANGED"}})
+    } else if expected["manual"] == false && expected["credentialUpdatedAt"] != host.revision.get()
+    {
+        json!({"status":409,"body":{"code":"CONNECTIONS_CREDENTIAL_CHANGED"}})
+    } else {
+        host.disconnected.set(false);
+        ok(
+            json!({"shell":"fixture-shell","connectionId":CONNECTION,"name":"fixture","route":null,"host":"fixture","port":22,
+            "username":"user","credentialId":CREDENTIAL,"credentialUpdatedAt":host.revision.get(),"handle":HANDLE,"fingerprint":PIN}),
+        )
+    };
+    json!({"state":plan["state"],"reply":reply})
+}
+
+fn begin(r: &mut Registry, host: &Local, path: &str, body: Value) -> Value {
+    r.http(
+        host,
+        Request {
+            method: "POST".into(),
+            path: path.into(),
+            body,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+fn request(r: &mut Registry, host: &Local, method: &str, path: &str, body: Value) -> Reply {
+    let req = Request {
+        method: method.into(),
+        path: path.into(),
+        body,
+        ..Default::default()
+    };
+    let response = r.http(host, req).and_then(|value| {
+        if value.get("rpc").is_some() {
+            r.resume(host, complete(host, value))
+        } else {
+            Ok(value)
+        }
+    });
+    r.flush(host);
+    response
+}
+
+fn create(r: &mut Registry, h: &Local) -> Result<String, Problem> {
+    let reply = request(
+        r,
+        h,
+        "POST",
+        "/sessions",
+        json!({"connectionId":CONNECTION,"hostKeyFingerprint":PIN}),
+    )?;
+    assert_eq!(reply["body"]["result"]["state"], "created");
+    Ok(string(&reply["body"]["result"]["session"]["id"]).to_owned())
+}
+
+fn frame(response: &Value) -> Value {
+    serde_json::from_slice(
+        &STANDARD
+            .decode(string(&response["frames"][0]["data"]))
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn open(r: &mut Registry, h: &Local, id: &str, ws: &str, resume: bool) -> Value {
+    let response=r.socket(h,json!({"id":ws,"event":"open","path":"/terminal","query":{"sessionId":id,"resume":if resume {"1"} else {"0"}}})).unwrap();
+    r.flush(h);
+    response
+}
+
+fn send(r: &mut Registry, h: &Local, body: Value) -> Value {
+    r.socket(
+        h,
+        json!({"id":"ws","event":"message","data":STANDARD.encode(body.to_string())}),
+    )
+    .unwrap()
+}
+
+fn poll(r: &mut Registry, h: &Local, ws: &str) -> Value {
+    r.socket(h, json!({"id":ws,"event":"poll"})).unwrap()
+}
+
+fn capture(reply: Value) -> Vec<u8> {
+    let response = streams::event(json!({"id":reply["stream"],"event":"read"})).unwrap();
+    assert_eq!(response["done"], true);
+    STANDARD.decode(string(&response["data"])).unwrap()
+}
+
+#[test]
+fn trust_suspend_and_history() {
+    let h = Local::default();
+    let mut r = Registry::default();
+    let reply = request(
+        &mut r,
+        &h,
+        "POST",
+        "/sessions",
+        json!({"connectionId":CONNECTION}),
+    )
+    .unwrap();
+    assert_eq!(
+        reply["body"]["result"],
+        json!({"state":"confirm-host","fingerprint":PIN})
+    );
+    assert!(r.items.is_empty());
+    let id = create(&mut r, &h).unwrap();
+    let path = |x: &str| format!("/sessions/{id}/{x}");
+    assert_eq!(frame(&open(&mut r, &h, &id, "ws", false))["cols"], 80);
+    assert_eq!(open(&mut r, &h, &id, "other", false)["close"], 1008);
+    let attachment = h.state.borrow()["items"][0]["attachmentId"].clone();
+    assert!(valid_id(string(&attachment)));
+    send(
+        &mut r,
+        &h,
+        json!({"type":"resize","cols":142,"rows":44,"generation":0}),
+    );
+    assert_eq!(r.items[&id].cols, 142);
+    send(
+        &mut r,
+        &h,
+        json!({"type":"input","data":"你好","generation":0}),
+    );
+    assert_eq!(h.input.take(), "你好");
+    assert_eq!(
+        frame(&send(&mut r, &h, json!({"type":"latency","probe":2})))["sshMs"],
+        12
+    );
+    let data = "start\r\n中".as_bytes();
+    for (raw, want) in [(&data[..8], "start\r\n"), (&data[8..], "中")] {
+        h.output.replace(raw.to_vec());
+        let response = poll(&mut r, &h, "ws");
+        assert_eq!(response["frames"][0]["data"], STANDARD.encode(want));
+        assert_eq!(response["frames"][0]["binary"], true);
+    }
+    let mark = request(
+        &mut r,
+        &h,
+        "PATCH",
+        &path("mark"),
+        json!({"attachmentId":attachment,"marked":true}),
+    )
+    .unwrap();
+    let log = string(&mark["body"]["outputLogId"]);
+    assert!(valid_id(log));
+    let start = Instant::now();
+    r.socket(&h, json!({"event":"close","id":"ws","code":4000}))
+        .unwrap();
+    let s = r.items.get_mut(&id).unwrap();
+    assert_eq!(s.info.state, State::Disconnected);
+    assert!(s.deadline.unwrap() >= start + Duration::from_secs(120));
+    s.deadline = Some(start);
+    r.tick(&h);
+    assert_eq!(r.items[&id].info.state, State::Suspended);
+    assert_eq!(h.closed.get(), 0);
+    h.output.replace(b"\x1b[31mafter-detach\x1b[0m".to_vec());
+    r.tick(&h);
+    let log_request = |method: &str, name: &str| Request {
+        method: method.into(),
+        path: path(name),
+        query: [("logId".into(), log.into())].into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        r.http(&h, log_request("GET", "history")).unwrap()["body"]["data"],
+        "start\n中after-detach"
+    );
+    let raw = capture(r.http(&h, log_request("GET", "history/export")).unwrap());
+    assert_eq!(raw, "start\r\n中\x1b[31mafter-detach\x1b[0m".as_bytes());
+    assert_eq!(open(&mut r, &h, &id, "other", false)["close"], 1008);
+    assert!(string(&frame(&open(&mut r, &h, &id, "new", true))["data"])
+        .ends_with("after-detach\x1b[0m"));
+    let previous = json!({"attachmentId":attachment});
+    assert_eq!(
+        request(&mut r, &h, "POST", &path("release"), previous),
+        Err(Problem(409, "WORKSPACE_SESSION_BUSY"))
+    );
+    assert!(r.http(&h, log_request("DELETE", "suspended")).is_err());
+    let release = json!({"attachmentId":r.items[&id].info.attachment_id,"presentation":{"compact":{"sizes":{"terminal":0.5},"scales":{}}}});
+    for _ in 0..2 {
+        assert_eq!(
+            request(&mut r, &h, "POST", &path("release"), release.clone()).unwrap()["status"],
+            204
+        );
+        assert_eq!(r.items[&id].info.state, State::Suspended);
+    }
+    assert_eq!(
+        request(
+            &mut r,
+            &h,
+            "PATCH",
+            &path("suspended"),
+            json!({"logId":log,"name":" saved "})
+        )
+        .unwrap()["body"]["name"],
+        "saved"
+    );
+    assert_eq!(
+        r.http(&h, log_request("DELETE", "suspended")).unwrap()["status"],
+        204
+    );
+    assert_eq!(h.closed.get(), 1);
+    assert!(r.items.is_empty());
+}
+
+#[test]
+fn status_detach_and_suspend_cancel_pending_samples() {
+    let h = Local::default();
+    let mut r = Registry::default();
+    let id = create(&mut r, &h).unwrap();
+    open(&mut r, &h, &id, "ws", false);
+    for socket in ["status-a", "status-b"] {
+        r.socket(
+            &h,
+            json!({"id":socket,"event":"open","path":"/status","query":{"sessionId":id}}),
+        )
+        .unwrap();
+        h.pending.set(true);
+        assert_eq!(poll(&mut r, &h, socket), json!({}));
+        if socket == "status-a" {
+            r.socket(&h, json!({"id":socket,"event":"close"})).unwrap();
+            assert_eq!(h.status_closed.get(), 1);
+        } else {
+            r.items.get_mut(&id).unwrap().info.marked_for_suspend = true;
+            r.release(&h, &id);
+            assert_eq!(h.status_closed.get(), 2);
+        }
+        assert!(r.items[&id].next_status.is_none());
+        assert_eq!(h.closed.get(), 0);
+    }
+}
+
+#[test]
+fn reconnect_generation_status_and_cleanup() {
+    let h = Local::default();
+    let mut r = Registry::default();
+    let id = create(&mut r, &h).unwrap();
+    open(&mut r, &h, &id, "ws", false);
+    r.socket(
+        &h,
+        json!({"id":"status","event":"open","path":"/status","query":{"sessionId":id}}),
+    )
+    .unwrap();
+    h.pending.set(true);
+    assert_eq!(poll(&mut r, &h, "status"), json!({}));
+    r.items.get_mut(&id).unwrap().next_status = None;
+    assert_eq!(
+        frame(&poll(&mut r, &h, "status"))["sample"],
+        json!({"timestamp":123,"cpuPercent":23})
+    );
+    assert_eq!(poll(&mut r, &h, "status"), json!({}));
+    h.disconnected.set(true);
+    assert_eq!(frame(&poll(&mut r, &h, "ws"))["type"], "ssh-lost");
+    h.revision.set(1);
+    let reconnect = |r: &mut Registry, manual: bool| {
+        request(
+            r,
+            &h,
+            "POST",
+            &format!("/sessions/{id}/reconnect"),
+            json!({"manual":manual}),
+        )
+    };
+    assert_eq!(
+        reconnect(&mut r, false),
+        Err(Problem(409, "WORKSPACE_RECONNECT_CREDENTIAL_CHANGED"))
+    );
+    h.changed.set(true);
+    assert_eq!(
+        reconnect(&mut r, true),
+        Err(Problem(409, "WORKSPACE_RECONNECT_TARGET_CHANGED"))
+    );
+    h.changed.set(false);
+    assert_eq!(
+        reconnect(&mut r, true).unwrap()["body"]["result"]["state"],
+        "reconnected"
+    );
+    assert_eq!(frame(&poll(&mut r, &h, "ws"))["generation"], 1);
+    send(
+        &mut r,
+        &h,
+        json!({"type":"input","generation":0,"data":"stale"}),
+    );
+    assert!(h.input.take().is_empty());
+    assert_eq!(r.items[&id].info.terminal, Terminal::Running);
+    r.socket(&h, json!({"event":"close","id":"ws","code":1000}))
+        .unwrap();
+    assert!(r.items.is_empty());
+    assert_eq!(h.closed.get(), 2);
+    h.cancelled.set(true);
+    assert!(create(&mut r, &h).is_err());
+    assert_eq!(h.closed.get(), 3);
+    assert!(r.items.is_empty());
+    h.cancelled.set(false);
+    create(&mut r, &h).unwrap();
+    r.stop(&h);
+    assert_eq!(h.closed.get(), 4);
+}
+
+#[test]
+fn full_registry_allows_reattachment_and_releases_expired_sessions() {
+    let mut r = Registry::default();
+    let h = Local::default();
+    let id = create(&mut r, &h).unwrap();
+    open(&mut r, &h, &id, "ws", false);
+    for _ in 1..64 {
+        create(&mut r, &h).unwrap();
+    }
+    r.socket(&h, json!({"id":"ws","event":"close","code":1006}))
+        .unwrap();
+    assert_eq!(
+        create(&mut r, &h),
+        Err(Problem(409, "WORKSPACE_SESSION_LIMIT"))
+    );
+    h.output.replace(b"held".to_vec());
+    let s = r.items.get_mut(&id).unwrap();
+    s.poll(&h, &mut r.dirty);
+    assert_eq!(frame(&open(&mut r, &h, &id, "ws", false))["data"], "held");
+    assert!(r.items[&id].deadline.is_none());
+    r.socket(&h, json!({"id":"ws","event":"close","code":1006}))
+        .unwrap();
+    r.items.get_mut(&id).unwrap().deadline = Some(Instant::now());
+    r.tick(&h);
+    assert_eq!(h.closed.get(), 1);
+    assert_eq!(r.items.len(), 63);
+    assert!(!r.items.contains_key(&id));
+    create(&mut r, &h).unwrap();
+    r.stop(&h);
+}
+
+#[test]
+fn utf8_pages_and_replay_control_sequences() {
+    use history::History;
+    let mut log = History::default();
+    let text = "中文\r\n".repeat(600000);
+    log.append(&text, true);
+    let mut before = None;
+    let mut total = 0;
+    loop {
+        let page = log.page(before);
+        let data = string(&page["data"]);
+        assert!(!data.contains('\u{fffd}'));
+        assert_eq!(page["truncated"], false);
+        total += data.len();
+        let Some(cursor) = page["before"].as_u64() else {
+            break;
+        };
+        assert!((cursor as usize) < before.unwrap_or(usize::MAX));
+        before = Some(cursor as usize);
+    }
+    assert_eq!(total, text.replace('\r', "").len());
+    for marked in [false, true] {
+        let mut log = History::default();
+        log.append("\x1b[?1049h\x1b[?2004h\x1b[3", marked);
+        log.append(&("1m".to_owned() + &"a".repeat((128 << 10) - 2)), marked);
+        assert!(log.replay().starts_with("\x1b[?1049h\x1b[?2004haaa"));
+        log.append("\x1b[?1049l\x1b[?2004l\x1b]0;hidden-title\x07", marked);
+        log.append(&"中".repeat((128 << 10) / 3), marked);
+        let output = log.replay();
+        assert!(output.starts_with("\x1b[?1049l\x1b[?2004l中"));
+        assert!(!output.contains("hidden-title"));
+    }
+}
+
+#[test]
+fn large_export_holds_immutable_chunks_while_live_output_rolls() {
+    let h = Local::default();
+    let mut history = history::History::default();
+    let block = "x".repeat(64 << 10);
+    history.append("中", true);
+    assert_eq!(history.len(), 3);
+    for _ in 0..1599 {
+        history.append(&block, true);
+    }
+    history.append(&block[2..], true);
+    assert_eq!(history.len(), (100 << 20) - 2);
+    history.append("xx", true);
+    assert_eq!(history.len(), 100 << 20);
+    let page = history.page(None);
+    assert_eq!(string(&page["data"]).len(), 256 << 10);
+    assert_eq!(page["truncated"], true);
+    let id = history.export(&h, json!({})).unwrap()["stream"].clone();
+    history.append("late", true);
+    let cursor = page["before"].as_u64().unwrap() as usize;
+    assert_eq!(history.page(Some(cursor))["before"], cursor - (256 << 10));
+    history.unmark();
+    assert_eq!(history.len(), 128 << 10);
+    assert!(history.replay().ends_with("late"));
+    let mut total = 0;
+    loop {
+        let part = streams::event(json!({"event":"read","id":id})).unwrap();
+        let data = STANDARD.decode(string(&part["data"])).unwrap();
+        assert_eq!(data, &block.as_bytes()[..data.len()]);
+        total += data.len();
+        if part["done"] == true {
+            break;
+        }
+    }
+    assert_eq!(total, 100 << 20);
+    assert!(streams::event(json!({"event":"read","id":id})).is_err());
+}
+
+#[test]
+fn shell_directory_requires_a_fresh_prompt_and_quotes_paths() {
+    let mut r = Registry::default();
+    let h = Local::default();
+    let id = create(&mut r, &h).unwrap();
+    open(&mut r, &h, &id, "ws", false);
+    let path = format!("/sessions/{id}/terminal-directory");
+    let change = |r: &mut Registry| request(r, &h, "POST", &path, json!({"path":"/a'b"}));
+    assert!(change(&mut r).is_err());
+    let d = &mut r.items.get_mut(&id).unwrap().directory;
+    d.observe("\x1b]7;file://fixture/a%20b\x1b");
+    d.observe("\\\x1b]133;B\x07");
+    assert_eq!(
+        request(&mut r, &h, "GET", &path, Value::Null).unwrap()["body"]["path"],
+        "/a b"
+    );
+    change(&mut r).unwrap();
+    assert_eq!(h.input.take(), "cd '/a'\\''b'\r");
+    assert!(change(&mut r).is_err());
+    assert!(h.input.take().is_empty());
+}
+
+#[test]
+fn private_directory_frames_do_not_leak_into_output() {
+    let h = Local::default();
+    for prompt in ["$ ", "% ", "# "] {
+        let mut s = sessions::Session::default();
+        s.setup_prompt(&h, "Welcome\r\n");
+        assert!(h.input.borrow().is_empty());
+        for _ in 0..2 {
+            s.setup_prompt(&h, &format!("\x1b[?2004h{prompt}"));
+        }
+        let hook = h.input.take();
+        assert_eq!(hook.matches('\r').count(), 1);
+        let marker = hook
+            .split_once("]777;")
+            .unwrap()
+            .1
+            .split_once(';')
+            .unwrap()
+            .0;
+        let raw = format!("hello\r\n{hook}\n\x1b]777;{marker};/home/中文\x07{prompt}");
+        let mut output = String::new();
+        for ch in raw.chars() {
+            output.push_str(&s.directory.filter(ch.to_string(), false));
+        }
+        assert_eq!(output, format!("hello\r\n{prompt}"));
+    }
+    let mut s = sessions::Session::default();
+    s.directory.input();
+    s.setup_prompt(&h, "\x1b[?2004h$ ");
+    assert!(h.input.borrow().is_empty());
+}
+
+#[test]
+fn pending_dial_yields_to_terminal_and_rechecks_capacity() {
+    let mut r = Registry::default();
+    let host = Local::default();
+    let id = create(&mut r, &host).unwrap();
+    open(&mut r, &host, &id, "ws", false);
+    let plan = begin(
+        &mut r,
+        &host,
+        "/sessions",
+        json!({"connectionId":CONNECTION,"hostKeyFingerprint":PIN}),
+    );
+    assert_eq!(
+        plan["state"],
+        json!({"kind":"create","connectionId":CONNECTION})
+    );
+    assert_eq!(r.items.len(), 1);
+    send(
+        &mut r,
+        &host,
+        json!({"type":"input","generation":0,"data":"abc"}),
+    );
+    assert_eq!(host.input.take(), "abc");
+    host.output.replace(b"live".to_vec());
+    assert_eq!(
+        poll(&mut r, &host, "ws")["frames"][0]["data"],
+        STANDARD.encode("live")
+    );
+    for _ in 1..64 {
+        create(&mut r, &host).unwrap();
+    }
+    assert_eq!(
+        r.resume(&host, complete(&host, plan)),
+        Err(Problem(409, "WORKSPACE_SESSION_LIMIT"))
+    );
+    assert_eq!(host.closed.get(), 1);
+    assert!(host.resizes.borrow().is_empty());
+    assert_eq!(r.items.len(), 64);
+}
+
+#[test]
+fn stale_reconnect_results_cannot_replace_a_new_attachment_or_a_new_attempt() {
+    let mut r = Registry::default();
+    let host = Local::default();
+    let id = create(&mut r, &host).unwrap();
+    open(&mut r, &host, &id, "ws", false);
+    host.disconnected.set(true);
+    poll(&mut r, &host, "ws");
+    let reconnect = |r: &mut Registry| {
+        let plan = begin(
+            r,
+            &host,
+            &format!("/sessions/{id}/reconnect"),
+            json!({"manual":false}),
+        );
+        assert_eq!(
+            plan["rpc"]["input"]["expected"],
+            json!({"host":"fixture","port":22,"route":null,
+            "credentialId":CREDENTIAL,"credentialUpdatedAt":0,"username":"user","manual":false})
+        );
+        assert_eq!(plan["rpc"]["input"]["previousFingerprint"], PIN);
+        complete(&host, plan)
+    };
+    let stale = reconnect(&mut r);
+    r.socket(&host, json!({"event":"close","id":"ws","code":1006}))
+        .unwrap();
+    open(&mut r, &host, &id, "new", false);
+    assert_eq!(
+        r.resume(&host, stale),
+        Err(Problem(409, "WORKSPACE_SESSION_BUSY"))
+    );
+    let older = reconnect(&mut r);
+    let latest = reconnect(&mut r);
+    assert_eq!(
+        r.resume(&host, older),
+        Err(Problem(409, "WORKSPACE_SESSION_BUSY"))
+    );
+    let mut wrong = latest;
+    wrong["reply"]["body"]["credentialUpdatedAt"] = json!(1);
+    assert_eq!(
+        r.resume(&host, wrong),
+        Err(Problem(409, "WORKSPACE_RECONNECT_CREDENTIAL_CHANGED"))
+    );
+    let mut rerouted = reconnect(&mut r);
+    rerouted["reply"]["body"]["route"] = json!({"kind":"jump","connectionIds":[CONNECTION]});
+    assert_eq!(
+        r.resume(&host, rerouted),
+        Err(Problem(409, "WORKSPACE_RECONNECT_TARGET_CHANGED"))
+    );
+    let late = reconnect(&mut r);
+    r.remove(&host, &id);
+    assert_eq!(
+        r.resume(&host, late),
+        Err(Problem(404, "WORKSPACE_SESSION_NOT_FOUND"))
+    );
+    assert!(host.resizes.borrow().is_empty());
+    assert_eq!(host.closed.get(), 6);
+    assert!(r.items.is_empty());
+}
+
+#[test]
+fn failed_resume_always_releases_its_handle() {
+    let mut r = Registry::default();
+    let host = Local::default();
+    let create = |r: &mut Registry| {
+        complete(
+            &host,
+            begin(
+                r,
+                &host,
+                "/sessions",
+                json!({"connectionId":CONNECTION,"hostKeyFingerprint":PIN}),
+            ),
+        )
+    };
+    let mut input = create(&mut r);
+    input["state"] = Value::Null;
+    assert_eq!(r.resume(&host, input), Err(INVALID));
+    let mut input = create(&mut r);
+    input["reply"]["body"]["connectionId"] = json!(CREDENTIAL);
+    assert_eq!(r.resume(&host, input), Err(FAILED));
+    let input = create(&mut r);
+    host.cancelled.set(true);
+    assert_eq!(r.resume(&host, input), Err(sessions::DISCONNECTED));
+    host.cancelled.set(false);
+    let mut input = create(&mut r);
+    input["reply"]["body"]["shell"] = Value::Null;
+    assert_eq!(r.resume(&host, input), Err(sessions::DISCONNECTED));
+    assert_eq!(host.closed.get(), 4);
+    assert!(r.items.is_empty());
+}
+
+#[test]
+fn reconnect_reconciles_the_latest_resize_before_handoff() {
+    let mut r = Registry::default();
+    let host = Local::default();
+    let id = create(&mut r, &host).unwrap();
+    open(&mut r, &host, &id, "ws", false);
+    let resize = |r: &mut Registry, cols: u32, rows: u32, generation: u32| {
+        send(
+            r,
+            &host,
+            json!({"type":"resize","cols":cols,"rows":rows,"generation":generation}),
+        );
+    };
+    resize(&mut r, 100, 40, 0);
+    assert_eq!(host.resizes.take().len(), 1);
+    host.disconnected.set(true);
+    poll(&mut r, &host, "ws");
+    let reconnect = |r: &mut Registry| {
+        begin(
+            r,
+            &host,
+            &format!("/sessions/{id}/reconnect"),
+            json!({"manual":false}),
+        )
+    };
+    let plan = reconnect(&mut r);
+    assert_eq!(
+        plan["rpc"]["input"]["terminal"],
+        json!({"term":"xterm-256color","cols":100,"rows":40})
+    );
+    resize(&mut r, 110, 42, 0);
+    resize(&mut r, 130, 48, 0);
+    resize(&mut r, 70, 10, 1);
+    assert!(host.resizes.borrow().is_empty());
+    r.resume(&host, complete(&host, plan)).unwrap();
+    assert_eq!(
+        host.resizes.take(),
+        vec![json!({"handle":HANDLE,"shell":"fixture-shell","cols":130,"rows":48})]
+    );
+    let snapshot = frame(&poll(&mut r, &host, "ws"));
+    assert_eq!(snapshot["cols"], 130);
+    assert_eq!(snapshot["rows"], 48);
+    assert_eq!(snapshot["generation"], 1);
+    host.disconnected.set(true);
+    poll(&mut r, &host, "ws");
+    let plan = reconnect(&mut r);
+    r.resume(&host, complete(&host, plan)).unwrap();
+    assert!(host.resizes.borrow().is_empty());
+}
+
+#[test]
+fn failed_or_cancelled_resize_releases_the_pending_handle() {
+    let mut r = Registry::default();
+    let host = Local::default();
+    let id = create(&mut r, &host).unwrap();
+    open(&mut r, &host, &id, "ws", false);
+    host.disconnected.set(true);
+    poll(&mut r, &host, "ws");
+    for (cancel, cols) in [(false, 100), (true, 120)] {
+        let plan = begin(
+            &mut r,
+            &host,
+            &format!("/sessions/{id}/reconnect"),
+            json!({"manual":true}),
+        );
+        send(
+            &mut r,
+            &host,
+            json!({"type":"resize","cols":cols,"rows":40,"generation":0}),
+        );
+        host.resize_failed.set(!cancel);
+        host.cancel_after_resize.set(cancel);
+        let closed = host.closed.get();
+        assert_eq!(
+            r.resume(&host, complete(&host, plan)),
+            Err(sessions::DISCONNECTED)
+        );
+        assert_eq!(host.resizes.take().len(), 1);
+        assert_eq!(host.closed.get(), closed + 1);
+        assert_eq!(r.items[&id].generation, 0);
+        assert_eq!(r.items[&id].info.terminal, Terminal::Lost);
+        assert!(r.items[&id].handle.is_empty());
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "nexus-remote-tools"
+version = "0.0.2"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[lib]
+path = "src/backend/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+nexus-plugin = { path = "../../../host/sdk/rust" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = "symbols"
+codegen-units = 1

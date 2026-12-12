@@ -1,0 +1,330 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { computed, createApp, effectScope, ref } from 'vue';
+import { WorkspaceClient } from '../src/browser/workspace-client.ts';
+import { WorkspacePreviewFile } from '../src/browser/files/workspace-preview-file.ts';
+import { previewFormat } from '../src/browser/preview-formats.ts';
+import { transferRoute } from '../src/browser/transfers/transfer-view.ts';
+import {
+	transferLabel,
+	transferPaths,
+	groupTransferTasks,
+	transferIssueReason,
+} from '../src/browser/transfers/transfer-presentation.ts';
+import { useFileOperations } from '../src/browser/files/use-file-operations.ts';
+import { treeFromDirectoryInput, treeManifest } from '../src/browser/files/transfer-tree.ts';
+import { WorkspaceFilesState, workspaceFilesStateKey } from '../src/browser/files/workspace-files-state.ts';
+import { WorkspaceTransfers, workspaceTransfersKey } from '../src/browser/transfers/workspace-transfers.ts';
+import {
+	FilePermissionsSchema,
+	FileRemoveSchema,
+	FileTransferSchema,
+	SendFilesSchema,
+} from '../src/shared/workspace-file-operation-types.ts';
+import { SendMethodSchema, TransferEventSchema } from '../src/shared/workspace-transfer-types.ts';
+import {
+	ArchiveDownloadSelectionSchema,
+	FolderUploadManifestSchema,
+	TransferCancelSchema,
+} from '../src/shared/workspace-transfer-http-types.ts';
+
+const session = randomUUID();
+const paths = Array.from({ length: 257 }, (_, i) => '/source/' + i);
+const targets = Array.from({ length: 33 }, () => ({ connectionId: randomUUID(), destination: '/target' }));
+
+test('all transfer methods preserve the selected paths and targets in the request', async (t) => {
+	const requests = [];
+	const signal = new AbortController().signal;
+	const scope = effectScope();
+	t.after(() => scope.stop());
+	const context = {
+		signal,
+		app: {
+			http: {
+				async json(path, schema, options) {
+					assert.equal(path, 'sessions/' + session + '/files/send');
+					assert.equal(options.headers['content-type'], 'application/json');
+					requests.push(SendFilesSchema.parse(JSON.parse(options.body)));
+					return schema.parse({ tasks: [] });
+				},
+			},
+			ws: { connect() {} },
+			log: { report: assert.fail },
+		},
+	};
+	const transfers = new WorkspaceTransfers(context, signal, () => {});
+	t.after(() => transfers.dispose());
+	const app = createApp({});
+	const servers = computed(() => targets.map(({ connectionId }) => ({ id: connectionId, type: 'ssh' })));
+	const shared = scope.run(() => new WorkspaceFilesState(ref([]), servers));
+	app.provide(workspaceFilesStateKey, shared);
+	app.provide(workspaceTransfersKey, transfers);
+	const files = { path: ref('/target'), entries: ref([]), mutating: ref(false) };
+	const operations = app.runWithContext(() =>
+		scope.run(() =>
+			useFileOperations(
+				{
+					context,
+
+					get() {},
+				},
+				session,
+				signal,
+				files,
+			),
+		),
+	);
+	const entries = paths.map((path) => ({ path }));
+	operations.copy(entries, 'copy');
+	assert.deepEqual(shared.clipboard.value.paths, paths);
+	assert.deepEqual(SendMethodSchema.options, ['auto', 'rsync', 'scp', 'sftp']);
+	for (const method of SendMethodSchema.options) {
+		operations.open('send', entries);
+		operations.state.method = method;
+		operations.state.targets = targets.map(({ connectionId }) => connectionId);
+		await operations.save();
+		const sent = requests.at(-1);
+		assert.deepEqual(sent, { batchId: transfers.focusedBatch.value, paths, targets, method });
+	}
+	assert.equal(requests.length, 4);
+	assert.equal(new Set(requests.map(({ batchId }) => batchId)).size, 4);
+	assert.equal(SendFilesSchema.safeParse({ ...requests[0], method: 'invalid' }).success, false);
+	assert.equal(SendFilesSchema.safeParse({ ...requests[0], targets: [targets[0], targets[0]] }).success, false);
+});
+
+test('large batches retain path, mode and archive checks without item caps', () => {
+	assert.equal(FileRemoveSchema.parse({ paths }).paths.length, 257);
+	assert.equal(FilePermissionsSchema.parse({ paths, mode: 0o644 }).paths.length, 257);
+	assert.equal(FileTransferSchema.parse({ sourceSessionId: session, paths, destination: '/' }).paths.length, 257);
+	assert.equal(TransferCancelSchema.parse({ ids: Array.from({ length: 129 }, () => randomUUID()) }).ids.length, 129);
+	assert.equal(FilePermissionsSchema.safeParse({ paths, mode: 0o10000 }).success, false);
+	assert.equal(FileRemoveSchema.safeParse({ paths: [] }).success, false);
+	assert.equal(FileRemoveSchema.safeParse({ paths: ['bad\0name'] }).success, false);
+	const inputs = Array.from({ length: 100_001 }, (_, index) => ({ name: 'item-' + index, size: 5 * 2 ** 30 }));
+	const manifest = treeManifest(treeFromDirectoryInput(inputs));
+	assert.equal(FolderUploadManifestSchema.parse(manifest).entries.length, inputs.length);
+	assert.equal(
+		ArchiveDownloadSelectionSchema.parse({ paths: inputs.map((f) => '/' + f.name) }).paths.length,
+		inputs.length,
+	);
+	assert.throws(() => treeFromDirectoryInput([{ webkitRelativePath: 'root/../file' }]));
+});
+
+test('directory pages use canonical paths and entry offsets and stop on cancellation', async () => {
+	const signal = new AbortController().signal;
+	const calls = [];
+	const entry = { name: 'a', path: '/root/a', size: 1, kind: 'file', mode: 0o644, modifiedAt: 0 };
+	const pages = [
+		{ path: '/root', entries: [entry], truncated: true },
+		{ path: '/root', entries: [{ ...entry, name: 'b', path: '/root/b' }], truncated: false },
+	];
+	const http = {
+		async json(path, schema) {
+			calls.push(path);
+			return schema.parse(pages.shift());
+		},
+	};
+	const client = new WorkspaceClient({ app: { http } }, signal);
+	const directory = await client.directory(session, '.', signal);
+	assert.deepEqual(
+		directory.entries.map(({ name }) => name),
+		['a', 'b'],
+	);
+	assert.deepEqual(calls, [
+		'sessions/' + session + '/directory?path=.&offset=0',
+		'sessions/' + session + '/directory?path=%2Froot&offset=1',
+	]);
+	pages.push({ path: '/root', entries: [], truncated: true });
+	await assert.rejects(client.directory(session, '/root', signal));
+	const lifetime = new AbortController();
+	http.json = async () => {
+		lifetime.abort();
+		return { path: '/root', entries: [entry], truncated: true };
+	};
+	await assert.rejects(client.directory(session, '/root', lifetime.signal), { name: 'AbortError' });
+});
+
+test('transfer events carry direct methods and omitted ZIP paths cannot trigger a partial retry', async (t) => {
+	const signal = new AbortController().signal;
+	const requests = [];
+	const reports = [];
+	let onMessage;
+	const context = {
+		signal,
+		app: {
+			ws: {
+				connect(path, handlers) {
+					assert.equal(path, '/transfers');
+					onMessage = handlers.onMessage;
+				},
+			},
+			log: {
+				report(entry) {
+					reports.push(entry);
+				},
+			},
+			http: {
+				async json(path, schema, options) {
+					requests.push([path, JSON.parse(options.body)]);
+				},
+			},
+		},
+	};
+	const transfers = new WorkspaceTransfers(
+		context,
+		signal,
+		() => {},
+		() => [{ id: session }],
+	);
+	t.after(() => transfers.dispose());
+	const task = {
+		id: randomUUID(),
+		kind: 'copy',
+		state: 'queued',
+		label: 'a',
+		source: 'source',
+		destination: 'target',
+		sessionIds: [session],
+		paths,
+		destinationPath: '/',
+		bytes: 0,
+		totalBytes: null,
+		completedItems: 0,
+		totalItems: paths.length,
+		currentFile: '',
+		speed: 0,
+		fallback: false,
+		createdAt: 1,
+		updatedAt: 1,
+		retryable: false,
+	};
+	const tasks = Array.from({ length: 129 }, (_, i) => ({
+		...task,
+		id: randomUUID(),
+		method: i % 2 ? 'rsync' : 'scp',
+	}));
+	const snapshot = TransferEventSchema.parse({ type: 'snapshot', tasks });
+
+	const receive = (event) => onMessage(null, { data: JSON.stringify(event) });
+
+	receive(snapshot);
+	assert.equal(transfers.tasks.value.length, tasks.length);
+	await transfers.cancel(snapshot.tasks);
+	assert.deepEqual(requests, [['transfers/cancel', { ids: tasks.map(({ id }) => id) }]]);
+	const partial = { ...task, pathCount: paths.length, paths: paths.slice(0, 1) };
+	const changed = TransferEventSchema.parse({
+		type: 'changed',
+		tasks: [partial],
+		progress: [],
+		removed: [],
+		directorySessions: [],
+	});
+	const i18n = {
+		t: (key, params) => params.count + ' items',
+
+		n: String,
+	};
+	assert.equal(transferLabel(changed.tasks[0], i18n), '257 items');
+	assert.deepEqual(transferPaths(changed.tasks[0], i18n), { from: '257 items', to: '/' });
+	const batchId = randomUUID();
+	const mixed = groupTransferTasks([
+		{ ...tasks[0], batchId },
+		{ ...tasks[1], batchId, method: 'sftp', fallback: true },
+	]);
+	assert.equal(mixed.groups[0].method, undefined);
+	assert.equal(mixed.groups[0].fallback, true);
+	const route = transferRoute(mixed.groups[0], mixed.membersById.get(batchId), {
+		t: (key) => key,
+
+		n: String,
+	});
+	assert.deepEqual(
+		route.receivers.map(({ method }) => method),
+		['transferCenter.methods.scp', 'transferCenter.methods.sftp'],
+	);
+	const relay = TransferEventSchema.parse({ type: 'snapshot', tasks: [{ ...task, method: 'sftp', fallback: true }] });
+	assert.equal(relay.tasks[0].method, 'sftp');
+	assert.equal(relay.tasks[0].fallback, true);
+	const failed = TransferEventSchema.parse({
+		type: 'snapshot',
+		tasks: [
+			{
+				...task,
+				kind: 'compress',
+				state: 'failed',
+				error: { source: 'workspace', operation: 'compress', code: 'REMOTE_TOOLS_ARCHIVE_TOOL_MISSING' },
+			},
+		],
+	});
+	for (const language of ['zh-CN', 'en']) {
+		const hint = transferIssueReason(failed.tasks[0], { ...i18n, language: ref(language) });
+		assert.match(hint, /unzip/);
+		assert.match(hint, /GNU tar/);
+	}
+	receive(failed);
+	assert.equal(reports[0].userVisible, false);
+	const missing = { ...failed.tasks[0], id: randomUUID() };
+	receive({ ...changed, tasks: [missing] });
+	receive({ ...changed, tasks: [missing] });
+	receive({ ...changed, tasks: [{ ...missing, id: randomUUID(), sessionIds: [randomUUID()] }] });
+	assert.deepEqual(
+		reports.filter(({ userVisible }) => userVisible).map(({ code }) => code),
+		['REMOTE_TOOLS_ARCHIVE_TOOL_MISSING'],
+	);
+	assert.equal(transferLabel({ ...partial, kind: 'compress', label: 'all.zip' }, i18n), 'all.zip');
+	const archive = { ...partial, kind: 'download', archive: true, state: 'failed', paths: [] };
+	assert.equal(transfers.canRetry(archive), false);
+	await transfers.retry(archive);
+	assert.equal(requests.length, 1);
+});
+
+test('text previews accept 16 MiB and enforce both declared and streamed lengths', async () => {
+	const limit = 16 * 1024 * 1024;
+	for (const name of ['notes', 'file.txt', 'file.js', 'file.md', 'file.csv', 'file.tsv', 'file.gbk'])
+		assert.equal(previewFormat(name).maxBytes, limit);
+	const signal = new AbortController().signal;
+	const responses = [];
+	const client = {
+		async binary() {
+			return responses.shift();
+		},
+	};
+	const file = new WorkspacePreviewFile(
+		client,
+		signal,
+		{},
+		session,
+		'server',
+		{ path: '/notes', name: 'notes', size: limit },
+		'reuse',
+	);
+	for (const invalid of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])
+		await assert.rejects(file.read(invalid, signal), RangeError);
+	const bytes = new Uint8Array(limit);
+	bytes[limit - 1] = 97;
+	responses.push(new Response(bytes, { headers: { 'content-length': String(limit) } }));
+	const read = new Uint8Array(await file.read(limit, signal));
+	assert.equal(read.length, limit);
+	assert.equal(read.at(-1), 97);
+	responses.push(new Response(null, { headers: { 'content-length': String(limit + 1) } }));
+	await assert.rejects(file.read(limit, signal), /WORKSPACE_PREVIEW_TOO_LARGE/);
+	let canceled = false;
+	const stream = new ReadableStream({
+		start(controller) {
+			controller.enqueue(new Uint8Array(4));
+			controller.enqueue(new Uint8Array(1));
+		},
+
+		cancel() {
+			canceled = true;
+		},
+	});
+	responses.push(new Response(stream, { headers: { 'content-length': '4' } }));
+	await assert.rejects(file.read(4, signal), /WORKSPACE_PREVIEW_TOO_LARGE/);
+	assert.equal(canceled, true);
+	responses.push(new Response('x', { headers: { 'content-length': '2' } }));
+	await assert.rejects(file.read(limit, signal), /WORKSPACE_TRANSFER_SIZE_MISMATCH/);
+	responses.push(new Response(null, { headers: { 'content-length': '0' } }));
+	assert.equal((await file.read(limit, signal)).byteLength, 0);
+});

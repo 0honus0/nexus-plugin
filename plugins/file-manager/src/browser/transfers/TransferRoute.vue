@@ -35,7 +35,12 @@
 					/>
 				</span>
 				<div class="workspace-transfer-route-address-text">
-					<bdi class="workspace-transfer-route-host">{{ endpoint.name }}</bdi>
+					<bdi
+						class="workspace-transfer-route-host"
+						:data-ui-tooltip="endpoint.method"
+						:aria-description="endpoint.method"
+						>{{ endpoint.name }}</bdi
+					>
 					<bdi v-if="endpoint.path" class="workspace-transfer-route-value" :title="endpoint.path">
 						<span v-for="(segment, index) in endpoint.path.split(/(?<=[^/\\][/\\])/u)" :key="index">{{
 							segment

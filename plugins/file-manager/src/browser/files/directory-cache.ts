@@ -105,6 +105,10 @@ export class DirectoryCache {
 
 	invalidate(): void {
 		this.cancelExcept();
+		this.clear();
+	}
+
+	clear(): void {
 		this.#snapshots.clear();
 		this.#entries = 0;
 		this.#bytes = 0;

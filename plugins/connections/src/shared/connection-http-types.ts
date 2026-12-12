@@ -14,9 +14,12 @@ export const ConnectionCatalogResponseSchema = ConnectionCatalogSchema.extend({
 
 export const ConnectionIdSchema = z.strictObject({ id: z.uuid() });
 
-export const ConnectionWriteSchema = z.strictObject({ connection: ConnectionInputSchema });
+export const ConnectionWriteSchema = z.strictObject({
+	connection: ConnectionInputSchema,
+	requestId: z.uuid().optional(),
+});
 
-export const ConnectionUpdateSchema = ConnectionIdSchema.extend(ConnectionWriteSchema.shape);
+export const ConnectionUpdateSchema = ConnectionIdSchema.extend({ connection: ConnectionInputSchema });
 
 export const ConnectionTestInputSchema = z.strictObject({
 	connection: ConnectionInputSchema,

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { FileEntrySchema } from '../shared/workspace-file-types';
+import { DirectoryPageSchema } from '../shared/workspace-file-http-types.js';
+import { FileEntrySchema, type RemoteDirectory } from '../shared/workspace-file-types';
 import { PluginHttpError, type PluginBrowserLogInput, type PluginContextApi } from 'nexus-terminal/browser';
 import { describeWorkspaceError } from './workspace-error.js';
 
@@ -40,6 +41,27 @@ export class WorkspaceClient {
 						headers: { 'content-type': 'application/json' },
 					}),
 		});
+	}
+
+	/** Read one logical directory. Never cache an incomplete or canceled listing. */
+	async directory(sessionId: string, path: string, signal: AbortSignal): Promise<RemoteDirectory> {
+		const active = AbortSignal.any([this.signal, signal]);
+		const listing: RemoteDirectory = { path, entries: [] };
+		for (;;) {
+			active.throwIfAborted();
+			const query = new URLSearchParams({ path: listing.path, offset: String(listing.entries.length) });
+			const page = await this.ctx.app.http.json(
+				'sessions/' + sessionId + '/directory?' + query,
+				DirectoryPageSchema,
+				{ signal: active },
+			);
+			active.throwIfAborted();
+			if (listing.entries.length && listing.path !== page.path)
+				throw new PluginHttpError(502, 'WORKSPACE_OPERATION_FAILED');
+			listing.path = page.path;
+			for (const entry of page.entries) listing.entries.push(entry);
+			if (!page.truncated) return listing;
+		}
 	}
 
 	resolveFile(sessionId: string, path: string, signal: AbortSignal) {

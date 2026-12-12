@@ -16,6 +16,7 @@ struct Local {
     output: RefCell<Vec<u8>>,
     input: RefCell<String>,
     closed: Cell<usize>,
+    fail_close: Cell<bool>,
     resizes: RefCell<Vec<Value>>,
     cancel_after_resize: Cell<bool>,
     resize_failed: Cell<bool>,
@@ -77,6 +78,9 @@ impl Host for Local {
             }
             (SSH, "ssh.close") => {
                 self.closed.set(self.closed.get() + 1);
+                if self.fail_close.replace(false) {
+                    return Err(FAILED);
+                }
                 json!({})
             }
             (SSH, "ssh.state") => {
@@ -421,8 +425,31 @@ fn reconnect_generation_status_and_cleanup() {
     assert!(r.items.is_empty());
     h.cancelled.set(false);
     create(&mut r, &h).unwrap();
-    r.stop(&h);
+    assert!(r.stop(&h));
     assert_eq!(h.closed.get(), 4);
+}
+
+#[test]
+fn stop_drains_all_sessions_even_when_one_close_is_unconfirmed() {
+    let h = Local::default();
+    let mut registry = Registry::default();
+    let id = create(&mut registry, &h).unwrap();
+    open(&mut registry, &h, &id, "ws", false);
+    registry
+        .socket(
+            &h,
+            json!({"id":"status","event":"open","path":"/status","query":{"sessionId":id}}),
+        )
+        .unwrap();
+    create(&mut registry, &h).unwrap();
+    h.fail_close.set(true);
+    assert!(!registry.stop(&h));
+    assert_eq!(h.closed.get(), 2);
+    assert_eq!(h.status_closed.get(), 1);
+    assert!(registry.items.is_empty());
+    let guard = SESSIONS.lock().unwrap();
+    assert!(!reset());
+    drop(guard);
 }
 
 #[test]
@@ -453,7 +480,7 @@ fn full_registry_allows_reattachment_and_releases_expired_sessions() {
     assert_eq!(r.items.len(), 63);
     assert!(!r.items.contains_key(&id));
     create(&mut r, &h).unwrap();
-    r.stop(&h);
+    assert!(r.stop(&h));
 }
 
 #[test]

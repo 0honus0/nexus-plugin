@@ -563,3 +563,31 @@ fn cancellation_during_stage_cleanup_reports_actual_publication() {
         assert!(service.archives.is_empty());
     }
 }
+
+#[test]
+fn reuse_requires_confirmed_archive_cleanup() {
+    for (pending, failed) in [(false, false), (true, false), (false, true)] {
+        let host = Fixture {
+            cancel_pending: pending,
+            cleanup_failed: failed,
+            ..Default::default()
+        };
+        let mut service = SERVICE.lock().unwrap();
+        service.samples.insert("fixture".into(), Default::default());
+        service.rpc(&host, "archive.start", extract()).unwrap();
+        drop(service);
+        dispatch(&host, "plugin.stop", json!({})).unwrap();
+        assert_eq!(reset(), !pending && !failed);
+        assert_eq!(host.count("archive.cancel.close"), 1);
+        let state = SERVICE.lock().unwrap();
+        assert!(state.samples.is_empty() && state.archives.is_empty());
+    }
+    let host = Fixture::default();
+    SERVICE
+        .lock()
+        .unwrap()
+        .rpc(&host, "archive.start", extract())
+        .unwrap();
+    assert!(!reset(), "reset cannot cancel a job without host callbacks");
+    assert_eq!(host.count("archive.cancel.close"), 0);
+}

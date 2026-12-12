@@ -11,7 +11,8 @@ use std::sync::{LazyLock, Mutex};
 export_plugin!(
     "@nexus-terminal/passkey",
     &["http.handle", "rpc.handle", "plugin.stop"],
-    dispatch
+    dispatch,
+    reset = reset
 );
 
 type ResultValue = Result<Value, Problem>;
@@ -23,6 +24,14 @@ const REJECTED: Problem = Problem(400, "PASSKEY_REGISTRATION_FAILED");
 const UNAVAILABLE: Problem = Problem(400, "PASSKEY_UNAVAILABLE");
 
 static PENDING: LazyLock<Mutex<Ceremonies>> = LazyLock::new(Default::default);
+
+fn reset() -> bool {
+    let Ok(mut pending) = PENDING.lock() else {
+        return false;
+    };
+    *pending = Ceremonies::default();
+    true
+}
 
 fn dispatch(host: &dyn Host, method: &str, input: Value) -> ResultValue {
     match method {
@@ -40,10 +49,7 @@ fn dispatch(host: &dyn Host, method: &str, input: Value) -> ResultValue {
                 .any(|r| origin.is_empty() || r.info.origin == origin);
             Ok(json!({"status":200,"body":{"ready":ready}}))
         }
-        "plugin.stop" => {
-            *PENDING.lock().map_err(|_| FAILED)? = Ceremonies::default();
-            Ok(json!({}))
-        }
+        "plugin.stop" => reset().then(|| json!({})).ok_or(FAILED),
         _ => Err(NOT_FOUND),
     }
 }

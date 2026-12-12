@@ -248,7 +248,8 @@ impl State {
                 if job.plan.moving {
                     self.changed(&job.plan.source)
                 }
-                job.cleanup(host).map(|_| false)
+                job.cleanup(host, &mut self.cleanup_unconfirmed)
+                    .map(|_| false)
             }
             Some(Job::Archive(job)) => {
                 return self.advance_archive(host, index, job, true).map(|_| ());
@@ -584,7 +585,7 @@ impl State {
         if job.plan.moving {
             self.changed(&job.plan.source);
         }
-        if job.cleanup(host).is_err() {
+        if job.cleanup(host, &mut self.cleanup_unconfirmed).is_err() {
             result = Err(UNKNOWN)
         }
         self.finish(
@@ -608,7 +609,7 @@ fn metadata(source: &Value, destination: &Value) -> [u8; 32] {
 }
 
 impl Copy {
-    fn cleanup(&mut self, host: &dyn Host) -> Result<(), Problem> {
+    fn cleanup(&mut self, host: &dyn Host, cleanup_unconfirmed: &mut bool) -> Result<(), Problem> {
         let Some(dst) = &self.plan.destination else {
             return Ok(());
         };
@@ -624,7 +625,9 @@ impl Copy {
             });
         }
         if !self.plan.target.is_null() {
-            dst.close(host)
+            // A failed disconnect blocks image reuse without changing the
+            // known outcome of a transfer already published at the target.
+            *cleanup_unconfirmed |= !dst.close(host);
         }
         result
     }

@@ -182,7 +182,9 @@ impl Service {
             if handle.is_some_and(|h| h != task.handle) {
                 return true;
             }
-            task.close(host);
+            if matches!(task.close(host), "pending" | "unknown") {
+                self.cleanup_unconfirmed = true;
+            }
             false
         });
     }

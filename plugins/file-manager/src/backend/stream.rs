@@ -5,11 +5,19 @@ use sha2::{Digest, Sha256};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     io::{self, BufReader, Cursor, Read, Write},
+    sync::atomic::{AtomicBool, Ordering},
     sync::mpsc::{sync_channel, Receiver, SyncSender},
     thread::{self, JoinHandle},
 };
 
 pub const CHUNK: u64 = 256 * 1024;
+
+// A panicked producer permanently disqualifies this image for reuse.
+static WORKER_FAILED: AtomicBool = AtomicBool::new(false);
+
+pub fn worker_failed() -> bool {
+    WORKER_FAILED.load(Ordering::Relaxed)
+}
 
 // A serializer may emit many ABI chunks in a single call (notably ZIP's
 // central directory). Only owned data crosses the thread boundary. SFTP and
@@ -53,7 +61,9 @@ impl Drop for ChunkStream {
         // Wake a producer blocked on a full channel before waiting for it.
         drop(self.reader.take());
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            if worker.join().is_err() {
+                WORKER_FAILED.store(true, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -635,7 +645,7 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_joins_a_blocked_producer() {
+    fn stop_joins_a_blocked_producer_before_returning() {
         let (signal, ready) = sync_channel(0);
         let (completed, joined) = sync_channel(1);
         let worker = ChunkStream::spawn(move |send| {
@@ -647,8 +657,11 @@ mod tests {
         })
         .unwrap();
         ready.recv().unwrap();
-        drop(worker);
+        let mut state = State::default();
+        state.json_streams.insert("busy".into(), worker);
+        assert!(state.stop(&Fixture::default()));
         assert!(joined.try_recv().unwrap());
+        assert!(state.json_streams.is_empty());
     }
 
     #[test]

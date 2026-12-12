@@ -17,6 +17,7 @@ pub(crate) struct Fixture {
     pub(crate) files: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
     pub(crate) chunks: RefCell<VecDeque<Vec<u8>>>,
     closed: Cell<u32>,
+    fail_close: Cell<bool>,
     canceled: Cell<bool>,
     stopping: Cell<bool>,
     cancel_on_write: Cell<bool>,
@@ -87,6 +88,9 @@ impl Host for Fixture {
             }
             "ssh.close" => {
                 self.closed.set(self.closed.get() + 1);
+                if self.fail_close.replace(false) {
+                    return Err(INTERNAL);
+                }
                 json!({})
             }
             "ssh.state" => json!({"state":"connected"}),
@@ -1158,6 +1162,44 @@ fn sessions_allow_parallel_tabs_and_reconnect_for_two_minutes() {
 }
 
 #[test]
+fn reset_requires_confirmed_stop_and_drops_the_previous_session_scope() {
+    let host = Fixture::default();
+    let start = || {
+        dispatch(
+            &host,
+            "http.handle",
+            json!({
+                "method":"POST","path":"/sessions","session":"tester",
+                "body":{"connectionId":CONNECTION,"hostKeyFingerprint":PIN}
+            }),
+        )
+        .unwrap()["body"]["result"]["session"]["id"]
+            .clone()
+    };
+    assert!(reset());
+    let previous = start();
+    assert!(previous.is_string());
+    dispatch(&host, "plugin.stop", json!({})).unwrap();
+    assert!(reset());
+    assert_eq!(host.closed.get(), 1);
+    let list = dispatch(
+        &host,
+        "http.handle",
+        json!({
+            "method":"GET","path":"/sessions","session":"tester"
+        }),
+    )
+    .unwrap();
+    assert_eq!(list["body"]["items"], json!([]));
+    assert_ne!(start(), previous);
+    start();
+    host.fail_close.set(true);
+    assert_eq!(dispatch(&host, "plugin.stop", json!({})), Err(FAILED));
+    assert_eq!(host.closed.get(), 3);
+    assert!(!reset());
+}
+
+#[test]
 fn stop_reclaims_a_paused_relay_or_a_late_direct_stage_before_disconnect() {
     for method in ["sftp", "scp"] {
         let h = Fixture::default();
@@ -1171,7 +1213,7 @@ fn stop_reclaims_a_paused_relay_or_a_late_direct_stage_before_disconnect() {
         state.advance(&h);
         assert!(!state.tasks[0].done());
         h.stopping.set(true);
-        state.stop(&h);
+        assert!(state.stop(&h));
         assert_eq!(h.stage_closes.get(), 1);
         assert_eq!(h.closed.get(), 2);
         assert!(h.direct_job.borrow().is_none());

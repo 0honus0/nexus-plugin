@@ -451,7 +451,18 @@ fn runtime_is_released_on_stop_and_can_be_restarted() {
     let listener = observer
         .block_on(TcpListener::bind(("127.0.0.1", 0)))
         .unwrap();
-    for _ in 0..2 {
+    let mut prior = None;
+    for stop_first in [true, false, true] {
+        if let Some(ticket) = prior.take() {
+            assert_eq!(
+                dispatch(
+                    &Local,
+                    "rpc.handle",
+                    json!({"method":"ssh.connect.poll","input":ticket})
+                ),
+                Err(Problem(404, "SSH_CONNECTION_CLOSED"))
+            );
+        }
         let started = dispatch(
             &Local,
             "rpc.handle",
@@ -480,8 +491,13 @@ fn runtime_is_released_on_stop_and_can_be_restarted() {
         )
         .unwrap();
         assert_eq!(result, json!({"status":200,"body":{"state":"closed"}}));
-        dispatch(&Local, "plugin.stop", json!({})).unwrap();
-        assert!(INSTANCE.lock().unwrap().is_none());
+        prior = Some(started["body"].clone());
+        if stop_first {
+            dispatch(&Local, "plugin.stop", json!({})).unwrap();
+        }
+        assert!(reset());
+        assert!(reset());
+        assert!(matches!(*INSTANCE.lock().unwrap(), Instance::Idle));
         observer.block_on(async {
             timeout(Duration::from_secs(3), socket.read_to_end(&mut Vec::new()))
                 .await
@@ -489,6 +505,32 @@ fn runtime_is_released_on_stop_and_can_be_restarted() {
                 .unwrap();
         });
     }
+}
+
+#[test]
+fn blocking_worker_timeout_permanently_retires_the_instance() {
+    let runtime = Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (started, ready) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let (exited, done) = mpsc::channel();
+    let worker = runtime.spawn_blocking(move || {
+        started.send(()).unwrap();
+        blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+        exited.send(()).unwrap();
+    });
+    ready.recv_timeout(Duration::from_secs(3)).unwrap();
+    // A blocking task that has started outlives cancellation of its handle.
+    worker.abort();
+    let mut instance = Instance::Running(Box::new((runtime, Provider::default())));
+    assert!(!instance.stop(Duration::ZERO));
+    release.send(()).unwrap();
+    done.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(!instance.stop(THREAD_WAIT));
+    assert!(matches!(instance, Instance::Retired));
 }
 
 async fn stalled_handshake(provider: &mut Provider) -> (Value, TcpStream) {

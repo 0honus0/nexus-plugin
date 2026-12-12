@@ -20,10 +20,19 @@ type Reply = Result<Value, Problem>;
 export_plugin!(
     "@nexus-terminal/oidc",
     &["http.handle", "rpc.handle", "plugin.stop"],
-    dispatch
+    dispatch,
+    reset = reset
 );
 
 static SERVICE: Mutex<Option<Service<Transport>>> = Mutex::new(None);
+
+fn reset() -> bool {
+    let Ok(mut service) = SERVICE.lock() else {
+        return false;
+    };
+    *service = None;
+    transport::reusable()
+}
 
 fn dispatch(host: &dyn Host, method: &str, input: Value) -> Reply {
     match method {

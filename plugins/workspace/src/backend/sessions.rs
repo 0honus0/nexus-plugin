@@ -365,13 +365,14 @@ impl Session {
         }
     }
 
-    pub fn close(&mut self, host: &dyn Host) {
-        self.close_status(host);
+    pub fn close(&mut self, host: &dyn Host) -> bool {
+        let mut closed = self.close_status(host);
         if !self.handle.is_empty() {
-            call(host, SSH, "ssh.close", json!({"handle":self.handle}));
+            closed &= call(host, SSH, "ssh.close", json!({"handle":self.handle}))["status"] == 200;
             self.handle.clear();
             self.shell.clear();
         }
+        closed
     }
 
     pub fn suspend(&mut self, host: &dyn Host) {
@@ -435,11 +436,13 @@ impl Registry {
         });
     }
 
-    pub fn stop(&mut self, host: &dyn Host) {
+    pub fn stop(&mut self, host: &dyn Host) -> bool {
+        let mut closed = true;
         for (_, mut session) in self.items.drain() {
-            session.close(host);
+            closed &= session.close(host);
         }
         self.dirty = true;
+        closed
     }
 
     pub fn remove(&mut self, host: &dyn Host, id: &str) {

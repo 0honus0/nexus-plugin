@@ -19,8 +19,14 @@ export_plugin!(
         "plugin.tick",
         "plugin.stop"
     ],
-    dispatch
+    dispatch,
+    reset = reset
 );
+
+fn reset() -> bool {
+    storage::reset_sync();
+    streams::reset()
+}
 
 const BAD: Problem = Problem(400, "CONNECTIONS_INVALID_REQUEST");
 const MISSING: Problem = Problem(404, "CONNECTIONS_NOT_FOUND");
@@ -56,10 +62,7 @@ fn dispatch(host: &dyn Host, event: &str, input: Value) -> Result<Value, Problem
             storage::tick(host)?;
             Ok(json!({}))
         }
-        "plugin.stop" => {
-            storage::reset_sync();
-            streams::stop().map_err(|_| FAILED)
-        }
+        "plugin.stop" => reset().then(|| json!({})).ok_or(FAILED),
         "http.handle" => http(host, serde_json::from_value(input).map_err(|_| INVALID)?),
         "rpc.handle" => {
             let req: Rpc = serde_json::from_value(input).map_err(|_| INVALID)?;

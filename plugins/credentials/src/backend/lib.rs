@@ -12,8 +12,13 @@ use uuid::Uuid;
 export_plugin!(
     "@nexus-terminal/credentials",
     &["http.handle", "rpc.handle", "stream.handle", "plugin.stop"],
-    dispatch
+    dispatch,
+    reset = reset
 );
+
+fn reset() -> bool {
+    nexus_document::streams::reset()
+}
 
 const FAILED: Problem = Problem(500, "CREDENTIALS_OPERATION_FAILED");
 const BAD: Problem = Problem(400, "CREDENTIALS_INVALID_REQUEST");
@@ -39,7 +44,7 @@ struct Rpc {
 fn dispatch(host: &dyn Host, event: &str, input: Value) -> Result<Value, Problem> {
     match event {
         "stream.handle" => nexus_document::streams::event(input).map_err(|_| FAILED),
-        "plugin.stop" => nexus_document::streams::stop().map_err(|_| FAILED),
+        "plugin.stop" => reset().then(|| json!({})).ok_or(FAILED),
         "http.handle" => http(host, serde_json::from_value(input).map_err(|_| INVALID)?),
         "rpc.handle" => {
             let req: Rpc = serde_json::from_value(input).map_err(|_| INVALID)?;

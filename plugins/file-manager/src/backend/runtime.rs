@@ -7,9 +7,26 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Mutex, TryLockError};
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
+// Registration alone creates no state. Only a clean stop returns to None.
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+pub fn reset() -> bool {
+    reset_state(&STATE)
+}
+
+fn reset_state(state: &Mutex<Option<State>>) -> bool {
+    let mut slot = match state.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(err)) => err.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
+    };
+    // A skipped stop must still drop the streams and join their producers,
+    // but there is no longer a host callback to close remote handles.
+    let stopped = slot.take().is_none();
+    stopped && !state.is_poisoned() && !stream::worker_failed()
+}
 
 #[derive(Default)]
 struct Observer {
@@ -27,13 +44,15 @@ pub struct State {
     pub tickets: HashMap<String, Ticket>,
     pub tasks: VecDeque<Task>,
     pub deferred: Vec<(String, String)>,
+    pub(super) cleanup_unconfirmed: bool,
     observers: HashMap<String, Observer>,
     check_at: u64,
     inactive: HashMap<String, u64>,
 }
 
 pub fn dispatch(host: &dyn Host, method: &str, input: Value) -> ResultValue {
-    let mut state = STATE.lock().map_err(|_| INTERNAL)?;
+    let mut slot = STATE.lock().map_err(|_| INTERNAL)?;
+    let state = slot.get_or_insert_with(State::default);
     match method {
         "http.handle" => state.http(host, serde_json::from_value(input).map_err(|_| INVALID)?),
         "ws.handle" => state.ws(host, input),
@@ -43,7 +62,10 @@ pub fn dispatch(host: &dyn Host, method: &str, input: Value) -> ResultValue {
             Ok(json!({}))
         }
         "plugin.stop" => {
-            state.stop(host);
+            if !state.stop(host) {
+                return Err(FAILED);
+            }
+            *slot = None;
             Ok(json!({}))
         }
         _ => Err(NOT_FOUND),
@@ -51,11 +73,15 @@ pub fn dispatch(host: &dyn Host, method: &str, input: Value) -> ResultValue {
 }
 
 impl State {
-    pub fn stop(&mut self, host: &dyn Host) {
+    pub fn stop(&mut self, host: &dyn Host) -> bool {
         for id in self.sessions.keys().cloned().collect::<Vec<_>>() {
             self.close(host, &id);
         }
+        let closed = !self.cleanup_unconfirmed
+            && self.deferred.is_empty()
+            && self.tasks.iter().all(Task::done);
         *self = Self::default();
+        closed && !stream::worker_failed()
     }
 
     // A transient failure during a canceled upload gets one more attempt on
@@ -180,7 +206,7 @@ impl State {
                 if sid != id {
                     return true;
                 }
-                let _ = session.close_stage(host, path);
+                self.cleanup_unconfirmed |= session.close_stage(host, path).is_err();
                 false
             });
             let ids: Vec<_> = self
@@ -190,11 +216,11 @@ impl State {
                 .map(|t| t.id().to_owned())
                 .collect();
             for id in ids {
-                let _ = self.cancel(host, &session.owner, &id, false);
+                self.cleanup_unconfirmed |= self.cancel(host, &session.owner, &id, false).is_err();
             }
             self.tickets.retain(|_, t| t.session_id != id);
             self.downloads.retain(|_, d| d.session.id != id);
-            session.close(host);
+            self.cleanup_unconfirmed |= !session.close(host);
         }
     }
 
@@ -390,5 +416,38 @@ impl State {
             _ => return Ok(json!({"close":1008})),
         }
         Ok(json!({}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::sync_channel;
+
+    #[test]
+    fn poisoned_state_still_joins_its_worker_but_cannot_be_reused() {
+        let (signal, ready) = sync_channel(0);
+        let (completed, joined) = sync_channel(1);
+        let worker = stream::ChunkStream::spawn(move |sender| {
+            sender.send(Ok((vec![1], false))).unwrap();
+            signal.send(()).unwrap();
+            completed
+                .send(sender.send(Ok((vec![2], false))).is_err())
+                .unwrap();
+            Ok(vec![])
+        })
+        .unwrap();
+        ready.recv().unwrap();
+        let mut state = State::default();
+        state.json_streams.insert("blocked".into(), worker);
+        let slot = Mutex::new(Some(state));
+        assert!(std::panic::catch_unwind(|| {
+            let _guard = slot.lock().unwrap();
+            panic!("interrupted callback");
+        })
+        .is_err());
+        assert!(!reset_state(&slot));
+        assert!(joined.try_recv().unwrap());
+        assert!(!reset_state(&slot));
     }
 }

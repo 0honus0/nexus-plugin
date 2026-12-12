@@ -2,12 +2,28 @@ use crate::https;
 use openidconnect::{HttpRequest, HttpResponse, SyncHttpClient};
 use std::{
     io,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 use ureq::{
     tls::{Certificate, RootCerts, TlsConfig},
     Agent,
 };
+
+// ureq runs timed DNS lookups on detached threads. A global timeout can
+// originate there and provides no handle to confirm completion afterwards.
+static LOOKUP_UNCONFIRMED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn reusable() -> bool {
+    !LOOKUP_UNCONFIRMED.load(Ordering::Acquire)
+}
+
+fn request_error(error: ureq::Error) -> io::ErrorKind {
+    if matches!(error, ureq::Error::Timeout(_)) {
+        LOOKUP_UNCONFIRMED.store(true, Ordering::Release);
+    }
+    io::ErrorKind::Other
+}
 
 pub(super) struct Transport {
     agent: Agent,
@@ -63,7 +79,7 @@ impl SyncHttpClient for Transport {
             .configure_request(req)
             .timeout_global(Some(remaining))
             .build();
-        let response = self.agent.run(req).map_err(|_| io::ErrorKind::Other)?;
+        let response = self.agent.run(req).map_err(request_error)?;
         if response.status() != 200 {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -75,4 +91,18 @@ impl SyncHttpClient for Transport {
             .map_err(|_| io::ErrorKind::InvalidData)?;
         Ok(HttpResponse::from_parts(parts, bytes))
     }
+}
+
+#[test]
+fn reset_drops_provider_state_but_rejects_unconfirmed_dns() {
+    use super::{reset, Service, SERVICE};
+
+    *SERVICE.lock().unwrap() = Some(Service::new(Transport::default()));
+    assert!(reset());
+    assert!(SERVICE.lock().unwrap().is_none());
+    *SERVICE.lock().unwrap() = Some(Service::new(Transport::default()));
+    request_error(ureq::Error::Timeout(ureq::Timeout::Global));
+    assert!(!reset());
+    assert!(SERVICE.lock().unwrap().is_none());
+    LOOKUP_UNCONFIRMED.store(false, Ordering::Release);
 }

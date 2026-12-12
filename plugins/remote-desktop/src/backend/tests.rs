@@ -15,6 +15,9 @@ use yasna::Tag;
 const ID: &str = "8342b0a6-cc66-4db4-bcb0-321eee9c8ae5";
 const ORIGIN: &str = "https://desktop.example.test";
 const SESSION: &str = "owner-session";
+// Direct test services may run concurrently with the exported lifecycle.
+static TEST_WORKERS: AtomicUsize = AtomicUsize::new(0);
+static LIFECYCLE: Mutex<()> = Mutex::new(());
 const WAIT: Duration = Duration::from_secs(5);
 
 struct Fixture {
@@ -179,7 +182,7 @@ fn expect(c: &mut impl Read, bytes: &[u8]) {
 
 #[test]
 fn admission_and_limits() {
-    let mut s = Service::new(None).unwrap();
+    let mut s = Service::new(None, &TEST_WORKERS).unwrap();
     let mut f = Fixture::new();
     assert_eq!(s.handle(&f, request("guacamole")).unwrap_err().0, 503);
     let mut req = request("native");
@@ -231,7 +234,7 @@ fn vnc_and_expiry() {
     let (l, port) = listener();
     let mut f = Fixture::new();
     f.conn["port"] = json!(port);
-    let mut s = Service::new(None).unwrap();
+    let mut s = Service::new(None, &TEST_WORKERS).unwrap();
     for expire in [false, true] {
         let result = issue(&mut s, &f, request("native"));
         assert_eq!(s.socket(&f, open(&result)), json!({}));
@@ -260,7 +263,7 @@ fn gateway_session() -> (Service, Fixture, TcpStream) {
     let mut f = Fixture::new();
     f.conn["credentialId"] = json!("cred");
     f.login["password"] = json!("本地,;模拟");
-    let mut s = Service::new(Some(("127.0.0.1".into(), port))).unwrap();
+    let mut s = Service::new(Some(("127.0.0.1".into(), port)), &TEST_WORKERS).unwrap();
     let result = issue(&mut s, &f, request("guacamole"));
     assert_eq!(result.as_object().unwrap().len(), 2);
     assert_eq!(s.socket(&f, open(&result)), json!({}));
@@ -358,7 +361,7 @@ fn heartbeat_with_full_gateway_output_and_late_input() {
 fn shutdown_pending_handshakes_and_frame_errors() {
     let (l, port) = listener();
     let f = Fixture::new();
-    let mut s = Service::new(Some(("127.0.0.1".into(), port))).unwrap();
+    let mut s = Service::new(Some(("127.0.0.1".into(), port)), &TEST_WORKERS).unwrap();
     let mut pending = Vec::new();
     for n in 0..MAX_PEERS + 3 {
         let mut req = open(&issue(&mut s, &f, request("guacamole")));
@@ -501,7 +504,7 @@ fn clean_path() -> Vec<u8> {
 #[test]
 fn rdp_certificate_approval_and_bridge() {
     let (l, port) = listener();
-    let mut s = Service::new(None).unwrap();
+    let mut s = Service::new(None, &TEST_WORKERS).unwrap();
     let f = Fixture::rdp(port);
     let cert = EndpointCert::new();
     let fp = rdp::fingerprint(&cert.der);
@@ -598,7 +601,7 @@ fn probe_request(res: &Value, operation: &str) -> Request {
 #[test]
 fn probe_does_not_block_active_desktop_and_is_owned() {
     let (vnc, port) = listener();
-    let mut s = Service::new(None).unwrap();
+    let mut s = Service::new(None, &TEST_WORKERS).unwrap();
     let mut f = Fixture::new();
     f.conn["port"] = json!(port);
     let result = issue(&mut s, &f, request("native"));
@@ -639,7 +642,7 @@ fn probe_does_not_block_active_desktop_and_is_owned() {
 fn abort_expire_and_shutdown_probes() {
     for mode in ["abort", "expire", "stop"] {
         let (l, port) = listener();
-        let mut s = Service::new(None).unwrap();
+        let mut s = Service::new(None, &TEST_WORKERS).unwrap();
         let f = Fixture::rdp(port);
         let res = s.handle(&f, request("native")).unwrap();
         let mut c = accept(&l);
@@ -659,7 +662,7 @@ fn abort_expire_and_shutdown_probes() {
 #[test]
 fn revalidate_snapshot_before_confirming() {
     let (l, port) = listener();
-    let mut s = Service::new(None).unwrap();
+    let mut s = Service::new(None, &TEST_WORKERS).unwrap();
     let mut f = Fixture::rdp(port);
     let cert = EndpointCert::new();
     let res = s.handle(&f, cert.approval(port, true)).unwrap();
@@ -681,7 +684,7 @@ fn revalidate_snapshot_before_confirming() {
 #[test]
 fn late_input_preserves_final_output_and_normal_close() {
     let (l, port) = listener();
-    let mut s = Service::new(None).unwrap();
+    let mut s = Service::new(None, &TEST_WORKERS).unwrap();
     let mut f = Fixture::new();
     f.conn["port"] = json!(port);
     let result = issue(&mut s, &f, request("native"));
@@ -748,7 +751,7 @@ async fn malformed_desktop_handshakes() {
 
 #[test]
 fn temporary_approval_and_browser_contracts() {
-    let mut s = Service::new(Some(("127.0.0.1".into(), 4822))).unwrap();
+    let mut s = Service::new(Some(("127.0.0.1".into(), 4822)), &TEST_WORKERS).unwrap();
     let f = Fixture::new();
     let mut cases = Vec::new();
     for mode in ["guacamole", "native"] {
@@ -811,7 +814,8 @@ fn cancelled_lookup_does_not_block_runtime_shutdown() {
     let (started, start) = channel();
     let (resume, release) = channel();
     let (done, finish) = channel();
-    let s = Service::new(None).unwrap();
+    let _guard = LIFECYCLE.lock().unwrap();
+    let s = Service::new(None, &WORKERS).unwrap();
     let lookup = s.runtime.spawn(socket::addresses(DelayedLookup {
         started,
         release,
@@ -824,12 +828,19 @@ fn cancelled_lookup_does_not_block_runtime_shutdown() {
     drop(s);
     assert!(before.elapsed() < Duration::from_secs(1));
     assert!(finish.try_recv().is_err());
+    assert!(!reset(), "retired runtime still resolving a name");
     resume.send(()).unwrap();
     finish.recv_timeout(WAIT).unwrap();
+    let until = Instant::now() + WAIT;
+    while WORKERS.load(Ordering::Acquire) != 0 {
+        assert!(Instant::now() < until);
+        thread::yield_now();
+    }
 }
 
 #[test]
 fn lifecycle_releases_idle_runtime_and_stops_live_peers() {
+    let _guard = LIFECYCLE.lock().unwrap();
     let (l, port) = listener();
     let mut f = Fixture::new();
     f.conn["port"] = json!(port);
@@ -844,9 +855,15 @@ fn lifecycle_releases_idle_runtime_and_stops_live_peers() {
     assert!(DESKTOPS.lock().unwrap().is_some());
     dispatch(&f, "plugin.stop", json!({})).unwrap();
     assert_eq!(c.read(&mut [0]).unwrap(), 0);
+    assert!(reset());
     assert!(DESKTOPS.lock().unwrap().is_none());
+    assert_eq!(
+        dispatch(&f, "ws.handle", open(&res["body"]["result"])).unwrap(),
+        json!({"close":1008})
+    );
     let modes = json!({"method":"GET","path":"/modes","session":SESSION,"origin":ORIGIN});
     assert_eq!(dispatch(&f, "http.handle", modes).unwrap()["status"], 200);
     dispatch(&f, "plugin.tick", json!({})).unwrap();
     assert!(DESKTOPS.lock().unwrap().is_none());
+    assert!(reset());
 }

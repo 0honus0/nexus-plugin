@@ -292,17 +292,20 @@ impl Session {
         }
     }
 
-    pub(super) fn close_status(&mut self, host: &dyn Host) {
-        if !self.status_socket.is_empty() {
-            self.status_socket.clear();
-            self.next_status = None;
-            call(host, TOOLS, "status.close", json!({"handle":self.handle}));
+    pub(super) fn close_status(&mut self, host: &dyn Host) -> bool {
+        if self.status_socket.is_empty() {
+            return true;
         }
+        self.status_socket.clear();
+        self.next_status = None;
+        call(host, TOOLS, "status.close", json!({"handle":self.handle}))["status"] == 200
     }
 
     fn status(&mut self, host: &dyn Host, req: &Value) -> Value {
         match string(&req["event"]) {
-            "close" => self.close_status(host),
+            "close" => {
+                self.close_status(host);
+            }
             "message" => {
                 if STANDARD
                     .decode(string(&req["data"]))

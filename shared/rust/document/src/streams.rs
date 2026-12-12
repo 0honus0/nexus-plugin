@@ -74,9 +74,33 @@ pub fn event(input: Value) -> Result<Value, Problem> {
     }
 }
 
-pub fn stop() -> Result<Value, Problem> {
-    STREAMS.lock().map_err(|_| FAILED)?.clear();
-    Ok(json!({}))
+/// Called after dispatch has drained. A busy or poisoned registry cannot
+/// certify this library image for reuse by another plugin instance.
+pub fn reset() -> bool {
+    let Ok(mut streams) = STREAMS.try_lock() else {
+        return false;
+    };
+    *streams = HashMap::new();
+    true
+}
+
+#[test]
+fn reset_requires_exclusive_access_and_releases_the_registry() {
+    let mut streams = STREAMS.lock().unwrap();
+    streams.insert(
+        "old".into(),
+        Stream {
+            data: Box::new([1, 2]),
+            offset: 1,
+        },
+    );
+    assert!(!reset());
+    drop(streams);
+
+    assert!(reset());
+    assert!(reset());
+    assert_eq!(event(json!({"id":"old","event":"read"})), Err(FAILED));
+    assert_eq!(STREAMS.lock().unwrap().capacity(), 0);
 }
 
 #[test]

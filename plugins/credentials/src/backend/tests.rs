@@ -477,6 +477,16 @@ fn large_list_across_storage_chunks_and_streams() {
     let last = request();
     dispatch(&f, "plugin.stop", json!({})).unwrap();
     assert_eq!(event(&last["stream"], "read"), Err(FAILED));
+
+    // SDK shutdown must also work without a preceding plugin.stop.
+    let abandoned = request();
+    assert_eq!(event(&abandoned["stream"], "read").unwrap()["done"], false);
+    assert!(reset());
+    assert!(reset());
+    assert_eq!(event(&abandoned["stream"], "read"), Err(FAILED));
+    let fresh = request();
+    assert_eq!(event(&fresh["stream"], "read").unwrap()["done"], false);
+    event(&fresh["stream"], "close").unwrap();
 }
 
 #[test]

@@ -362,25 +362,30 @@ fn only_discoverable_verified_credentials_are_accepted() {
 #[test]
 fn stopping_plugin_clears_pending_ceremonies() {
     let f = Fixture::default();
-    let start = dispatch(
-        &f,
-        "http.handle",
-        json!({
-            "method":"POST","path":"/passkeys/options","session":"owner",
-            "origin":ORIGIN,"body":{"origin":ORIGIN}
-        }),
-    )
-    .unwrap();
-    dispatch(&f, "plugin.stop", json!({})).unwrap();
-    let verify = dispatch(
-        &f,
-        "http.handle",
-        json!({
-            "method":"POST","path":"/passkeys/verify","session":"owner",
-            "origin":ORIGIN,"body":{"transaction":start["body"]["transaction"],"credential":{}}
-        }),
-    );
-    assert_eq!(verify, Err(EXPIRED));
+    for stop in [true, false] {
+        let start = dispatch(
+            &f,
+            "http.handle",
+            json!({
+                "method":"POST","path":"/passkeys/options","session":"owner",
+                "origin":ORIGIN,"body":{"origin":ORIGIN}
+            }),
+        )
+        .unwrap();
+        if stop {
+            dispatch(&f, "plugin.stop", json!({})).unwrap();
+        }
+        assert!(reset());
+        let verify = dispatch(
+            &f,
+            "http.handle",
+            json!({
+                "method":"POST","path":"/passkeys/verify","session":"owner",
+                "origin":ORIGIN,"body":{"transaction":start["body"]["transaction"],"credential":{}}
+            }),
+        );
+        assert_eq!(verify, Err(EXPIRED));
+    }
     assert!(!ready_at(&f, ORIGIN));
 }
 

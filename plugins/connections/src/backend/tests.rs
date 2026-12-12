@@ -797,6 +797,32 @@ fn tick_releases_stale_reservations_without_another_catalog_request() {
 }
 
 #[test]
+fn reset_discards_open_streams_and_rearms_the_first_tick() {
+    let f = Fixture::default();
+    f.create(conn("kept.test"));
+    let calls = f.refs.borrow().len();
+    let reply = streams::reply(&f, &"x".repeat(1 << 20)).unwrap();
+    let read = || {
+        dispatch(
+            &f,
+            "stream.handle",
+            json!({"id":reply["stream"],"event":"read"}),
+        )
+    };
+    assert_eq!(read().unwrap()["done"], false);
+    assert!(reset());
+    assert!(reset());
+    assert_eq!(read(), Err(FAILED));
+    assert_eq!(f.refs.borrow().len(), calls);
+
+    for _ in 0..2 {
+        dispatch(&f, "plugin.tick", json!({})).unwrap();
+    }
+    assert_eq!(f.refs.borrow().len(), calls + 1);
+    assert_eq!(f.refs.borrow().last().unwrap()["targets"], json!([LOGIN]));
+}
+
+#[test]
 fn startup_tick_never_releases_reservations_from_an_unreadable_catalog() {
     let f = Fixture::default();
     f.create(conn("kept.test"));

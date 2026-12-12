@@ -5,7 +5,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use nexus_plugin::{Host, Problem};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, TryLockError};
 
 pub type Blocks = VecDeque<Arc<Vec<u8>>>;
 
@@ -82,7 +82,12 @@ pub fn event(input: Value) -> Reply {
     }
 }
 
-pub fn stop() -> Reply {
-    STREAMS.lock().map_err(|_| FAILED)?.clear();
-    Ok(json!({}))
+pub fn reset() -> bool {
+    let mut streams = match STREAMS.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(err)) => err.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
+    };
+    *streams = HashMap::new();
+    !STREAMS.is_poisoned()
 }

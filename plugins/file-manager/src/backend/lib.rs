@@ -193,7 +193,7 @@ mod stream;
 mod transfer;
 mod tree;
 
-use runtime::dispatch;
+use runtime::{dispatch, reset};
 
 export_plugin!(
     "@nexus-terminal/file-manager",
@@ -204,7 +204,8 @@ export_plugin!(
         "plugin.tick",
         "plugin.stop"
     ],
-    dispatch
+    dispatch,
+    reset = reset
 );
 
 type ResultValue = Result<Value, Problem>;

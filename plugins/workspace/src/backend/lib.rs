@@ -10,7 +10,7 @@ mod terminal;
 use nexus_plugin::{export_plugin, Host, Problem, Request, INVALID, NOT_FOUND};
 use serde_json::{json, Value};
 use sessions::Registry;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Mutex, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 export_plugin!(
@@ -23,13 +23,27 @@ export_plugin!(
         "plugin.tick",
         "plugin.stop"
     ],
-    dispatch
+    dispatch,
+    reset = reset
 );
 
 const FAILED: Problem = Problem(500, "WORKSPACE_OPERATION_FAILED");
 type Reply = Result<Value, Problem>;
 
-static SESSIONS: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
+// None means registration only, or plugin.stop confirmed every close.
+static SESSIONS: Mutex<Option<Registry>> = Mutex::new(None);
+
+fn reset() -> bool {
+    let mut sessions = match SESSIONS.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(err)) => err.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
+    };
+    // No host calls are possible after shutdown. Release any local data
+    // left by a skipped stop, but refuse reuse without confirmed cleanup.
+    let stopped = sessions.take().is_none();
+    streams::reset() && stopped && !SESSIONS.is_poisoned()
+}
 
 fn valid_id(id: &str) -> bool {
     id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()
@@ -46,7 +60,8 @@ fn dispatch(host: &dyn Host, event: &str, input: Value) -> Reply {
     if event == "stream.handle" {
         return streams::event(input);
     }
-    let mut registry = SESSIONS.lock().map_err(|_| FAILED)?;
+    let mut sessions = SESSIONS.lock().map_err(|_| FAILED)?;
+    let registry = sessions.get_or_insert_with(Registry::default);
     let reply = match event {
         "http.handle" => {
             let req: Request = serde_json::from_value(input).map_err(|_| INVALID)?;
@@ -79,8 +94,12 @@ fn dispatch(host: &dyn Host, event: &str, input: Value) -> Reply {
             Ok(json!({}))
         }
         "plugin.stop" => {
-            registry.stop(host);
-            return streams::stop();
+            let closed = registry.stop(host);
+            if !streams::reset() || !closed {
+                return Err(FAILED);
+            }
+            *sessions = None;
+            return Ok(json!({}));
         }
         _ => Err(NOT_FOUND),
     };

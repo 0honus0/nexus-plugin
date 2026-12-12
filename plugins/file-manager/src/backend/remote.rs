@@ -153,8 +153,8 @@ impl Session {
         }
         Ok(data)
     }
-    pub fn close(&self, host: &dyn Host) {
-        let _ = self.call(host, "ssh.close", json!({}));
+    pub fn close(&self, host: &dyn Host) -> bool {
+        self.call(host, "ssh.close", json!({})).is_ok()
     }
     pub fn attrs(&self, host: &dyn Host, p: &str) -> ResultValue {
         self.call(host, "sftp.stat", json!({"path":path(p)?}))

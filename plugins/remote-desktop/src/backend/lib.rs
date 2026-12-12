@@ -12,7 +12,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 use tokio::runtime::{Builder, Handle, Runtime};
@@ -20,10 +23,23 @@ use tokio::runtime::{Builder, Handle, Runtime};
 export_plugin!(
     "@nexus-terminal/remote-desktop",
     &["http.handle", "ws.handle", "plugin.tick", "plugin.stop"],
-    dispatch
+    dispatch,
+    reset = reset
 );
 
 static DESKTOPS: Mutex<Option<Service>> = Mutex::new(None);
+
+// An idle runtime can have retired before plugin.stop. Count its blocking
+// workers too, since DNS can outlive cancellation and shutdown_timeout.
+static WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+fn reset() -> bool {
+    let Ok(mut state) = DESKTOPS.lock() else {
+        return false;
+    };
+    *state = None;
+    WORKERS.load(Ordering::Acquire) == 0
+}
 
 fn dispatch(host: &dyn Host, method: &str, input: Value) -> Result<Value, Problem> {
     let mut state = DESKTOPS.lock().map_err(|_| INTERNAL)?;
@@ -44,7 +60,7 @@ fn dispatch(host: &dyn Host, method: &str, input: Value) -> Result<Value, Proble
         "http.handle" => {
             let request = serde_json::from_value(input).map_err(|_| INVALID)?;
             if state.is_none() {
-                *state = Some(Service::new(gateway::address())?);
+                *state = Some(Service::new(gateway::address(), &WORKERS)?);
             }
             return state.as_mut().ok_or(INTERNAL)?.handle(host, request);
         }
@@ -252,9 +268,18 @@ struct Service {
 }
 
 impl Service {
-    fn new(gateway: Option<Endpoint>) -> Result<Self, Problem> {
+    fn new(gateway: Option<Endpoint>, workers: &'static AtomicUsize) -> Result<Self, Problem> {
         let runtime = Builder::new_multi_thread()
             .worker_threads(1)
+            // Reserve before spawn, so a worker not yet scheduled at shutdown
+            // also prevents reuse. A failed spawn conservatively retires the image.
+            .thread_name_fn(move || {
+                workers.fetch_add(1, Ordering::AcqRel);
+                "nexus-desktop".into()
+            })
+            .on_thread_stop(move || {
+                workers.fetch_sub(1, Ordering::AcqRel);
+            })
             .enable_all()
             .build()
             .map_err(|_| INTERNAL)?;

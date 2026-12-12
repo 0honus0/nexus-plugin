@@ -11,7 +11,8 @@ use std::sync::{LazyLock, Mutex};
 export_plugin!(
     "@nexus-terminal/remote-tools",
     &["rpc.handle", "plugin.stop"],
-    dispatch
+    dispatch,
+    reset = reset
 );
 
 const SSH: &str = "@nexus-terminal/ssh";
@@ -22,9 +23,19 @@ const UNAVAILABLE: Problem = Problem(503, "PLUGIN_DEPENDENCY_NOT_RUNNING");
 struct Service {
     samples: HashMap<String, status::Sample>,
     archives: HashMap<String, archive::Task>,
+    cleanup_unconfirmed: bool,
 }
 
 static SERVICE: LazyLock<Mutex<Service>> = LazyLock::new(Default::default);
+
+fn reset() -> bool {
+    let Ok(mut service) = SERVICE.lock() else {
+        return false;
+    };
+    // Only plugin.stop may use host callbacks to cancel work owned by SSH.
+    let old = std::mem::take(&mut *service);
+    old.archives.is_empty() && !old.cleanup_unconfirmed
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,7 +57,7 @@ impl Service {
         match event {
             "plugin.stop" => {
                 self.close_archives(host, None);
-                *self = Self::default();
+                self.samples.clear();
                 Ok(json!({}))
             }
             "rpc.handle" => {

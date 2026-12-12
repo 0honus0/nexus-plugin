@@ -2,7 +2,7 @@ use super::*;
 use crate::streams;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     ffi::CStr,
     sync::atomic::{AtomicU64, Ordering},
@@ -15,6 +15,9 @@ struct Store {
     fail: &'static str,
     lost_ack: &'static str,
     fail_uuid: bool,
+    fail_delete: &'static str,
+    fail_readback: bool,
+    unreadable: Cell<bool>,
     ids: RefCell<Vec<String>>,
 }
 
@@ -22,9 +25,11 @@ impl Host for Store {
     fn invoke(&self, method: &CStr, input: Value) -> Reply {
         match method.to_bytes() {
             b"storage.delete" => {
-                self.entries
-                    .borrow_mut()
-                    .remove(input["key"].as_str().unwrap());
+                let key = input["key"].as_str().unwrap();
+                if self.fail_delete == key {
+                    return Err(STORAGE);
+                }
+                self.entries.borrow_mut().remove(key);
                 Ok(json!({}))
             }
             b"upload.read" if input["id"] == "image-upload" => {
@@ -38,10 +43,16 @@ impl Host for Store {
     }
 
     fn get(&self, key: &str) -> Reply {
+        if self.unreadable.replace(false) {
+            return Err(STORAGE);
+        }
         Ok(self.entries.borrow().get(key).cloned().unwrap_or_default())
     }
 
     fn set(&self, key: &str, value: &Value) -> Result<(), Problem> {
+        if self.fail == key || self.lost_ack == key {
+            self.unreadable.set(self.fail_readback);
+        }
         if self.fail == key {
             return Err(STORAGE);
         }
@@ -80,6 +91,20 @@ impl Store {
 
     fn delete(&self, path: &str, version: &str) -> Reply {
         self.call(json!({"method":"DELETE","path":path,"query":{"version":version}}))
+    }
+
+    fn put_image(&self, version: u64, data: &[u8]) -> Reply {
+        *self.upload.borrow_mut() = data.to_vec().into();
+        self.call(json!({"method":"PUT","path":"/appearance/image","upload":"image-upload","headers":{"if-match":version.to_string()}}))
+    }
+
+    fn image(&self, appearance: &Value) -> Vec<u8> {
+        let id = appearance["image"]["id"].as_str().unwrap();
+        download(
+            &self
+                .send("GET", &format!("/appearance/image/{id}"), Value::Null)
+                .unwrap(),
+        )
     }
 
     fn get_json(&self, path: &str) -> Value {
@@ -442,4 +467,128 @@ fn image_mime_comes_from_the_signature() {
     ] {
         assert_eq!(appearance::image_type(invalid), None);
     }
+}
+
+fn large_image() -> Vec<u8> {
+    let mut bytes = b"GIF89a".to_vec();
+    bytes.resize(2 << 20, b'x');
+    bytes
+}
+
+#[test]
+fn rejected_appearance_index_discards_both_staged_assets() {
+    let mut store = Store::default();
+    let raw = large_image();
+    store.fail = "appearance";
+    assert_eq!(store.put_image(0, &raw), Err(STORAGE));
+    assert!(store.entries.borrow().is_empty());
+    store.fail = "";
+    let first = store.put_image(0, b"GIF89a1").unwrap()["body"].clone();
+    let before = store.entries.borrow().clone();
+    for key in ["background.false.2", "appearance"] {
+        store.fail = key;
+        assert_eq!(store.put_image(1, &raw), Err(STORAGE));
+        assert_eq!(*store.entries.borrow(), before);
+        assert_eq!(store.image(&first), b"GIF89a1");
+    }
+    store.lost_ack = "appearance";
+    store.fail = "";
+    let next = store.put_image(1, b"GIF89a2").unwrap();
+    assert_eq!(store.image(&next["body"]), b"GIF89a2");
+    assert_eq!(store.entries.borrow().len(), 3);
+}
+
+#[test]
+fn unknown_image_commit_retains_both_generations_until_short_replacement() {
+    let raw = large_image();
+    for committed in [false, true] {
+        let mut store = Store::default();
+        store.put_image(0, b"GIF89a1").unwrap();
+        store.fail_readback = true;
+        if committed {
+            store.lost_ack = "appearance";
+        } else {
+            store.fail = "appearance";
+        }
+        assert_eq!(store.put_image(1, &raw), Err(STORAGE));
+        for key in [
+            "appearance.true.0",
+            "appearance.false.0",
+            "background.true.0",
+            "background.false.3",
+        ] {
+            assert!(store.get(key).unwrap().is_string());
+        }
+        store.fail = "";
+        store.lost_ack = "";
+        let current = store.get_json("/appearance");
+        let version = if committed { 2 } else { 1 };
+        assert_eq!(current["version"], version);
+        assert_eq!(
+            store.image(&current),
+            if committed {
+                raw.as_slice()
+            } else {
+                b"GIF89a1"
+            }
+        );
+        let short = store.put_image(version, b"GIF89a2").unwrap();
+        assert_eq!(store.image(&short["body"]), b"GIF89a2");
+        assert_eq!(store.entries.borrow().len(), 3);
+    }
+}
+
+#[test]
+fn interrupted_cleanup_is_retried_on_image_removal() {
+    let mut store = Store::default();
+    store.put_image(0, &large_image()).unwrap();
+    store.fail_delete = "background.true.1";
+    let current = store.put_image(1, b"GIF89a2").unwrap()["body"].clone();
+    assert!(store.get("background.true.0").unwrap().is_string());
+    assert!(store.get("background.true.1").unwrap().is_string());
+    assert!(store.get("background.true.2").unwrap().is_null());
+    assert_eq!(store.delete("/appearance/image", "2"), Err(STORAGE));
+    assert_eq!(store.get_json("/appearance"), current);
+    assert_eq!(store.image(&current), b"GIF89a2");
+    store.fail_delete = "";
+    store.delete("/appearance/image", "2").unwrap();
+    assert_eq!(store.entries.borrow().len(), 2);
+    assert!(store.get_json("/appearance")["image"].is_null());
+}
+
+#[test]
+fn short_settings_rewrite_reclaims_unused_document_tail_and_keeps_image() {
+    let mut store = Store::default();
+    let current = store.put_image(0, b"GIF89a1").unwrap()["body"].clone();
+    store.fail = "appearance";
+    store.fail_readback = true;
+    let post = json!({"version":0,"value":{"name":"large","html":"\u{1}".repeat(256<<10)}});
+    assert_eq!(
+        store.send("POST", "/appearance/presets", post),
+        Err(STORAGE)
+    );
+    assert!(store.get("appearance.false.3").unwrap().is_string());
+    let id = store.ids.borrow().last().unwrap().clone();
+    assert!(streams::event(json!({"event":"read","id":id})).is_err());
+    store.fail = "";
+    let response = store
+        .send(
+            "PATCH",
+            "/appearance/settings",
+            json!({"version":1,"value":{"fit":"contain"}}),
+        )
+        .unwrap();
+    let saved = &response["body"];
+    assert_eq!(current["image"], saved["image"]);
+    assert_eq!(store.image(saved), b"GIF89a1");
+    // The host backup uses the independently selected slots in one index.
+    assert_eq!(
+        store.get("appearance").unwrap(),
+        json!({
+            "document":{"slot":false,"size":serde_json::to_vec(saved).unwrap().len()},
+            "image":{"slot":true,"size":7}
+        })
+    );
+    assert_eq!(store.entries.borrow().len(), 3);
+    assert_eq!(*saved, store.get_json("/appearance"));
 }

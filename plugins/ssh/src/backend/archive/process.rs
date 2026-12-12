@@ -2,7 +2,7 @@ use super::{
     listing::Listing, Arc, Duration, Ordering, Progress, Request, Result, BAD_PASSWORD, FAILED,
     MISSING, PASSWORD_REQUIRED, UNKNOWN,
 };
-use crate::{channel, quote, token, Client, Session};
+use crate::{quote, token, Client, Purpose, Session};
 use russh::{ChannelMsg, Pty};
 use std::collections::VecDeque;
 use tokio::time::timeout;
@@ -24,7 +24,7 @@ impl Endpoint {
     async fn open(&self, command: String, pty: bool) -> Result<Transport> {
         match self {
             Self::Ssh(client) => {
-                let session = channel(client).await.map_err(|e| {
+                let session = client.session(Purpose::Command).await.map_err(|e| {
                     if e == crate::CHANNEL {
                         MISSING
                     } else {

@@ -1,7 +1,7 @@
 mod progress;
 
 use super::{closed, command, unavailable, Request, DISCONNECTED, UNKNOWN};
-use crate::{channel, files, token, Client, Peer, Session, CHANNEL_WAIT};
+use crate::{files, token, Client, Peer, Purpose, Session, CHANNEL_WAIT};
 use nexus_plugin::{Problem, Response};
 use russh::{ChannelMsg, Sig};
 use russh_sftp::{
@@ -257,7 +257,7 @@ impl Transfer<'_> {
             }
             let mut ch = tokio::select! {
                 _ = self.cancel.cancelled() => return unavailable(),
-                opened = channel(self.source) => match opened {
+                opened = self.source.session(Purpose::Command) => match opened {
                     Ok(c) => c,
                     Err(_) => return unavailable(),
                 },
@@ -381,7 +381,7 @@ async fn exit_status(
 async fn probe(source: &Client, command: String, cancel: &CancellationToken) -> bool {
     let mut ch = tokio::select! {
         _ = cancel.cancelled() => return false,
-        opened = channel(source) => match opened {
+        opened = source.session(Purpose::Command) => match opened {
             Ok(ch) => ch,
             Err(_) => return false,
         },

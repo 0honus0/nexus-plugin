@@ -2,22 +2,14 @@
 //! settings and image together by switching a single index after staging.
 use super::{appearance, catalog, only, Reply, STORAGE};
 use crate::streams;
-use base64::{engine::general_purpose::STANDARD, Engine};
+use nexus_document::{publish_index, Document as Blob};
 use nexus_plugin::{Host, Problem};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-const BLOCK: usize = 512 << 10;
 // Fifty 256 KiB HTML presets can grow sixfold when JSON escaped.
 const MAX_DOCUMENT: usize = 80 << 20;
-
-#[derive(Default, Clone, Copy, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Blob {
-    slot: bool,
-    size: usize,
-}
 
 #[derive(Default, Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -30,55 +22,6 @@ pub(super) struct Document {
     name: &'static str,
     index: Index,
     pub(super) value: Value,
-}
-
-impl Blob {
-    fn key(self, name: &str, i: usize) -> String {
-        format!("{name}.{}.{i}", self.slot)
-    }
-
-    fn read(self, host: &dyn Host, name: &str) -> Result<Vec<u8>, Problem> {
-        let mut bytes = Vec::new();
-        for i in 0..self.size.div_ceil(BLOCK) {
-            let raw = host.get(&self.key(name, i)).map_err(|_| STORAGE)?;
-            let encoded = raw.as_str().ok_or(STORAGE)?;
-            let expected = BLOCK.min(self.size - bytes.len());
-            if encoded.len() != expected.div_ceil(3) * 4 {
-                return Err(STORAGE);
-            }
-            let part = STANDARD.decode(encoded).map_err(|_| STORAGE)?;
-            if part.len() != expected {
-                return Err(STORAGE);
-            }
-            bytes.try_reserve(expected).map_err(|_| STORAGE)?;
-            bytes.extend_from_slice(&part);
-        }
-        Ok(bytes)
-    }
-
-    fn delete(self, host: &dyn Host, name: &str) {
-        for i in 0..self.size.div_ceil(BLOCK) {
-            let _ = host.invoke(c"storage.delete", json!({"key":self.key(name,i)}));
-        }
-    }
-
-    fn stage(self, host: &dyn Host, name: &str, data: &[u8]) -> Result<Self, Problem> {
-        let mut next = Self {
-            slot: !self.slot,
-            size: 0,
-        };
-        for (i, chunk) in data.chunks(BLOCK).enumerate() {
-            next.size += chunk.len();
-            if host
-                .set(&next.key(name, i), &Value::String(STANDARD.encode(chunk)))
-                .is_err()
-            {
-                next.delete(host, name);
-                return Err(STORAGE);
-            }
-        }
-        Ok(next)
-    }
 }
 
 impl Document {
@@ -97,21 +40,22 @@ impl Document {
             });
         }
         let index: Index = serde_json::from_value(raw).map_err(|_| STORAGE)?;
-        if !(1..=MAX_DOCUMENT).contains(&index.document.size)
-            || index.image.size > appearance::IMAGE_LIMIT
+        if !(1..=MAX_DOCUMENT).contains(&index.document.size())
+            || index.image.size() > appearance::IMAGE_LIMIT
         {
             return Err(STORAGE);
         }
         let mut value: Value =
-            serde_json::from_slice(&index.document.read(host, name)?).map_err(|_| STORAGE)?;
+            serde_json::from_slice(&index.document.read_bytes(host, name).map_err(|_| STORAGE)?)
+                .map_err(|_| STORAGE)?;
         let valid = if name == "catalog" {
-            index.image.size == 0
+            index.image.size() == 0
                 && only(&value, &["commands", "themes", "preferences"])
                 && catalog::valid_preferences(&mut value["preferences"])
                 && catalog::valid_items("commands", &mut value["commands"])
                 && catalog::valid_items("themes", &mut value["themes"])
         } else {
-            appearance::valid_snapshot(&value, index.image.size)
+            appearance::valid_snapshot(&value, index.image.size())
                 && catalog::valid_items("presets", &mut value["presets"])
         };
         if !valid {
@@ -121,7 +65,10 @@ impl Document {
     }
 
     pub(super) fn image(&self, host: &dyn Host) -> Result<Vec<u8>, Problem> {
-        self.index.image.read(host, "background")
+        self.index
+            .image
+            .read_bytes(host, "background")
+            .map_err(|_| STORAGE)
     }
 
     pub(super) fn snapshot(self, host: &dyn Host) -> Reply {
@@ -168,26 +115,37 @@ impl Document {
 
     fn commit(&self, host: &dyn Host, body: &[u8], image: Option<&[u8]>) -> Result<(), Problem> {
         let mut next = self.index;
-        next.document = self.index.document.stage(host, self.name, body)?;
+        next.document = self
+            .index
+            .document
+            .stage_bytes(host, self.name, body)
+            .map_err(|_| STORAGE)?;
         if let Some(data) = image {
             next.image = self
                 .index
                 .image
-                .stage(host, "background", data)
-                .inspect_err(|_| next.document.delete(host, self.name))?;
+                .stage_bytes(host, "background", data)
+                .map_err(|_| STORAGE)
+                .inspect_err(|_| next.document.discard(host, self.name))?;
         }
-        let value = json!(next);
-        if host.set(self.name, &value).is_err()
-            && host.get(self.name).map_err(|_| STORAGE)? != value
-        {
-            // A lost acknowledgement can mean the new index is live. Do not
-            // discard either slot unless the active generation is confirmed.
-            return Err(STORAGE);
-        }
-        self.index.document.delete(host, self.name);
+        let previous = if self.index.document.size() == 0 {
+            Value::Null
+        } else {
+            json!(self.index)
+        };
+        let published =
+            publish_index(host, self.name, &previous, &json!(next)).map_err(|_| STORAGE)?;
+        let unused = if published { self.index } else { next };
+        unused.document.discard(host, self.name);
+        // Settings-only saves keep referring to the same background on either
+        // outcome. Never retire that generation unless an image was staged.
         if image.is_some() {
-            self.index.image.delete(host, "background");
+            unused.image.discard(host, "background");
         }
-        Ok(())
+        if published {
+            Ok(())
+        } else {
+            Err(STORAGE)
+        }
     }
 }

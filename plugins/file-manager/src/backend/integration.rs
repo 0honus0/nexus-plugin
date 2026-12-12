@@ -369,6 +369,11 @@ fn sessions_require_confirmation_and_are_bound_to_their_owner() {
     assert_eq!(s.ws(&h, attach.clone()).unwrap()["close"], 1008);
     attach["session"] = json!("tester");
     assert_eq!(s.ws(&h, attach.clone()).unwrap(), json!({}));
+    attach["event"] = json!("poll");
+    assert_eq!(
+        s.ws(&h, attach.clone()).unwrap(),
+        json!({"pollAfterMs":1000})
+    );
     attach["event"] = json!("close");
     attach["code"] = json!(1000);
     s.ws(&h, attach).unwrap();
@@ -384,6 +389,7 @@ fn streamed_upload_range_edit_conflict_and_notification() {
     let ws =
         |event: &str| json!({"id":"monitor","session":"tester","path":"/transfers","event":event});
     s.ws(&h, ws("open")).unwrap();
+    assert_eq!(s.ws(&h, ws("poll")).unwrap(), json!({}));
     let mut put = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
     put.query = BTreeMap::from([("path".into(), "/file".into()), ("size".into(), "6".into())]);
     h.chunks
@@ -1136,6 +1142,14 @@ fn sessions_allow_parallel_tabs_and_reconnect_for_two_minutes() {
     assert!(s.sessions[&last].expires >= start + 120000);
     assert_eq!(s.ws(&h, event("open", "second")).unwrap(), json!({}));
     assert_eq!(s.sessions[&last].socket.as_deref(), Some("second"));
+    assert_eq!(
+        s.ws(&h, event("poll", "first")).unwrap(),
+        json!({"close":1008})
+    );
+    assert_eq!(
+        s.ws(&h, event("poll", "second")).unwrap(),
+        json!({"pollAfterMs":1000})
+    );
     s.ws(&h, event("close", "second")).unwrap();
     s.sessions.get_mut(&last).unwrap().expires = now();
     s.tick(&h);

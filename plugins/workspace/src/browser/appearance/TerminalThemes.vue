@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { WorkspaceModuleError } from '../workspace-error';
+	import { WorkspaceModuleError } from '../../../../../shared/browser/workspace/workspace-error.js';
 
 	import { computed, ref, watch, useId } from 'vue';
 	import { Palette, Plus, Upload, Download, Pencil, Trash2, Check, Code, Search } from '@lucide/vue';

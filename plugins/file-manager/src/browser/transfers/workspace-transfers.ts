@@ -8,7 +8,7 @@ import {
 	isUncertainTransferError,
 	type TransferTask,
 } from '../../shared/workspace-transfer-types';
-import { describeWorkspaceError } from '../workspace-error';
+import { describeWorkspaceError } from '../../../../../shared/browser/workspace/workspace-error.js';
 import { WorkspaceClient } from '../workspace-client';
 import { workspaceUuid } from '../workspace-uuid';
 import { groupTransferTasks } from './transfer-presentation';

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { DirectoryPageSchema } from '../shared/workspace-file-http-types.js';
 import { FileEntrySchema, type RemoteDirectory } from '../shared/workspace-file-types';
 import { PluginHttpError, type PluginBrowserLogInput, type PluginContextApi } from 'nexus-terminal/browser';
-import { describeWorkspaceError } from './workspace-error.js';
+import { describeWorkspaceError } from '../../../../shared/browser/workspace/workspace-error.js';
 
 export function isHttpRequestCanceled(cause: unknown): boolean {
 	return cause instanceof DOMException && cause.name === 'AbortError';

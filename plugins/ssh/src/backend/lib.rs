@@ -1,6 +1,7 @@
 //! Process-local SSH sessions. Only the synchronous RPC invocation borrows the
 //! host callback. A plugin image owns its runtime and drains it on plugin.stop.
 mod archive;
+mod channel;
 mod connect;
 mod direct;
 mod files;
@@ -8,6 +9,7 @@ mod terminal;
 mod transport;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use channel::{Client, Purpose};
 use connect::Verifier;
 use nexus_plugin::{export_plugin, Host, Problem, Response, INTERNAL, NOT_FOUND};
 use russh::{client, Channel, Disconnect};
@@ -30,7 +32,6 @@ export_plugin!(
     dispatch
 );
 
-type Client = client::Handle<Verifier>;
 type Session = Channel<client::Msg>;
 const INVALID: Problem = Problem(400, "SSH_INVALID_OPTIONS");
 const CANCELLED: Problem = Problem(409, "SSH_OPERATION_CANCELLED");
@@ -52,13 +53,6 @@ fn cancelled(host: &dyn Host) -> bool {
     !host
         .invoke(c"request.cancelled", json!({}))
         .is_ok_and(|v| v["cancelled"] == false)
-}
-
-async fn channel(client: &Client) -> Result<Session, Problem> {
-    timeout(CHANNEL_WAIT, client.channel_open_session())
-        .await
-        .map_err(|_| TIMEOUT)?
-        .map_err(|_| CHANNEL)
 }
 
 #[derive(Clone)]
@@ -161,7 +155,9 @@ impl Provider {
             conn.files.close().await;
             let _ = timeout(
                 Duration::from_secs(1),
-                conn.client.disconnect(Disconnect::ByApplication, "", ""),
+                conn.client
+                    .handle
+                    .disconnect(Disconnect::ByApplication, "", ""),
             )
             .await;
             drop(conn.transport);

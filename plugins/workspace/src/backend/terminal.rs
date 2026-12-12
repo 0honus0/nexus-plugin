@@ -312,11 +312,18 @@ impl Session {
                 }
                 return close(1008);
             }
-            "poll" if self.next_status.is_none_or(|t| Instant::now() >= t) => {
+            "poll" => {
+                let now = Instant::now();
+                if let Some(next) = self.next_status.filter(|t| *t > now) {
+                    // Round up to avoid an extra poll just before the sample is due.
+                    let ms = (next - now).as_nanos().div_ceil(1_000_000).min(1000);
+                    return json!({"pollAfterMs":ms});
+                }
                 let mut response = call(host, TOOLS, "status.poll", json!({"handle":self.handle}));
                 if response["status"] == 202 {
-                    self.next_status = Some(Instant::now() + Duration::from_millis(100));
-                    return json!({});
+                    const RETRY: Duration = Duration::from_millis(100);
+                    self.next_status = Some(Instant::now() + RETRY);
+                    return json!({"pollAfterMs":RETRY.as_millis()});
                 }
                 self.next_status = Some(Instant::now() + Duration::from_secs(3));
                 let mut sample = response["body"].take();

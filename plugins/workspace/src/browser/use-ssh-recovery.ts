@@ -3,7 +3,7 @@ import type { PluginContextApi } from 'nexus-terminal/browser';
 import { SessionReconnectResultSchema, type HostConfirmation } from '../shared/workspace-types';
 import type { SessionTransport } from './use-session-transport';
 import { WorkspaceClient } from './workspace-client';
-import { describeWorkspaceError } from './workspace-error';
+import { describeWorkspaceError } from '../../../../shared/browser/workspace/workspace-error.js';
 import { acceptWorkspaceHost, type WorkspaceHostTrust } from './workspace-host-trust';
 
 const retryDelays = [2000, 4000, 8000];

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
-import { describeWorkspaceError } from './workspace-error.js';
+import { describeWorkspaceError } from '../../../../shared/browser/workspace/workspace-error.js';
 
 export function isHttpRequestCanceled(cause: unknown): boolean {
 	return cause instanceof DOMException && cause.name === 'AbortError';

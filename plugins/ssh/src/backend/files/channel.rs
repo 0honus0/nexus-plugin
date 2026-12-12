@@ -105,7 +105,7 @@ impl Drop for Opening {
 }
 
 pub(crate) async fn open(client: &Client) -> FileResult<Session> {
-    let mut pending = Opening(Some(crate::channel(client).await?));
+    let mut pending = Opening(Some(client.session(crate::Purpose::Files).await?));
     let channel = pending.0.as_ref().ok_or(CHANNEL)?;
     timeout(IDLE, channel.request_subsystem(true, "sftp"))
         .await

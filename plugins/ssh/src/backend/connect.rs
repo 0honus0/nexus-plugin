@@ -384,7 +384,7 @@ async fn establish(o: Options, jump: Option<Arc<Client>>) -> Result<Outcome, Pro
     };
 
     let mut connection = Connection {
-        client: Arc::new(client),
+        client: Arc::new(Client::new(client)),
         peer,
         transport,
         latency_ms,

@@ -13,12 +13,38 @@ use std::ops::Range;
 const BLOCK: usize = 512 * 1024;
 
 #[derive(Copy, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Document {
     slot: bool,
     size: usize,
 }
 
+/// Publish a staged index. Return false only if its previous value (null on
+/// first write) is confirmed. On error neither generation may be discarded.
+pub fn publish_index(
+    host: &dyn Host,
+    name: &str,
+    previous: &Value,
+    next: &Value,
+) -> Result<bool, Problem> {
+    if host.set(name, next).is_ok() {
+        return Ok(true);
+    }
+    let current = host.get(name).map_err(|_| FAILED)?;
+    if current == *next {
+        Ok(true)
+    } else if current == *previous {
+        Ok(false)
+    } else {
+        Err(FAILED)
+    }
+}
+
 impl Document {
+    pub fn size(self) -> usize {
+        self.size
+    }
+
     fn key(self, name: &str, index: usize) -> String {
         format!("{name}.{}.{index}", self.slot)
     }
@@ -59,21 +85,7 @@ impl Document {
         if doc.size == 0 {
             return Err(FAILED);
         }
-        let mut bytes = Vec::new();
-        for i in 0..doc.size.div_ceil(BLOCK) {
-            let value = host.get(&doc.key(name, i)).map_err(|_| FAILED)?;
-            let chunk = value.as_str().ok_or(FAILED)?;
-            let size = (doc.size - bytes.len()).min(BLOCK);
-            if chunk.len() != size.div_ceil(3) * 4 {
-                return Err(FAILED);
-            }
-            let decoded = STANDARD.decode(chunk).map_err(|_| FAILED)?;
-            if decoded.len() != size {
-                return Err(FAILED);
-            }
-            bytes.try_reserve(size).map_err(|_| FAILED)?;
-            bytes.extend_from_slice(&decoded);
-        }
+        let bytes = doc.read_bytes(host, name)?;
         Ok((serde_json::from_slice(&bytes).map_err(|_| FAILED)?, doc))
     }
 
@@ -84,6 +96,43 @@ impl Document {
         value: &impl Serialize,
     ) -> Result<Self, Problem> {
         let bytes = serde_json::to_vec(value).map_err(|_| FAILED)?;
+        let next = self.stage_bytes(host, name, &bytes)?;
+        let previous = if self.size == 0 {
+            Value::Null
+        } else {
+            json!({"document":self})
+        };
+        if !publish_index(host, name, &previous, &json!({"document":next}))? {
+            next.discard(host, name);
+            return Err(FAILED);
+        }
+        self.discard(host, name);
+        Ok(next)
+    }
+
+    /// Read the indexed bytes. An absent optional asset has size zero.
+    pub fn read_bytes(self, host: &dyn Host, name: &str) -> Result<Vec<u8>, Problem> {
+        let mut bytes = Vec::new();
+        for i in 0..self.size.div_ceil(BLOCK) {
+            let value = host.get(&self.key(name, i)).map_err(|_| FAILED)?;
+            let chunk = value.as_str().ok_or(FAILED)?;
+            let size = (self.size - bytes.len()).min(BLOCK);
+            if chunk.len() != size.div_ceil(3) * 4 {
+                return Err(FAILED);
+            }
+            let decoded = STANDARD.decode(chunk).map_err(|_| FAILED)?;
+            if decoded.len() != size {
+                return Err(FAILED);
+            }
+            bytes.try_reserve(size).map_err(|_| FAILED)?;
+            bytes.extend_from_slice(&decoded);
+        }
+        Ok(bytes)
+    }
+
+    /// Prepare a replacement without changing any index. A caller staging
+    /// several assets must publish them together before retiring the originals.
+    pub fn stage_bytes(self, host: &dyn Host, name: &str, bytes: &[u8]) -> Result<Self, Problem> {
         let next = Self {
             slot: !self.slot,
             size: bytes.len(),
@@ -101,24 +150,12 @@ impl Document {
                 return Err(FAILED);
             }
         }
-        let index = json!({"document":next});
-        if host.set(name, &index).is_err() {
-            let current = host.get(name).map_err(|_| FAILED)?;
-            if current != index {
-                // Never delete a slot after an ambiguous response. An unchanged
-                // index, including the empty first generation, proves ownership.
-                if (self.size == 0 && current.is_null())
-                    || (self.size != 0 && current == json!({"document":self}))
-                {
-                    next.delete(host, name, 0..count)?;
-                }
-                return Err(FAILED);
-            }
-        }
-        // The index is committed. Returning an error here could cause the
-        // caller to undo references belonging to the published document.
-        // A later reuse of this slot will reclaim any remaining prefix.
-        let _ = self.delete(host, name, 0..self.size.div_ceil(BLOCK));
         Ok(next)
+    }
+
+    /// Only discard a complete generation known to be unreferenced. Cleanup
+    /// cannot undo a confirmed commit. The next reuse retries any leftover tail.
+    pub fn discard(self, host: &dyn Host, name: &str) {
+        let _ = self.delete(host, name, 0..self.size.div_ceil(BLOCK));
     }
 }

@@ -310,7 +310,11 @@ impl State {
                             session.expires = now() + 120000;
                         }
                     }
-                    "poll" if session.socket.as_deref() == Some(id) => (),
+                    // This socket only tracks attachment. Transfer events
+                    // use their own socket and keep the default poll rate.
+                    "poll" if session.socket.as_deref() == Some(id) => {
+                        return Ok(json!({"pollAfterMs":1000}));
+                    }
                     _ => return Ok(json!({"close":1008})),
                 }
             }

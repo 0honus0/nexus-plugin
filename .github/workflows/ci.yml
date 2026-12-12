@@ -1,8 +1,9 @@
 name: Plugin CI
 
 on:
+  workflow_call:
   push:
-    branches: [main, refactor/go-host]
+    branches: [refactor/go-host]
   pull_request:
     branches: [main, refactor/go-host]
   workflow_dispatch:
@@ -10,7 +11,6 @@ on:
       host_ref:
         description: Matching Nexus Terminal branch or commit
         type: string
-        default: refactor/go-host
 
 permissions:
   contents: read
@@ -20,11 +20,39 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      host: ${{ steps.host.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: plugin
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: host
+        with:
+          repository: 0honus0/nexus-terminal
+          ref: ${{ inputs.host_ref || github.base_ref || github.ref_name }}
+          path: host
+          persist-credentials: false
+      - name: Validate versions and exercise the offline release flow
+        working-directory: plugin
+        run: |
+          python3 scripts/release.py check
+          python3 scripts/test_release.py
+
   checks:
+    needs: source
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
@@ -41,7 +69,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: 0honus0/nexus-terminal
-          ref: ${{ inputs.host_ref || github.base_ref || github.ref_name }}
+          ref: ${{ needs.source.outputs.host }}
           path: host
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -78,7 +106,7 @@ jobs:
           NEXUS_TEST_IMAGE=nexus-terminal:plugin-ci go -C ../host test -count=1 -run '^TestNativeImage$' ./cmd/nexus
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nexus-plugins-linux-${{ runner.arch }}
+          name: nexus-plugins-linux-${{ matrix.arch }}
           path: plugin/dist/native
           if-no-files-found: error
           retention-days: 7

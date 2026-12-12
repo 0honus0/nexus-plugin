@@ -8,7 +8,7 @@
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 	import { WorkspaceClient } from './workspace-client.js';
-	import { WorkspaceModuleError } from './workspace-error.js';
+	import { WorkspaceModuleError } from '../../../../shared/browser/workspace/workspace-error.js';
 	import { workspaceUuid } from './workspace-uuid.js';
 	import type { FileManagerI18n } from './file-manager-i18n.js';
 	import type { FileManagerWindow } from './file-manager-window.js';

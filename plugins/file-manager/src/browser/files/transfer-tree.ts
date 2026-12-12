@@ -1,5 +1,5 @@
 import { isArchivePathComponent } from '../../shared/workspace-transfer-http-types';
-import { WorkspaceModuleError } from '../workspace-error';
+import { WorkspaceModuleError } from '../../../../../shared/browser/workspace/workspace-error.js';
 
 export interface UploadTreeEntry {
 	readonly path: string;

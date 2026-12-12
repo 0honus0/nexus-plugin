@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 [dependencies]
 anstyle-parse = { version = "1", default-features = false }
 base64 = "0.22"
+nexus-document = { path = "../../shared/rust/document" }
 nexus-plugin = { path = "../../../host/sdk/rust" }
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }

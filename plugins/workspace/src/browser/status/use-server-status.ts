@@ -1,7 +1,7 @@
 import { onScopeDispose, shallowRef, ref, watch } from 'vue';
 import { useDocumentVisibility } from '@vueuse/core';
 import type { PluginContextApi } from 'nexus-terminal/browser';
-import type { ErrorDetail } from '../../shared/workspace-diagnostic-types.js';
+import type { ErrorDetail } from '../../../../../shared/browser/workspace/workspace-diagnostic-types.js';
 import { emptyStatusHistory, appendStatusHistory } from './status-history';
 import { StatusEventSchema, type ServerStatus } from '../../shared/workspace-status-types';
 

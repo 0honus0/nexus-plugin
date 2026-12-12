@@ -677,14 +677,20 @@ async fn unclaimed_authenticated_connection_and_shell_are_released_on_expiry() {
     assert!(p.connections.is_empty());
 }
 
-#[tokio::test]
-async fn late_status_channel_is_closed_without_exec_or_duplicate_opens() {
+enum Event {
+    Opening(server::ChannelOpenHandle),
+    Exec,
+    Subsystem,
+    Closed,
+}
+
+async fn delayed_connection() -> (
+    Provider,
+    Value,
+    tokio::sync::mpsc::UnboundedReceiver<Event>,
+    tokio::task::JoinHandle<()>,
+) {
     use tokio::sync::mpsc;
-    enum Event {
-        Opening(server::ChannelOpenHandle),
-        Exec,
-        Closed,
-    }
     struct Delayed(mpsc::UnboundedSender<Event>);
     impl server::Handler for Delayed {
         type Error = russh::Error;
@@ -698,6 +704,28 @@ async fn late_status_channel_is_closed_without_exec_or_duplicate_opens() {
             _: &mut server::Session,
         ) -> Result<(), Self::Error> {
             self.0.send(Event::Opening(reply)).unwrap();
+            Ok(())
+        }
+        async fn channel_open_direct_tcpip(
+            &mut self,
+            _: Channel<server::Msg>,
+            _: &str,
+            _: u32,
+            _: &str,
+            _: u32,
+            reply: server::ChannelOpenHandle,
+            _: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            self.0.send(Event::Opening(reply)).unwrap();
+            Ok(())
+        }
+        async fn subsystem_request(
+            &mut self,
+            _: ChannelId,
+            _: &str,
+            _: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            self.0.send(Event::Subsystem).unwrap();
             Ok(())
         }
         async fn exec_request(
@@ -727,7 +755,7 @@ async fn late_status_channel_is_closed_without_exec_or_duplicate_opens() {
     });
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let (send, mut events) = mpsc::unbounded_channel();
+    let (send, events) = mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let session = server::run_stream(config, stream, Delayed(send))
@@ -739,15 +767,113 @@ async fn late_status_channel_is_closed_without_exec_or_duplicate_opens() {
     let login = json!({"host":"127.0.0.1","port":port,"username":"fixture","password":"temporary","hostKeyFingerprint":fingerprint});
     let (_, connection) = rpc(&mut p, "ssh.connect", login).await.unwrap();
     let request = json!({"handle":connection["handle"]});
+    (p, request, events, server)
+}
+
+async fn opening(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>,
+) -> server::ChannelOpenHandle {
+    let Some(Event::Opening(reply)) = timeout(Duration::from_secs(3), events.recv())
+        .await
+        .unwrap()
+    else {
+        panic!("expected exactly one pending channel");
+    };
+    reply
+}
+
+async fn release(
+    reply: server::ChannelOpenHandle,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>,
+) {
+    reply.accept().await;
+    assert!(matches!(
+        timeout(Duration::from_secs(3), events.recv())
+            .await
+            .unwrap(),
+        Some(Event::Closed)
+    ));
+}
+
+#[tokio::test]
+async fn late_sftp_open_is_closed_without_subsystem_or_duplicate_retries() {
+    use std::sync::atomic::AtomicBool;
+
+    let (mut p, request, mut events, server) = delayed_connection().await;
+    let stat = json!({"handle":request["handle"],"path":"/fixture"});
+    for expired in [false, true] {
+        let signal = Arc::new(AtomicBool::new(false));
+        let host = files::Cancellation(signal.clone());
+        let reply = {
+            let call = p.call(&host, "sftp.stat", stat.clone());
+            tokio::pin!(call);
+            let reply = tokio::select! {
+                result = &mut call => panic!("unexpected early result {result:?}"),
+                reply = opening(&mut events) => reply,
+            };
+            if expired {
+                tokio::time::pause();
+                tokio::time::advance(CHANNEL_WAIT + Duration::from_secs(1)).await;
+                assert_eq!(call.await, Err(TIMEOUT));
+                tokio::time::resume();
+            } else {
+                signal.store(true, Ordering::Release);
+                assert_eq!(
+                    timeout(Duration::from_secs(1), call).await.unwrap(),
+                    Err(CANCELLED)
+                );
+            }
+            reply
+        };
+        assert_eq!(rpc(&mut p, "sftp.stat", stat.clone()).await, Err(TIMEOUT));
+        // A blocked file open must not prevent independent status sessions.
+        assert_eq!(
+            rpc(&mut p, "status.poll", request.clone()).await.unwrap().0,
+            202
+        );
+        let status = opening(&mut events).await;
+        rpc(&mut p, "status.close", request.clone()).await.unwrap();
+        release(status, &mut events).await;
+        release(reply, &mut events).await;
+    }
+    rpc(&mut p, "ssh.close", request).await.unwrap();
+    timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn abandoned_jump_open_is_drained_or_aborted_on_disconnect() {
+    let (mut p, request, mut events, server) = delayed_connection().await;
+    for disconnect in [false, true] {
+        let reply = {
+            let client = &p.connections[request["handle"].as_str().unwrap()].client;
+            tokio::select! {
+                _ = transport::dial(Some(client), "localhost", 22, None, tokio_util::sync::CancellationToken::new()) =>
+                    panic!("unexpected early tunnel result"),
+                reply = opening(&mut events) => reply,
+            }
+        };
+        if disconnect {
+            rpc(&mut p, "ssh.close", request.clone()).await.unwrap();
+            timeout(Duration::from_secs(3), server)
+                .await
+                .unwrap()
+                .unwrap();
+            return;
+        }
+        release(reply, &mut events).await;
+    }
+}
+
+#[tokio::test]
+async fn late_status_channel_is_closed_without_exec_or_duplicate_opens() {
+    let (mut p, request, mut events, server) = delayed_connection().await;
     for expired in [false, true] {
         let (code, _) = rpc(&mut p, "status.poll", request.clone()).await.unwrap();
         assert_eq!(code, 202);
-        let Some(Event::Opening(reply)) = timeout(Duration::from_secs(3), events.recv())
-            .await
-            .unwrap()
-        else {
-            panic!("expected exactly one pending channel");
-        };
+        let reply = opening(&mut events).await;
         if expired {
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(4)).await;
@@ -763,13 +889,7 @@ async fn late_status_channel_is_closed_without_exec_or_duplicate_opens() {
                 assert_eq!(result.unwrap().0, 202);
             }
         }
-        reply.accept().await;
-        assert!(matches!(
-            timeout(Duration::from_secs(3), events.recv())
-                .await
-                .unwrap(),
-            Some(Event::Closed)
-        ));
+        release(reply, &mut events).await;
     }
     // A peer which never answers must not prevent the connection from closing.
     rpc(&mut p, "status.poll", request.clone()).await.unwrap();

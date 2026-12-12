@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ErrorDetailSchema } from './workspace-diagnostic-types.js';
+import { ErrorDetailSchema } from '../../../../shared/browser/workspace/workspace-diagnostic-types.js';
 import { FileHostConfirmationSchema, FileSessionIdentitySchema } from './file-session-types.js';
 
 export const TransferKindSchema = z.enum(['upload', 'download', 'copy', 'move', 'compress', 'extract']);

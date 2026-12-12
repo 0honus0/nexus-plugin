@@ -22,6 +22,8 @@ mod channel;
 pub(crate) use channel::open;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::Cancellation;
 
 const INVALID: Problem = Problem(400, "WORKSPACE_INVALID_REQUEST");
 const NOT_FOUND: Problem = Problem(404, "WORKSPACE_FILE_NOT_FOUND");

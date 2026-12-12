@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ErrorDetailSchema } from './workspace-diagnostic-types.js';
+import { ErrorDetailSchema } from '../../../../shared/browser/workspace/workspace-diagnostic-types.js';
 import { ServerStatusSchema } from '@nexus-terminal/remote-tools/remote-tools-types';
 
 export { ServerStatusSchema, type ServerStatus } from '@nexus-terminal/remote-tools/remote-tools-types';

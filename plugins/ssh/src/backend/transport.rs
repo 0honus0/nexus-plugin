@@ -182,7 +182,7 @@ pub(super) async fn dial(
 ) -> Result<Wire, Problem> {
     let socket: Socket = if let Some(client) = jump {
         let ch = client
-            .channel_open_direct_tcpip(host, port.into(), "127.0.0.1", 0)
+            .tunnel(host.to_owned(), port)
             .await
             .map_err(|_| FAILED)?;
         Box::new(ch.into_stream())

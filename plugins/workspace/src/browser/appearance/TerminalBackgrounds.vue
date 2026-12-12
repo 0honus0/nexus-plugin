@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { WorkspaceModuleError } from '../workspace-error';
+	import { WorkspaceModuleError } from '../../../../../shared/browser/workspace/workspace-error.js';
 
 	import { computed, onScopeDispose, ref, useId, watch } from 'vue';
 	import { useEventListener } from '@vueuse/core';

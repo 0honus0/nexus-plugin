@@ -82,7 +82,7 @@ impl Terminals {
     // Both an independent shell.open and an optional shell on a fresh
     // connection wait for both replies before publishing a terminal ID.
     pub(super) async fn open(&mut self, client: &Client, request: &Pty) -> Result<String, Problem> {
-        let mut ch = channel(client).await?;
+        let mut ch = client.session(Purpose::Terminal).await?;
         let mut prelude = Vec::new();
         let open = async {
             ch.request_pty(true, &request.term, request.cols, request.rows, 0, 0, &[])
@@ -320,7 +320,11 @@ async fn sample(
     }
     // Do not race this future with cancellation or a timer: russh may have
     // sent OPEN already. A late confirmation still needs a matching CLOSE.
-    let mut ch = client.channel_open_session().await.map_err(|_| CHANNEL)?;
+    let mut ch = client
+        .handle
+        .channel_open_session()
+        .await
+        .map_err(|_| CHANNEL)?;
     let collect = async {
         if Instant::now() >= deadline {
             return Err(EXPIRED);

@@ -341,7 +341,7 @@ fn status_detach_and_suspend_cancel_pending_samples() {
         )
         .unwrap();
         h.pending.set(true);
-        assert_eq!(poll(&mut r, &h, socket), json!({}));
+        assert_eq!(poll(&mut r, &h, socket), json!({"pollAfterMs":100}));
         if socket == "status-a" {
             r.socket(&h, json!({"id":socket,"event":"close"})).unwrap();
             assert_eq!(h.status_closed.get(), 1);
@@ -367,15 +367,18 @@ fn reconnect_generation_status_and_cleanup() {
     )
     .unwrap();
     h.pending.set(true);
-    assert_eq!(poll(&mut r, &h, "status"), json!({}));
+    assert_eq!(poll(&mut r, &h, "status"), json!({"pollAfterMs":100}));
     r.items.get_mut(&id).unwrap().next_status = None;
     assert_eq!(
         frame(&poll(&mut r, &h, "status"))["sample"],
         json!({"timestamp":123,"cpuPercent":23})
     );
-    assert_eq!(poll(&mut r, &h, "status"), json!({}));
+    assert_eq!(poll(&mut r, &h, "status"), json!({"pollAfterMs":1000}));
+    assert!(poll(&mut r, &h, "ws").get("pollAfterMs").is_none());
     h.disconnected.set(true);
     assert_eq!(frame(&poll(&mut r, &h, "ws"))["type"], "ssh-lost");
+    assert_eq!(poll(&mut r, &h, "status"), json!({"close":1000}));
+    assert_eq!(h.status_closed.get(), 1);
     h.revision.set(1);
     let reconnect = |r: &mut Registry, manual: bool| {
         request(

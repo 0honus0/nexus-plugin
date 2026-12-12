@@ -286,7 +286,7 @@ async fn cleanup_restores_access_to_owned_read_only_directories() {
     shutdown(server, session).await;
 }
 
-struct Cancellation(Arc<AtomicBool>);
+pub(crate) struct Cancellation(pub(crate) Arc<AtomicBool>);
 
 impl Host for Cancellation {
     fn invoke(&self, method: &std::ffi::CStr, _: Value) -> FileResult<Value> {

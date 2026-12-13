@@ -17,6 +17,8 @@
 
 ## 开发
 
+Go 宿主的 `dev` 分支读取本分支的 `catalog-dev.json`。该目录只收录已验证、可直接下载的开发包，不使用旧 Node 产物；开发包尚未发布时目录为空。测试环境可添加由下文打包命令生成的独立仓库。`catalog.json` 保留给 `main` 的正式发布。
+
 把 [Nexus Terminal](https://github.com/0honus0/nexus-terminal) 和本仓库分别检出到同级的 `host/` 和 `plugin/`，使用匹配的分支。浏览器 SDK、Rust SDK 和格式工具由宿主维护。宿主单独构建时无需检出插件。
 
 每个插件的 `plugins/<名称>/package.json` 统一声明版本、入口和依赖。按需在 `src/browser/`、`src/backend/`、`src/shared/` 中放置 Vue 界面、Rust 实现和浏览器契约。后端的 Cargo.toml 和 Cargo.lock 与清单同级。跨插件复用的源码放在 `shared/browser/` 和 `shared/rust/`。其中 [document](shared/rust/document/README.md) 在编译时链接。

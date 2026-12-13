@@ -13,6 +13,7 @@
 	<div
 		v-if="menu"
 		class="workspace-terminal-selection-tools"
+		:class="{ 'near-top': (handles.start?.y ?? handles.end?.y ?? Infinity) < 100 }"
 		role="toolbar"
 		:aria-label="i18n.t('selection.title')"
 		@pointerdown.stop.prevent
@@ -23,7 +24,7 @@
 			:aria-label="i18n.t('selection.copy')"
 			:disabled="!selected"
 			@click="controls.copy"
-			><Copy :size="17"
+			><Copy :size="16"
 		/></UiButton>
 		<UiButton
 			appearance="ghost"
@@ -31,13 +32,13 @@
 			:aria-label="i18n.t('selection.paste')"
 			:disabled="!controls.canPaste()"
 			@click="controls.paste"
-			><ClipboardPaste :size="17"
+			><ClipboardPaste :size="16"
 		/></UiButton>
 		<UiButton appearance="ghost" icon-only :aria-label="i18n.t('selection.all')" @click="controls.selectAll"
-			><ScanText :size="17"
+			><ScanText :size="16"
 		/></UiButton>
 		<UiButton appearance="ghost" icon-only :aria-label="i18n.t('selection.close')" @click="controls.close()"
-			><X :size="17"
+			><X :size="16"
 		/></UiButton>
 	</div>
 	<template v-for="handle in ['start', 'end'] as const" :key="handle">
@@ -46,6 +47,7 @@
 			type="button"
 			class="workspace-terminal-selection-handle"
 			:aria-label="i18n.t('selection.' + handle)"
+			:data-ui-tooltip="i18n.t('selection.' + handle)"
 			:style="{ left: `${handles[handle]!.x}px`, top: `${handles[handle]!.y}px` }"
 			@pointerdown="controls.startHandle(handle, $event)"
 		/>

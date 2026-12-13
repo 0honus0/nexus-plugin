@@ -4,8 +4,8 @@ import type { FileManagerApi } from './file-manager-api.js';
 import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 import { FolderOpen } from '@lucide/vue';
-import { defineComponent, h, onScopeDispose, reactive, shallowRef } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { defineComponent, h, onScopeDispose, reactive, shallowRef, watch } from 'vue';
+
 import type { PluginModuleApi, PluginScopeApi, PluginWindowApi, PluginWindowProps } from 'nexus-terminal/browser';
 import FileManagerApp from './FileManagerApp.vue';
 import FilePreviewWindow from './FilePreviewWindow.vue';
@@ -16,8 +16,7 @@ import { EditorPreferences } from './editor-preferences.js';
 import { FileManagerWindow } from './file-manager-window.js';
 import { FileManagerResume } from './file-manager-resume.js';
 import { FilePreferences } from './file-preferences.js';
-import { FileManagerI18n, registerFileNotices } from './file-manager-i18n.js';
-import './file-browser.css';
+import { useFileManagerI18n, registerFileNotices } from './file-manager-i18n.js';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
 	attachPluginStylesheet(context, import.meta.url);
@@ -114,10 +113,9 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			const { view } = props;
 			const batch = pending.shift();
 			if (!batch) {
-				const { locale } = useI18n({ useScope: 'global' });
-				const i18n = new FileManagerI18n(locale);
+				const i18n = useFileManagerI18n();
 				const files = api.bindWindow(view, view);
-				onScopeDispose(i18n.dispose);
+
 				return () =>
 					h(FileManagerApp, {
 						context,
@@ -136,6 +134,14 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 				if (!tabs.value.some((tab) => tab.id === document.id)) tabs.value = [...tabs.value, document];
 				active.value = document.id;
 			}
+
+			watch(
+				tabs,
+				(documents, _, onCleanup) => {
+					for (const tab of documents) onCleanup(tab.file.source.track(tab, view, active));
+				},
+				{ immediate: true, flush: 'sync' },
+			);
 
 			previews.set(view, { group: batch.group, add });
 			onScopeDispose(() => {

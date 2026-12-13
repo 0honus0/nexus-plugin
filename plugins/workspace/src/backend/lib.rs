@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use sessions::Registry;
 use std::sync::{Mutex, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::{Uuid, Variant};
 
 export_plugin!(
     "@nexus-terminal/workspace",
@@ -46,7 +47,12 @@ fn reset() -> bool {
 }
 
 fn valid_id(id: &str) -> bool {
-    id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()
+    id.len() == 36
+        && Uuid::try_parse(id).is_ok_and(|v| {
+            v.is_nil()
+                || v.is_max()
+                || (v.get_variant() == Variant::RFC4122 && (1..=8).contains(&v.get_version_num()))
+        })
 }
 
 fn now_ms() -> u64 {

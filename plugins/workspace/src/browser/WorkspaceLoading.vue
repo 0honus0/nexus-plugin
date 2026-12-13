@@ -1,11 +1,8 @@
 <script setup lang="ts">
-	import { onScopeDispose } from 'vue';
-	import { useI18n } from 'vue-i18n';
 	import { UiLoadingTiles } from 'nexus-terminal/browser/ui';
-	import { WorkspaceI18n } from './workspace-i18n';
-	const { locale } = useI18n({ useScope: 'global' });
-	const i18n = new WorkspaceI18n(locale);
-	onScopeDispose(i18n.dispose);
+	import { useWorkspaceI18n } from './workspace-i18n';
+
+	const i18n = useWorkspaceI18n();
 </script>
 
 <template>

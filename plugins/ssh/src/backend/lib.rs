@@ -51,12 +51,6 @@ fn quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', "'\"'\"'"))
 }
 
-fn cancelled(host: &dyn Host) -> bool {
-    !host
-        .invoke(c"request.cancelled", json!({}))
-        .is_ok_and(|v| v["cancelled"] == false)
-}
-
 #[derive(Clone)]
 struct Peer {
     host: String,
@@ -268,7 +262,7 @@ impl Provider {
             }
             _ => {}
         }
-        if !method.ends_with(".close") && cancelled(host) {
+        if !method.ends_with(".close") && host.cancelled() {
             return Err(CANCELLED);
         }
         if method.starts_with("transfer.") {

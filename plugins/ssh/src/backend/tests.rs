@@ -631,6 +631,17 @@ async fn terminal_job(term: &str) -> (Provider, Value, tokio::task::JoinHandle<(
 }
 
 #[tokio::test]
+async fn only_connections_selects_the_expected_host_key() {
+    let mut provider = Provider::default();
+    let args = json!({"host":"127.0.0.1","port":22,"username":"fixture","password":"temporary",
+        "previousFingerprint":"SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"});
+    assert_eq!(
+        provider.call(&Local, "ssh.connect", args).await,
+        Err(INVALID)
+    );
+}
+
+#[tokio::test]
 async fn invalid_terminal_is_rejected_before_accepting_a_job() {
     let mut p = Provider::default();
     for terminal in [

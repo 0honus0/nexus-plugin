@@ -2,7 +2,7 @@ import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { useTimeoutFn } from '@vueuse/core';
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import { FileSearchResultSchema, type FileSearchEntry } from '../../shared/workspace-file-types';
-import { WorkspaceClient } from '../workspace-client';
+import { FileClient } from '../file-client';
 
 export function useFileSearch(ctx: PluginContextApi, sessionId: string, path: Ref<string>, signal: AbortSignal) {
 	const query = ref(''),
@@ -30,7 +30,7 @@ export function useFileSearch(ctx: PluginContextApi, sessionId: string, path: Re
 		const current = revision;
 		controller = new AbortController();
 		const requestSignal = AbortSignal.any([signal, ctx.signal, controller.signal]);
-		const client = new WorkspaceClient(ctx, requestSignal);
+		const client = new FileClient(ctx, requestSignal);
 		searching.value = !keepResults;
 		try {
 			const params = new URLSearchParams({ path: path.value, query: text });

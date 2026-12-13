@@ -3,7 +3,7 @@
 	import { computed, ref } from 'vue';
 	import { CircleAlert, FolderOpen, LoaderCircle, Plus, Search, Server, X, Zap } from '@lucide/vue';
 	import { UiButton, UiCard, UiInput, UiLoadingTiles } from 'nexus-terminal/browser/ui';
-	import { type Connection } from '@nexus-terminal/connections/connections-client-api';
+	import type { Connection } from '@nexus-terminal/connections/connections-client-api';
 	import type { ConnectionViewText } from './connection-view-types.js';
 	import ConnectionEndpoint from './ConnectionEndpoint.vue';
 	import ConnectionGroups from './ConnectionGroups.vue';
@@ -126,7 +126,9 @@
 						v-else-if="loadingConnections"
 						:label="t(connectionsAvailable ? 'loadingConnections' : 'restoringConnections')"
 					/>
-					<p v-else-if="!connectionsAvailable" role="status">{{ t('connectionsUnavailable') }}</p>
+					<p v-else-if="!connectionsAvailable || connectionsReadFailed" role="status">
+						{{ t('connectionsUnavailable') }}
+					</p>
 				</div>
 				<ConnectionGroups
 					v-show="groups.size"

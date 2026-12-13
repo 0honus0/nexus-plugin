@@ -1,3 +1,4 @@
+import { localized } from '../../../../shared/browser/i18n/messages.js';
 import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
 import { Fingerprint } from '@lucide/vue';
 import type { PluginModuleApi } from 'nexus-terminal/browser';
@@ -16,7 +17,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 				id: 'main',
 				icon: Fingerprint,
 
-				label: (locale) => (locale?.startsWith('zh') ? messages.zh.title : messages.en.title),
+				label: (locale) => localized(messages, locale).title,
 
 				component: defineAsyncComponent(preload),
 				preload,

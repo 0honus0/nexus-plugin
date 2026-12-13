@@ -1,14 +1,15 @@
-import { readdirSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { globSync, readFileSync } from 'node:fs';
+import { basename, dirname, relative, resolve, sep } from 'node:path';
 import vue from '@vitejs/plugin-vue';
 import { build } from 'vite';
 
 // These modules share the host's runtime and are provided by its browser import map.
 const external = ['vue', 'vue-i18n', 'nexus-terminal/browser', 'nexus-terminal/browser/ui'];
 
-for (const name of readdirSync('plugins').sort()) {
-	const root = resolve('plugins', name);
-	const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+for (const file of globSync('plugins/*/package.json').sort()) {
+	const root = dirname(resolve(file));
+	const name = basename(root);
+	const manifest = JSON.parse(readFileSync(file, 'utf8'));
 	if (!manifest.nexus.entry.frontend) continue;
 	console.log('Building', name);
 	const [{ output }] = await build({
@@ -37,6 +38,13 @@ for (const name of readdirSync('plugins').sort()) {
 	const files = new Set(output.map((item) => item.fileName));
 	for (const chunk of output) {
 		if (chunk.type !== 'chunk') continue;
+		// Catch indirect imports through shared helpers and lazy chunks too.
+		for (const id of Object.keys(chunk.modules)) {
+			const [owner, source, layer] = relative(resolve('plugins'), id).split(sep);
+			if (owner !== name && source === 'src' && layer === 'browser') {
+				throw new Error(name + ': bundled another plugin implementation ' + id);
+			}
+		}
 		for (const id of [...chunk.imports, ...chunk.dynamicImports]) {
 			if (!files.has(id) && !external.includes(id)) throw new Error(name + ': unresolved browser import ' + id);
 		}

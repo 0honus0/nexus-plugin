@@ -15,7 +15,12 @@
 	import { useI18n } from 'vue-i18n';
 	import { PasskeyListSchema, PasskeyNameSchema, PasskeySchema, type Passkey } from '../shared/passkey-http-types.js';
 	import { messages } from './messages.js';
-	import { passkeysSupported, registerPasskey, reportPasskeyFailure } from './passkey-client-api.js';
+	import {
+		passkeyRequestSignal,
+		passkeysSupported,
+		registerPasskey,
+		reportPasskeyFailure,
+	} from './passkey-client-api.js';
 	import { z } from 'zod';
 
 	const { context, view } = defineProps<PluginWindowProps>();
@@ -54,7 +59,7 @@
 	async function load() {
 		if (reading.value || view.signal.aborted) return;
 		reading.value = true;
-		const signal = AbortSignal.any([view.signal, AbortSignal.timeout(15_000)]);
+		const signal = passkeyRequestSignal(view.signal);
 		try {
 			const result = await context.app.http.json('/passkeys', PasskeyListSchema, { signal });
 			signal.throwIfAborted();
@@ -90,6 +95,16 @@
 		renameTarget.value = item;
 	}
 
+	function reportChangeFailure(item: Passkey, cause: unknown): void {
+		if (view.signal.aborted) return;
+		if (cause instanceof PluginHttpError && cause.code === 'PASSKEY_NOT_FOUND') {
+			items.value = items.value?.filter(({ id }) => id !== item.id);
+			renameTarget.value = undefined;
+			selected.value = undefined;
+		}
+		reportPasskeyFailure(context, cause, view.signal);
+	}
+
 	async function rename(): Promise<void> {
 		const item = renameTarget.value;
 		const name = parsedName.value;
@@ -99,7 +114,7 @@
 			const updated = await context.app.tasks.run(
 				(signal) =>
 					context.app.http.json('/passkeys/' + encodeURIComponent(item.id), PasskeySchema, {
-						signal,
+						signal: passkeyRequestSignal(signal),
 						method: 'PATCH',
 						headers: { 'content-type': 'application/json' },
 						body: JSON.stringify({ name }),
@@ -111,11 +126,7 @@
 			renameTarget.value = undefined;
 			context.app.log.report({ level: 'info', code: 'PASSKEY_RENAMED', userVisible: true });
 		} catch (cause) {
-			if (!view.signal.aborted && cause instanceof PluginHttpError && cause.code === 'PASSKEY_NOT_FOUND') {
-				items.value = items.value?.filter(({ id }) => id !== item.id);
-				renameTarget.value = undefined;
-			}
-			reportPasskeyFailure(context, cause, view.signal);
+			reportChangeFailure(item, cause);
 		} finally {
 			renaming.value = false;
 		}
@@ -129,7 +140,7 @@
 			await context.app.tasks.run(
 				(signal) =>
 					context.app.http.json('/passkeys/' + encodeURIComponent(item.id), z.undefined(), {
-						signal,
+						signal: passkeyRequestSignal(signal),
 						method: 'DELETE',
 					}),
 				{ view },
@@ -139,7 +150,7 @@
 			selected.value = undefined;
 			context.app.log.report({ level: 'info', code: 'PASSKEY_REMOVED', userVisible: true });
 		} catch (cause) {
-			reportPasskeyFailure(context, cause, view.signal);
+			reportChangeFailure(item, cause);
 		} finally {
 			removing.value = false;
 		}
@@ -355,7 +366,7 @@
 		border: 0;
 		border-radius: 0;
 	}
-	.passkey-list :deep(.ui-list-item__icon) {
+	.passkey-list :deep([data-ui-part='list-item-icon']) {
 		width: auto;
 	}
 	.passkey-badge {

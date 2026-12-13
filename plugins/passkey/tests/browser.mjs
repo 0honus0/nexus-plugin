@@ -5,11 +5,12 @@ if (!/^http:\/\/localhost:\d+$/.test(origin)) throw new Error('Expected a localh
 const { username, password } = JSON.parse(process.env.NEXUS_FIXTURE_LOGIN);
 const browser = await chromium.launch();
 try {
-	const page = await browser.newPage({ locale: 'en-US' });
-	page.setDefaultTimeout(8000);
-	await page.route('**/*', (route) =>
+	const context = await browser.newContext({ locale: 'en-US' });
+	context.setDefaultTimeout(8000);
+	await context.route('**/*', (route) =>
 		new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
 	);
+	const page = await context.newPage();
 	page.on('pageerror', (error) => console.error(error.name, error.message));
 	page.on('response', (response) => {
 		if (response.status() >= 400) console.error(response.status(), new URL(response.url()).pathname);
@@ -64,12 +65,30 @@ try {
 	await launch.click();
 	const current = await (await page.request.get(origin + '/api/auth/state')).json();
 	expect(current.account?.username).toBe(username);
+	// Both tabs see the same key until the second one tries to remove the stale row.
+	const other = await context.newPage();
+	await other.goto(origin);
+	await other
+		.locator('[data-tile="@nexus-terminal/passkey:applications:main"]')
+		.getByRole('button', { name: 'Passkeys', exact: true })
+		.click();
+	const stale = other.getByRole('region', { name: 'Passkeys', exact: true });
+	await stale.getByRole('button', { name: 'Remove · Fixture key', exact: true }).click();
 	await manager.getByRole('button', { name: 'Remove · Fixture key', exact: true }).click();
 	await page
 		.getByRole('dialog', { name: 'Remove passkey?' })
 		.getByRole('button', { name: 'Remove', exact: true })
 		.click();
 	await expect(manager.getByText('No passkeys registered')).toBeVisible();
+	const dialog = other.getByRole('dialog', { name: 'Remove passkey?' });
+	const removed = other.waitForResponse(
+		(response) => response.request().method() === 'DELETE' && response.url().includes('/passkeys/'),
+	);
+	await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+	expect((await removed).status()).toBe(404);
+	await expect(dialog).toHaveCount(0);
+	await expect(stale.getByText('No passkeys registered')).toBeVisible();
+	await other.close();
 	expect(await signOut()).toBe(false);
 	await expect(login).toHaveCount(0);
 } finally {

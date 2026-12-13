@@ -1,5 +1,5 @@
 export const statusMessages = {
-	'zh-CN': {
+	zh: {
 		title: '服务器状态',
 		loading: '正在采集状态',
 		failed: '状态采集失败（{code}）',

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { ChevronDown, ChevronUp, X } from '@lucide/vue';
+	import { ChevronDown, ChevronUp, KeyRound, X } from '@lucide/vue';
 	import { UiButton, UiField, UiInput, UiSelect } from 'nexus-terminal/browser/ui';
 	import { computed } from 'vue';
 	import { useI18n } from 'vue-i18n';
@@ -9,17 +9,24 @@
 		jumpOptions: readonly { value: string; label: string }[];
 		proxyCredentials: readonly { value: string; label: string }[];
 		disabled: boolean;
+		canPick: boolean;
 	}>();
+	const emit = defineEmits<{ pick: [] }>();
 	const route = defineModel<SshRoute>({ required: true });
 	const { t } = useI18n({ useScope: 'parent' });
 	const modes = ['direct', 'socks5', 'http-connect', 'jump'] as const;
 	type Mode = (typeof modes)[number];
 	const options = computed(() => modes.map((value) => ({ value, label: t('route.modes.' + value) })));
+	const drafts = new Map<Mode, SshRoute>();
 	const mode = computed({
 		get: () => (route.value.kind === 'proxy' ? route.value.protocol : route.value.kind),
 
 		set(value: Mode) {
-			if (value === 'direct') route.value = { kind: 'direct' };
+			const previous = route.value;
+			drafts.set(previous.kind === 'proxy' ? previous.protocol : previous.kind, previous);
+			const saved = drafts.get(value);
+			if (saved) route.value = saved;
+			else if (value === 'direct') route.value = { kind: 'direct' };
 			else if (value === 'jump') route.value = { kind: 'jump', connectionIds: [] };
 			else
 				route.value = {
@@ -44,6 +51,7 @@
 	function move(index: number, offset: number) {
 		const ids = [...selected.value];
 		const other = index + offset;
+		if (props.disabled || other < 0 || other >= ids.length) return;
 		[ids[index], ids[other]] = [ids[other], ids[index]];
 		setJumps(ids);
 	}
@@ -82,19 +90,31 @@
 			</UiField>
 		</div>
 		<UiField :label="t('route.proxyCredential')" v-slot="{ id }">
-			<UiSelect
-				:id="id"
-				:model-value="route.credentialId ?? 'none'"
-				:options="proxyCredentials"
-				block
-				:disabled="disabled"
-				@update:model-value="route.credentialId = $event === 'none' ? null : ($event ?? null)"
-			/>
+			<div class="connections-credential">
+				<UiSelect
+					:id="id"
+					:model-value="route.credentialId ?? 'none'"
+					:options="proxyCredentials"
+					block
+					:disabled="disabled"
+					@update:model-value="route.credentialId = $event === 'none' ? null : ($event ?? null)"
+				/>
+				<UiButton
+					icon-only
+					appearance="soft"
+					:disabled="disabled || !canPick"
+					:aria-label="t('pickCredential')"
+					@click="emit('pick')"
+				>
+					<KeyRound :size="16" aria-hidden="true" />
+				</UiButton>
+			</div>
 		</UiField>
 	</template>
 	<template v-else-if="route.kind === 'jump'">
 		<ol v-if="selected.length" class="connections-jump-list">
 			<li v-for="(id, index) in selected" :key="id">
+				<span class="connections-jump-position" aria-hidden="true">{{ index + 1 }}</span>
 				<span class="connections-jump-label" :title="getLabel(id)">{{ getLabel(id) }}</span>
 				<div class="connections-jump-actions">
 					<UiButton

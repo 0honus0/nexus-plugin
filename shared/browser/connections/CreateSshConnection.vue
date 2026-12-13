@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { readPrivateKey } from '../credentials/private-key.js';
 	import './connection-catalog.css';
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialInput, CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
@@ -6,10 +7,9 @@
 	import { computed, ref, useId, watch } from 'vue';
 	import type { PluginWindowApi } from 'nexus-terminal/browser';
 	import { UiButton, UiDialog, UiField, UiInput, UiSelect } from 'nexus-terminal/browser/ui';
+	import { inlineCredentialInput } from './inline-credential.js';
 	import { parseQuickAddress } from './ssh-address.mjs';
 	import type { ConnectionViewText } from './connection-view-types.js';
-
-	const PRIVATE_KEY_LIMIT = 64 * 1024;
 
 	const props = defineProps<{
 		open: boolean;
@@ -37,8 +37,8 @@
 	const port = ref('22');
 	const name = ref('');
 	const addressUsername = ref('');
-	const credentialChoice = ref('none');
-	const savedCredentialChoice = ref('none');
+	const credentialChoice = ref<string>();
+	const savedCredentialChoice = ref<string>();
 	const credentialChosen = ref(false);
 	const saving = ref(false);
 	const saveAction = ref<'save' | 'connect'>('connect');
@@ -53,7 +53,7 @@
 	});
 
 	const canInlineCreate = computed(() => !!props.credentials);
-	const credentialItems = computed(() => props.credentials?.items.value ?? []);
+	const credentialItems = computed(() => (props.credentials?.loaded.value ? props.credentials.items.value : []));
 	const inlineType = computed(() => {
 		const choice = credentialChoice.value;
 		return canInlineCreate.value && (choice === 'password' || choice === 'privateKey') ? choice : undefined;
@@ -70,9 +70,19 @@
 			] as const,
 	);
 	const credentialOptions = computed(() => [
-		...credentialItems.value.map((item) => ({ value: item.id, label: `${item.name} · ${item.username}` })),
+		...credentialItems.value.map((item) => ({
+			value: item.id,
+			label: `${item.name} · ${item.username} · ${t('quickConnect.' + item.type)}`,
+		})),
 		{ value: 'none', label: t('quickConnect.noCredential') },
 	]);
+
+	const ambiguous = computed(
+		() =>
+			!credentialChosen.value &&
+			!!addressUsername.value &&
+			credentialItems.value.filter(({ username }) => username === addressUsername.value).length > 1,
+	);
 
 	const autoCredentialName = computed(() => {
 		const user = inlineCredential.value.username.trim();
@@ -88,7 +98,7 @@
 		if (matches.length === 1) credentialChoice.value = matches[0]!.id;
 		else if (!matches.length && canInlineCreate.value && props.credentials?.loaded.value)
 			credentialChoice.value = inlineType.value ?? 'password';
-		else credentialChoice.value = 'none';
+		else credentialChoice.value = undefined;
 	}
 
 	function resetForm(): void {
@@ -98,23 +108,26 @@
 		addressUsername.value = '';
 		command.value = '';
 		commandInvalid.value = false;
-		credentialChoice.value = 'none';
-		savedCredentialChoice.value = 'none';
+		credentialChoice.value = undefined;
+		savedCredentialChoice.value = undefined;
 		credentialChosen.value = false;
 		inlineCredential.value = { name: '', username: '', password: '', privateKey: '', passphrase: '' };
-		chooseDefaultCredential();
+		if (props.open) chooseDefaultCredential();
 	}
 
+	// The window keeps this component mounted when its dialog closes.
+	watch(() => props.open, resetForm, { immediate: true });
+
 	watch(
-		() => props.open,
-		(visible) => {
-			if (!visible) return;
-			resetForm();
-			if (props.credentials && !props.credentials.loaded.value) {
-				void props.credentials.refresh(props.view.signal).catch((cause) => {
-					if (!props.view.signal.aborted) props.report(cause);
-				});
-			}
+		[() => props.open, () => props.credentials],
+		([visible, api], _previous, onCleanup) => {
+			if (!visible || !api || props.view.signal.aborted || api.loaded.value) return;
+			const controller = new AbortController();
+			onCleanup(() => controller.abort());
+			const signal = AbortSignal.any([props.view.signal, controller.signal]);
+			void api.refresh(signal).catch((cause) => {
+				if (!signal.aborted) props.report(cause);
+			});
 		},
 		{ immediate: true },
 	);
@@ -150,18 +163,19 @@
 
 	async function uploadPrivateKey(event: Event): Promise<void> {
 		const input = event.target as HTMLInputElement;
-		const file = input.files?.[0];
-		if (!file) return;
 		try {
-			if (file.size > PRIVATE_KEY_LIMIT)
-				throw Object.assign(new Error('CREDENTIALS_FILE_TOO_LARGE'), { code: 'CREDENTIALS_FILE_TOO_LARGE' });
-			const content = await file.text();
-			if (props.open && input === keyFileInput.value && !props.view.signal.aborted)
+			const content = await readPrivateKey(input, props.view.signal);
+			if (
+				props.open &&
+				content !== undefined &&
+				input === keyFileInput.value &&
+				!saving.value &&
+				!props.view.signal.aborted
+			) {
 				inlineCredential.value.privateKey = content;
+			}
 		} catch (cause) {
-			if (!props.view.signal.aborted) props.report(cause);
-		} finally {
-			input.value = '';
+			if (props.open && input === keyFileInput.value && !props.view.signal.aborted) props.report(cause);
 		}
 	}
 
@@ -193,48 +207,28 @@
 		const method = inlineType.value;
 		let credInput: CredentialInput | undefined;
 		if (method) {
-			const cred = inlineCredential.value;
-			const username = cred.username.trim();
-			const credName = cred.name.trim() || autoCredentialName.value.slice(0, 120);
-			if (!username) {
+			credInput = inlineCredentialInput(method, inlineCredential.value, autoCredentialName.value);
+			if (!credInput) {
 				props.report(
 					Object.assign(new Error('CREDENTIALS_INVALID_REQUEST'), { code: 'CREDENTIALS_INVALID_REQUEST' }),
 				);
 				return;
 			}
-			if (method === 'password') {
-				if (!cred.password) {
-					props.report(
-						Object.assign(new Error('CREDENTIALS_INVALID_REQUEST'), {
-							code: 'CREDENTIALS_INVALID_REQUEST',
-						}),
-					);
-					return;
-				}
-				credInput = { name: credName, username, type: 'password', password: cred.password };
-			} else {
-				if (!cred.privateKey) {
-					props.report(
-						Object.assign(new Error('CREDENTIALS_INVALID_REQUEST'), {
-							code: 'CREDENTIALS_INVALID_REQUEST',
-						}),
-					);
-					return;
-				}
-				credInput = {
-					name: credName,
-					username,
-					type: 'privateKey',
-					privateKey: cred.privateKey,
-					...(cred.passphrase ? { passphrase: cred.passphrase } : {}),
-				};
-			}
-		} else if (connectNow && !existingCredential.value) {
+		} else if (
+			!existingCredential.value &&
+			(connectNow || ambiguous.value || (credentialChoice.value && credentialChoice.value !== 'none'))
+		) {
 			props.report(
 				Object.assign(new Error('WORKSPACE_CREDENTIAL_REQUIRED'), { code: 'WORKSPACE_CREDENTIAL_REQUIRED' }),
 			);
 			return;
 		}
+
+		const current = () =>
+			!props.view.signal.aborted &&
+			props.open &&
+			props.connections === connections &&
+			props.credentials === credentials;
 
 		saving.value = true;
 		saveAction.value = connectNow ? 'connect' : 'save';
@@ -246,7 +240,7 @@
 					signal: props.view.signal,
 					silent: true,
 				});
-				if (props.view.signal.aborted || props.connections !== connections) return;
+				if (!current()) return;
 				linkedCredentialId = createdCredential.id;
 				chooseCredential(createdCredential.id);
 				inlineCredential.value.password = '';
@@ -268,10 +262,10 @@
 				},
 				{ view: props.view, signal: props.view.signal },
 			);
-			if (props.view.signal.aborted) return;
+			if (!current()) return;
 			emit('created', created, connectNow && !!created.credentialId);
 		} catch (cause) {
-			if (!props.view.signal.aborted) props.report(cause);
+			if (current()) props.report(cause);
 		} finally {
 			saving.value = false;
 		}
@@ -385,13 +379,20 @@
 				<UiSelect
 					:id="field.id"
 					:model-value="credentialChoice"
+					:placeholder="t(ambiguous ? 'quickConnect.savedCredential' : 'quickConnect.noCredential')"
+					:invalid="ambiguous"
 					:options="credentialOptions"
 					block
 					:disabled="saving"
 					@update:model-value="chooseCredential"
 				/>
 			</UiField>
-			<div v-if="inlineType" class="workspace-inline-cred" :data-auth="inlineType">
+			<div
+				v-if="inlineType"
+				class="workspace-inline-cred"
+				:data-auth="inlineType"
+				@input="credentialChosen = true"
+			>
 				<UiField class="workspace-inline-username" :label="t('quickConnect.username')" v-slot="field">
 					<UiInput
 						v-model="inlineCredential.username"

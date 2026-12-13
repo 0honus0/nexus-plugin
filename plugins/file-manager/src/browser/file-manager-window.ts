@@ -4,7 +4,6 @@ import {
 	defineComponent,
 	h,
 	markRaw,
-	onScopeDispose,
 	provide,
 	ref,
 	shallowReactive,
@@ -15,19 +14,26 @@ import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
 import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 import type { HostConfirmation } from '../../../../shared/browser/connections/connection-view-types.js';
 import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
-import { useI18n } from 'vue-i18n';
+
 import { z } from 'zod';
-import { FileManagerI18n } from './file-manager-i18n.js';
-import { OpenFileSessionResultSchema, type FileHostTrust, type FileSessionInfo } from '../shared/file-session-types.js';
+import { useFileManagerI18n } from './file-manager-i18n.js';
+import { OpenFileSessionResultSchema, type FileSessionInfo } from '../shared/file-session-types.js';
+import { PreviewSession } from './preview-document.js';
 import type { FileManagerOpenFile } from './file-document-types.js';
 import type { FileEntry } from '../shared/workspace-file-types.js';
-import type { FileManagerWindowApi, FileTerminalDirectoryApi } from './file-manager-api.js';
-import { WorkspaceClient } from './workspace-client.js';
+import type {
+	FileManagerPanelEvents,
+	FileManagerPanelProps,
+	FileManagerWindowApi,
+	FileTerminalDirectoryApi,
+	FileTransferCenterProps,
+} from './file-manager-api.js';
+import { FileClient } from './file-client.js';
 import { WorkspaceFilesState, workspaceFilesStateKey } from './files/workspace-files-state.js';
 import { WorkspacePreviewFile } from './files/workspace-preview-file.js';
 import { WorkspaceTransfers, workspaceTransfersKey } from './transfers/workspace-transfers.js';
 import { filePreferencesKey, type FilePreferences } from './file-preferences.js';
-import { acceptWorkspaceHost } from './workspace-host-trust.js';
+import { acceptHost, type HostTrust } from '../../../../shared/browser/connections/ssh-host-trust.js';
 import type { FileManagerResume } from './file-manager-resume.js';
 
 const FileManagerPanel = defineAsyncComponent(() => import('./FileManagerPanel.vue'));
@@ -40,21 +46,23 @@ interface FileWindowSession {
 	readonly connectionId: string;
 	readonly purpose: 'tab' | 'destination';
 	readonly directory: Ref<string>;
+	readonly previews: PreviewSession;
 	panelBusy: boolean;
 	state: 'opening' | 'confirm-host' | 'connected' | 'disconnected';
-	trust: FileHostTrust;
+	trust: HostTrust;
 	host?: HostConfirmation;
 	connectionHost?: string;
 	session?: FileSessionInfo;
 	socket?: ReturnType<PluginContextApi['app']['ws']['connect']>;
 	opening?: Promise<void>;
+	releasing?: Promise<void>;
 }
 
 export class FileManagerWindow implements FileManagerWindowApi {
 	readonly #lifetime = new AbortController();
 	readonly #entries = shallowReactive(new Map<string, FileWindowSession>());
 	readonly #signal: AbortSignal;
-	readonly #client: WorkspaceClient;
+	readonly #client: FileClient;
 	readonly #transfers: WorkspaceTransfers;
 	readonly #files: WorkspaceFilesState;
 	#disposal?: Promise<void>;
@@ -76,7 +84,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 	) {
 		this.#signal = AbortSignal.any([context.signal, view.signal, ownerSignal, this.#lifetime.signal]);
 		this.#signal.throwIfAborted();
-		this.#client = new WorkspaceClient(context, this.#signal);
+		this.#client = new FileClient(context, this.#signal);
 		this.#files = new WorkspaceFilesState(
 			computed(() =>
 				[...this.#entries.values()].flatMap((entry) =>
@@ -85,53 +93,73 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			),
 			computed(() => connections.value?.catalog.value.connections ?? []),
 		);
-		this.#transfers = new WorkspaceTransfers(
-			context,
-			this.#signal,
-			this.#files.changed,
-			() => this.#files.sessions.value,
-		);
+		this.#transfers = new WorkspaceTransfers(context, this.#signal, this.#files);
 		resume.track(this, this.#signal);
+		const removeGuard = view.onBeforeClose((event) => {
+			const attempt = new AbortController();
+			if (!this.#prepareClose(this.#entries.values(), attempt.signal)) {
+				event.preventDefault();
+				return;
+			}
+
+			// The host shares the pending result with subsequent callers. A
+			// later close hook may still veto the request or fail.
+			const resumeEditing = () => attempt.abort();
+
+			void view.requestClose().then(resumeEditing, resumeEditing);
+		});
+		this.#signal.addEventListener('abort', removeGuard, { once: true });
 		this.activeTransfers = computed(() => this.#transfers.active.value.length);
 		this.transfersOpen = computed(() => this.#transfers.open.value);
 		this.confirmDeletion = computed(() => preferences.confirmDeletion.value);
-		this.preferencesLoaded = computed(() => preferences.loaded.value);
+		this.preferencesLoaded = computed(() => preferences.deletionLoaded.value);
 		this.setConfirmDeletion = (value: boolean) => preferences.setConfirmDeletion(value);
-		if (!preferences.loaded.value) void preferences.refresh();
+		if (!preferences.deletionLoaded.value) void preferences.refreshDeletion();
+		if (!preferences.favoritesLoaded.value) void preferences.refreshFavorites();
 		const window = this;
 		this.panel = markRaw(
-			defineComponent({
-				inheritAttrs: false,
-				props: {
-					ownerId: { type: String, required: true },
-					active: Boolean,
-					filesOnly: Boolean,
-					scale: Number,
-					terminalDirectory: Object as PropType<FileTerminalDirectoryApi>,
-				},
+			defineComponent<FileManagerPanelProps, FileManagerPanelEvents>(
+				(props, { emit }) => {
+					const i18n = useFileManagerI18n();
 
-				setup(props, { attrs }) {
-					const { locale } = useI18n({ useScope: 'global' });
-					const i18n = new FileManagerI18n(locale);
-					onScopeDispose(i18n.dispose);
 					provide(filePreferencesKey, preferences);
 					provide(workspaceFilesStateKey, window.#files);
 					provide(workspaceTransfersKey, window.#transfers);
-					return () => h(FileManagerPanel, { ...attrs, ...props, window, i18n });
+					return () =>
+						h(FileManagerPanel, {
+							...props,
+							window,
+							i18n,
+
+							onScale: (value: number) => emit('scale', value),
+						});
 				},
-			}),
+				{
+					inheritAttrs: false,
+					props: {
+						ownerId: { type: String, required: true },
+						active: { type: Boolean, required: true },
+						filesOnly: Boolean,
+						sheet: Boolean,
+						scale: Number,
+						terminalDirectory: Object as PropType<FileTerminalDirectoryApi>,
+					},
+					emits: ['scale'],
+				},
+			),
 		);
 		this.transferCenter = markRaw(
-			defineComponent({
-				props: { narrow: Boolean },
+			defineComponent<FileTransferCenterProps>(
+				(props) => {
+					const i18n = useFileManagerI18n();
 
-				setup(props) {
-					const { locale } = useI18n({ useScope: 'global' });
-					const i18n = new FileManagerI18n(locale);
-					onScopeDispose(i18n.dispose);
 					return () => h(TransferCenter, { transfers: window.#transfers, i18n, narrow: props.narrow });
 				},
-			}),
+				{
+					inheritAttrs: false,
+					props: { narrow: { type: Boolean, required: true } },
+				},
+			),
 		);
 	}
 
@@ -148,6 +176,19 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			(entry) => entry?.session && (entry.panelBusy || this.#transfers.hasPending(entry.session.id)),
 		);
 	};
+
+	prepareClose(ownerId: string, attempt: AbortSignal): boolean {
+		const entry = this.#entries.get(ownerId);
+		return this.#prepareClose(entry ? [entry] : [], attempt);
+	}
+
+	#prepareClose(entries: Iterable<FileWindowSession>, attempt: AbortSignal): boolean {
+		if (attempt.aborted || this.#signal.aborted) return false;
+		const sources = [...entries].map((entry) => entry.previews);
+		if (!sources.every((source) => source.canClose())) return false;
+		for (const source of sources) source.pause(attempt);
+		return true;
+	}
 
 	setPanelBusy(ownerId: string, sessionId: string, busy: boolean): void {
 		const entry = this.#entries.get(ownerId);
@@ -170,9 +211,11 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		directory = ref('.'),
 	): FileWindowSession {
 		const controller = new AbortController();
+		const signal = AbortSignal.any([this.#signal, controller.signal]);
 		const entry = shallowReactive<FileWindowSession>({
 			controller,
-			signal: AbortSignal.any([this.#signal, controller.signal]),
+			signal,
+			previews: new PreviewSession(signal),
 			connectionId,
 			purpose,
 			directory,
@@ -187,7 +230,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 	confirm(id: string): void {
 		const entry = this.#entries.get(id);
 		if (!entry?.host || entry.opening) return;
-		entry.trust = acceptWorkspaceHost(entry.trust, entry.host);
+		entry.trust = acceptHost(entry.trust, entry.host);
 		this.#open(id, entry);
 	}
 
@@ -200,12 +243,48 @@ export class FileManagerWindow implements FileManagerWindowApi {
 	}
 
 	async retry(id: string): Promise<void> {
-		const previous = this.#entries.get(id);
-		if (previous?.state !== 'disconnected' || this.#signal.aborted) return;
+		const entry = this.#entries.get(id);
+		if (entry?.state !== 'disconnected' || entry.signal.aborted || entry.previews.readOnly) return;
+		const { session, signal } = entry;
+		if (session) {
+			// A lost socket can still own a live session and unsaved previews.
+			entry.state = 'opening';
+			try {
+				const live = await new FileClient(this.context, signal).liveSessions();
+				if (signal.aborted || this.#entries.get(id) !== entry) return;
+				entry.state = 'disconnected';
+				if (entry.previews.readOnly) return;
+				if (live.has(session.id)) return this.#attach(id, entry, session);
+			} catch (cause) {
+				if (!signal.aborted) {
+					entry.state = 'disconnected';
+					this.#client.report(cause);
+				}
+				return;
+			}
+		}
+		await this.#replace(id, entry);
+	}
+
+	async #replace(id: string, previous: FileWindowSession, round?: AbortSignal): Promise<void> {
+		if (!previous.previews.canClose()) return;
 		// Publish the replacement before waiting so the tab can still cancel its owner.
 		const entry = this.#registerSession(id, previous.connectionId, previous.purpose, previous.directory);
-		await this.#closeEntry(previous);
-		if (this.#entries.get(id) === entry) this.#open(id, entry);
+		entry.releasing = this.#closeEntry(previous);
+		await this.#reopen(id, entry, round);
+	}
+
+	async #reopen(id: string, entry: FileWindowSession, round?: AbortSignal): Promise<void> {
+		await entry.releasing;
+		if (!entry.releasing || entry.signal.aborted || this.#entries.get(id) !== entry) return;
+		const { foreground, online } = this.context.app.lifecycle.state.value;
+		if (entry.previews.readOnly || (round && (round.aborted || !foreground || !online))) {
+			// Leave the released tab available to the next resume or a manual retry.
+			entry.state = 'disconnected';
+			return;
+		}
+		entry.releasing = undefined;
+		this.#open(id, entry);
 	}
 
 	async resume(readSessions: () => Promise<ReadonlySet<string>>, round: AbortSignal): Promise<void> {
@@ -213,38 +292,56 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		if (signal.aborted) return;
 		const candidates = [...this.#entries].flatMap(([id, entry]) =>
 			entry.purpose === 'tab' && entry.session && (entry.state === 'connected' || entry.state === 'disconnected')
-				? [{ id, entry, session: entry.session }]
+				? [{ id, entry, session: entry.session, socket: entry.socket }]
 				: [],
 		);
-		if (!candidates.length) return;
+		// A newer round may arrive while the previous one is still releasing a missing session.
+		const reopening = [...this.#entries].flatMap(([id, entry]) =>
+			entry.purpose === 'tab' && entry.releasing ? [this.#reopen(id, entry, signal)] : [],
+		);
 		try {
+			if (!candidates.length) return;
 			const live = await waitForSharedRead(readSessions(), signal);
 			const { foreground, online } = this.context.app.lifecycle.state.value;
 			if (signal.aborted || !foreground || !online) return;
 			let refresh = false;
-			const reopening: Promise<void>[] = [];
-			for (const { id, entry, session } of candidates) {
-				if (this.#entries.get(id) !== entry || entry.session !== session || entry.signal.aborted) continue;
+			for (const { id, entry, session, socket } of candidates) {
+				if (
+					this.#entries.get(id) !== entry ||
+					entry.session !== session ||
+					entry.socket !== socket ||
+					entry.state === 'opening' ||
+					entry.previews.readOnly ||
+					entry.signal.aborted
+				)
+					continue;
 				if (!live.has(session.id)) {
 					entry.state = 'disconnected';
-					reopening.push(this.retry(id));
+					reopening.push(this.#replace(id, entry, signal));
 				} else if (entry.state === 'disconnected') this.#attach(id, entry, session);
 				else if (entry.state === 'connected') refresh = true;
 			}
 			if (refresh) this.#files.changed();
-			await Promise.all(reopening);
 		} catch (cause) {
 			if (!signal.aborted) throw cause;
+		} finally {
+			await Promise.all(reopening);
 		}
 	}
 
 	openFile(ownerId: string, sessionId: string, file: FileEntry, mode: 'reuse' | 'new'): boolean {
 		const entry = this.#entries.get(ownerId);
-		if (this.#signal.aborted || entry?.state !== 'connected' || entry.session?.id !== sessionId) return false;
+		if (
+			this.#signal.aborted ||
+			entry?.state !== 'connected' ||
+			entry.session?.id !== sessionId ||
+			entry.previews.readOnly
+		)
+			return false;
 		return this.openPreview(
 			new WorkspacePreviewFile(
 				this.#client,
-				entry.signal,
+				entry.previews,
 				this.#transfers,
 				sessionId,
 				entry.connectionHost ?? entry.session.name,
@@ -265,7 +362,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 				({ id }) => id === entry.connectionId,
 			);
 			const address = connection && { host: connection.host, port: connection.port };
-			const client = new WorkspaceClient(this.context, signal);
+			const client = new FileClient(this.context, signal);
 			const { result } = await client.request(
 				'sessions',
 				'POST',
@@ -321,7 +418,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 
 	async #release(session: string): Promise<void> {
 		if (this.context.signal.aborted) return;
-		const client = new WorkspaceClient(this.context, this.context.signal);
+		const client = new FileClient(this.context, this.context.signal);
 		try {
 			await client.request('sessions/' + session, 'DELETE', undefined, z.undefined());
 		} catch (cause) {
@@ -344,6 +441,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			this.#files.dropClipboard(entry.session.id);
 			await this.#release(entry.session.id);
 		}
+		await entry.releasing;
 		await entry.opening;
 	}
 

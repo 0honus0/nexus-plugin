@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { computed, inject } from 'vue';
+	import { computed, inject, shallowRef, watch } from 'vue';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
 	import type { FileTerminalDirectoryApi } from '@nexus-terminal/file-manager/file-manager-api';
 	import type { SessionInfo } from '../shared/workspace-types.js';
@@ -11,9 +11,22 @@
 		session: SessionInfo;
 		active: boolean;
 		ctx: PluginContextApi;
+		sheet: boolean;
 		terminalAvailable: boolean;
 	}>();
 	const files = useWorkspaceFileWindow();
+	const opened = shallowRef<typeof files.value>();
+	watch(
+		[files, () => props.active],
+		([owner, active]) => {
+			if (owner !== opened.value) opened.value = undefined;
+			if (!owner || !active || opened.value || props.ctx.signal.aborted) return;
+			// Keep a visited panel mounted for drafts and directory state. The tab owns release.
+			owner.openSession(props.session.id, props.session.connectionId);
+			opened.value = owner;
+		},
+		{ immediate: true },
+	);
 	const presentation = inject(panePresentationKey);
 	const scale = computed(() => presentation?.scales.files ?? presentation?.defaultScale('files'));
 	const route = computed(() => 'sessions/' + props.session.id + '/terminal-directory');
@@ -42,10 +55,11 @@
 
 <template>
 	<component
-		v-if="files"
-		:is="files.panel"
+		v-if="opened"
+		:is="opened.panel"
 		:owner-id="session.id"
 		:active="active"
+		:sheet="sheet"
 		:scale="scale"
 		:terminal-directory="terminalAvailable ? terminalDirectory : undefined"
 		@scale="setScale"

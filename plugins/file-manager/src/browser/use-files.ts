@@ -5,7 +5,7 @@ import { FileEntrySchema, type FileEntry } from '../shared/workspace-file-types'
 import { DirectoryCache } from './files/directory-cache';
 import type { UploadTreeEntry } from './files/transfer-tree';
 import { useWorkspaceFilesState } from './files/workspace-files-state';
-import { WorkspaceClient } from './workspace-client';
+import { FileClient } from './file-client';
 
 const prefetchDelay = 20;
 
@@ -21,7 +21,7 @@ export function useFiles(
 	const shared = useWorkspaceFilesState();
 	const lifetime = new AbortController();
 	const signal = AbortSignal.any([viewSignal, ctx.signal, lifetime.signal]);
-	const client = new WorkspaceClient(ctx, signal);
+	const client = new FileClient(ctx, signal);
 	const root = 'sessions/' + sessionId;
 	const entries = shallowRef<FileEntry[]>([]),
 		loaded = ref(false),
@@ -258,14 +258,8 @@ export function useFiles(
 				clearReadNotice();
 				cancelPrefetch();
 			}
-			// The first directory read opens the SFTP channel, even while the panel is hidden.
-			if (
-				online &&
-				(active || !wasOnline) &&
-				!signal.aborted &&
-				appliedRevision !== current &&
-				loadingOrigin.value === undefined
-			)
+			// Opening the SFTP channel is deferred until a visible panel needs its first directory.
+			if (online && active && !signal.aborted && appliedRevision !== current && loadingOrigin.value === undefined)
 				void navigate(requestedPath.value, 'background', true);
 		},
 		{ immediate: true, flush: 'sync' },

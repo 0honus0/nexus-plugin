@@ -1,40 +1,45 @@
 import type { Credential, CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 import { computed, ref, type Ref } from 'vue';
+import type { ConnectionType } from '../shared/connection-types.js';
 
 type CredentialMode = 'select' | 'create';
 
-export function singleAddedCredential(before?: readonly Credential[], after?: readonly Credential[]) {
-	if (!before || !after) return;
-	const known = new Set(before.map(({ id }) => id));
-	const added = after.filter(({ id }) => !known.has(id));
-	if (added.length === 1) return added[0];
+export function acceptsCredential(protocol: ConnectionType | 'proxy', type: Credential['type']): boolean {
+	return type === 'password' || protocol === 'ssh';
 }
 
 export function useCredentialSelection(
 	credentials: Readonly<Ref<CredentialsClientApi | undefined>>,
-	canInlineCreate: Readonly<Ref<boolean>>,
+	protocol: Readonly<Ref<ConnectionType>>,
 	savedId?: string | null,
 ) {
-	const catalog = computed(() => (credentials.value?.loaded.value ? credentials.value.items.value : undefined));
+	const catalog = computed(() =>
+		credentials.value?.loaded.value
+			? credentials.value.items.value.filter(({ type }) => acceptsCredential(protocol.value, type))
+			: undefined,
+	);
+	const canInlineCreate = computed(() => !!credentials.value && protocol.value !== 'vnc');
 	const addressUsername = ref<string>();
-	const managerAddition = ref<Credential>();
 	// An explicit "none" must survive subsequent pastes and catalog refreshes.
-	const chosenId = ref(savedId ?? undefined);
+	const chosenId = ref(savedId === null ? 'none' : savedId);
 	const chosenMode = ref<CredentialMode>();
 	const matches = computed(() => {
-		const user = addressUsername.value ?? managerAddition.value?.username;
+		const user = addressUsername.value;
 		return user ? catalog.value?.filter(({ username }) => username === user) : undefined;
 	});
 	const credentialId = computed({
 		get: () => {
-			if (chosenId.value) return chosenId.value;
-			if (matches.value?.length !== 1) return 'none';
-			const match = matches.value[0]!;
-			return addressUsername.value || match.id === managerAddition.value?.id ? match.id : 'none';
+			if (chosenId.value) {
+				if (chosenId.value === 'none') return 'none';
+				const item = credentials.value?.items.value.find(({ id }) => id === chosenId.value);
+				return item && !acceptsCredential(protocol.value, item.type) ? undefined : chosenId.value;
+			}
+			if (matches.value?.length !== 1) return;
+			return matches.value[0]!.id;
 		},
 
-		set: (value: string) => {
-			chosenId.value = value;
+		set: (value: string | undefined) => {
+			chosenId.value = value ?? 'none';
 			chosenMode.value = 'select';
 		},
 	});
@@ -44,5 +49,9 @@ export function useCredentialSelection(
 		return !chosenId.value && (matches.value ?? catalog.value)?.length === 0 ? 'create' : 'select';
 	});
 
-	return { catalog, addressUsername, managerAddition, credentialId, credentialMode, chosenMode };
+	const ambiguous = computed(
+		() => credentialMode.value === 'select' && !chosenId.value && (matches.value?.length ?? 0) > 1,
+	);
+
+	return { catalog, canInlineCreate, addressUsername, ambiguous, credentialId, credentialMode, chosenMode };
 }

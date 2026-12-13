@@ -1,5 +1,5 @@
-import type { Component } from 'vue';
-import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
+import type { Component, InjectionKey, Ref } from 'vue';
+import type { PluginContextApi, PluginWindowApi, WindowAction } from 'nexus-terminal/browser';
 import type { SessionInfo } from '../../shared/workspace-types';
 import type { WorkspacePane, WorkspaceTool } from '../../shared/workspace-layout-types';
 import type { SshRecovery } from '../use-ssh-recovery';
@@ -41,7 +41,6 @@ export interface PresentationProfile {
 	tools: Partial<
 		Record<WorkspaceTool, { presentation: 'sheet' | 'bottom'; defaultOpen: boolean; remember?: boolean }>
 	>;
-	navigation: { placement: 'side' | 'bottom'; items: string[] };
 }
 
 export interface PresentationItem {
@@ -52,14 +51,10 @@ export interface PresentationItem {
 	props: () => Record<string, unknown>;
 }
 
-export interface NavigationItem {
-	id: string;
-	label: string;
-	icon: Component;
-	disabled?: boolean;
-	active?: boolean;
-	loading?: boolean;
-	run: () => void;
-	items?: { id: string; label: string; icon?: Component }[];
-	select?: (id: string) => void;
+export interface NavigationItem extends WindowAction {
+	readonly icon: Component;
+	readonly active?: boolean;
+	run?(menuId?: string): void;
 }
+
+export const keyboardOpenKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol('workspace-keyboard-open');

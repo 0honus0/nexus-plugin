@@ -6,7 +6,10 @@ use nexus_plugin::{export_plugin, Host, Problem, Request, INTERNAL, INVALID, NOT
 use openidconnect::{url::Url, SyncHttpClient};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{ffi::CStr, sync::Mutex};
+use std::{
+    ffi::CStr,
+    sync::{Mutex, TryLockError},
+};
 use transport::Transport;
 
 const CALLBACK: &str = "/login/oidc/callback";
@@ -27,11 +30,13 @@ export_plugin!(
 static SERVICE: Mutex<Option<Service<Transport>>> = Mutex::new(None);
 
 fn reset() -> bool {
-    let Ok(mut service) = SERVICE.lock() else {
-        return false;
+    let mut service = match SERVICE.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(err)) => err.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
     };
     *service = None;
-    transport::reusable()
+    !SERVICE.is_poisoned() && transport::reusable()
 }
 
 fn dispatch(host: &dyn Host, method: &str, input: Value) -> Reply {

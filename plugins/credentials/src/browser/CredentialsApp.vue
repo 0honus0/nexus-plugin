@@ -9,10 +9,12 @@
 	import { messages } from './messages.js';
 	import type { CredentialsClient } from './credentials-client-api.js';
 	import type { Credential } from '../shared/credentials-types';
+	import { credentialLabels } from './credential-labels.js';
 	import CredentialEditor from './CredentialEditor.vue';
 	const props = defineProps<PluginWindowProps & { runtime: CredentialsClient }>();
 	const { t, locale } = useI18n({ useScope: 'local', messages });
 	const { items, loaded, pending: requests } = props.runtime;
+	const labels = computed(() => credentialLabels(items.value));
 	const loading = computed(() => requests.value > 0);
 	const dateFormatter = computed(
 		() => new Intl.DateTimeFormat(locale.value, { year: 'numeric', month: '2-digit', day: '2-digit' }),
@@ -31,6 +33,7 @@
 	const searchable = computed(() =>
 		items.value.map((item) => ({
 			item,
+			label: labels.value.get(item.id) ?? item.name,
 			terms: [item.name.toLowerCase(), item.username.toLowerCase()],
 		})),
 	);
@@ -48,13 +51,15 @@
 		type.value = 'all';
 	}
 
-	onMounted(() => {
+	function load() {
 		if (loaded.value) return;
 		const { signal } = props.view;
 		void readWithRetry(props.context.app.log, signal, 'CREDENTIALS_CATALOG_UNAVAILABLE', () =>
 			props.runtime.refresh(signal),
 		);
-	});
+	}
+
+	onMounted(load);
 
 	async function remove() {
 		if (!pending.value || deleting.value || props.view.signal.aborted) return;
@@ -73,7 +78,7 @@
 	<section class="credentials-app plugin-catalog" data-ui-selection="none">
 		<header v-if="!loaded || items.length" class="plugin-catalog__header">
 			<div class="plugin-catalog__search">
-				<UiInput v-model="search" :placeholder="t('searchShort')" :aria-label="t('search')">
+				<UiInput type="search" v-model="search" :placeholder="t('searchShort')" :aria-label="t('search')">
 					<template #leading><Search :size="16" aria-hidden="true" /></template>
 				</UiInput>
 			</div>
@@ -83,6 +88,7 @@
 					:key="option.value"
 					class="credentials-option"
 					type="button"
+					:data-ui-tooltip="option.label"
 					:aria-pressed="type === option.value"
 					@click="type = option.value"
 				>
@@ -107,12 +113,13 @@
 			:aria-busy="loading"
 		>
 			<UiCard
-				v-for="{ item } in entries"
+				v-for="{ item, label } in entries"
 				:key="item.id"
 				class="credentials-card plugin-catalog__card"
 				:data-type="item.type"
-				:title="item.name"
-				:action-label="t('edit') + ' · ' + item.name + ' · ' + t(item.type + 'Type')"
+				:description="t(item.type + 'Type')"
+				:title="label"
+				:action-label="t('edit') + ' · ' + label + ' · ' + item.username + ' · ' + t(item.type + 'Type')"
 				:icon="item.type === 'password' ? LockKeyhole : KeyRound"
 				tone="primary"
 				@select="editor = { credential: item }"
@@ -123,7 +130,7 @@
 						density="compact"
 						icon-only
 						:title="t('editShort')"
-						:aria-label="t('editShort') + ' · ' + item.name"
+						:aria-label="t('editShort') + ' · ' + label"
 						@click="editor = { credential: item }"
 					>
 						<Pencil :size="15" aria-hidden="true" />
@@ -134,7 +141,7 @@
 						tone="danger"
 						icon-only
 						:title="t('delete')"
-						:aria-label="t('delete') + ' · ' + item.name"
+						:aria-label="t('delete') + ' · ' + label"
 						@click="pending = item"
 					>
 						<Trash2 :size="15" aria-hidden="true" />
@@ -144,7 +151,7 @@
 					<dl class="credentials-card__meta">
 						<div>
 							<dt>{{ t('username') }}:</dt>
-							<dd class="credentials-card__username">{{ item.username }}</dd>
+							<dd class="credentials-card__username" :title="item.username">{{ item.username }}</dd>
 						</div>
 						<div v-if="(item.updatedAt || item.createdAt) > 0">
 							<dt>{{ t('updatedAt') }}:</dt>
@@ -157,8 +164,16 @@
 			</UiCard>
 			<UiLoadingTiles v-if="!loaded && loading" class="plugin-catalog__empty" :label="t('loadingCredentials')" />
 			<UiEmptyState
-				class="credentials-empty plugin-catalog__empty"
-				v-if="loaded && !entries.length"
+				v-else-if="!loaded"
+				class="plugin-catalog__empty"
+				:icon="KeyRound"
+				:title="t('notices.CREDENTIALS_CATALOG_UNAVAILABLE')"
+			>
+				<UiButton @click="load">{{ t('retry') }}</UiButton>
+			</UiEmptyState>
+			<UiEmptyState
+				class="plugin-catalog__empty"
+				v-else-if="!entries.length"
 				:icon="items.length ? Search : KeyRound"
 				:title="t(items.length ? 'noResults' : 'empty')"
 			>
@@ -181,10 +196,19 @@
 		size="sm"
 		:close-disabled="deleting"
 		:title="t('deleteTitle')"
-		:description="pending ? t('deleteHint', { name: pending.name }) : ''"
+		:description="t('deleteHint')"
 		:close-label="t('close')"
 		@update:open="(value) => !value && (pending = undefined)"
-		><template #footer
+	>
+		<dl v-if="pending" class="credentials-delete" data-ui-selection="text">
+			<dt>{{ t('name') }}</dt>
+			<dd>{{ labels.get(pending.id) ?? pending.name }}</dd>
+			<dt>{{ t('username') }}</dt>
+			<dd>{{ pending.username }}</dd>
+			<dt>{{ t('type') }}</dt>
+			<dd>{{ t(pending.type + 'Type') }}</dd>
+		</dl>
+		<template #footer
 			><UiButton :disabled="deleting" @click="pending = undefined">{{ t('cancel') }}</UiButton
 			><UiButton tone="danger" appearance="solid" :loading="deleting" loading-animation="spinner" @click="remove"
 				><template #leading><Trash2 :size="15" /></template>{{ t('delete') }}</UiButton

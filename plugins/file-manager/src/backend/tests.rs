@@ -90,6 +90,14 @@ fn favorite_versions_guard_edits_and_removals() {
         .1;
     let stamp = &used["items"][0]["lastUsedAt"];
     assert!(stamp.as_u64().unwrap() > 0);
+    assert_eq!(
+        h.request(
+            "PUT",
+            &path,
+            json!({"version":"1","name":"测试","path":"/"})
+        ),
+        Err(INVALID)
+    );
     let edit = || h.request("PUT", &path, json!({"version":1,"name":"测试","path":"/"}));
     let edited = edit();
     assert_eq!(
@@ -141,11 +149,49 @@ fn browser_contract_uses_utf16_units_and_preserves_paths() {
 #[test]
 fn failed_reads_never_replace_data() {
     let h = TestHost::default();
-    let corrupted = json!({"incomplete":true});
+    let corrupted = json!([{"id":ID,"name":"a","path":"/","version":1}]);
     h.set("favorites", &corrupted).unwrap();
     assert_eq!(
         h.request("POST", "/favorites", json!({"name":"a","path":"/"})),
         Err(INTERNAL)
     );
     assert_eq!(h.get("favorites").unwrap(), corrupted);
+}
+
+#[test]
+fn attachment_encodes_path_and_utf8_bytes() {
+    assert_eq!(
+        crate::stream::disposition("日 本/#%-_.~.txt"),
+        "attachment; filename*=UTF-8''%E6%97%A5%20%E6%9C%AC%2F%23%25-_.~.txt"
+    );
+}
+
+#[test]
+fn path_history_keeps_the_newest_paths_within_the_storage_request_limit() {
+    let host = TestHost::default();
+    let path = |i| format!("/{i:04}/{}", "路\"\\".repeat(600));
+    let latest = "/";
+    let size = |paths: &[String]| {
+        serde_json::to_vec(&json!({"key":"path-history","value":paths}))
+            .unwrap()
+            .len()
+    };
+    let mut items: Vec<_> = (1..=249).map(path).collect();
+    let padding = (1 << 20) - size(&items);
+    items[0].push_str(&"x".repeat(padding));
+    assert_eq!(size(&items), 1 << 20);
+    trim_history(&mut items);
+    assert_eq!(items.len(), 249);
+    host.set("path-history", &json!(items)).unwrap();
+    let req = Request {
+        method: "POST".into(),
+        body: json!({"path":latest}),
+        ..Default::default()
+    };
+    history(&host, &req).unwrap();
+    let stored: Vec<String> = serde_json::from_value(host.get("path-history").unwrap()).unwrap();
+    assert!(size(&stored) <= 1 << 20);
+    assert_eq!(stored.len(), items.len());
+    assert_eq!(stored[0], latest);
+    assert_eq!(stored[1..], items[..items.len() - 1]);
 }

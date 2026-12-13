@@ -1,4 +1,4 @@
-import type { Component, Ref } from 'vue';
+import type { DefineSetupFnComponent, Ref } from 'vue';
 import type { PluginScopeApi, PluginWindowApi } from 'nexus-terminal/browser';
 
 export interface FileTerminalDirectoryApi {
@@ -6,9 +6,28 @@ export interface FileTerminalDirectoryApi {
 	change(path: string, signal: AbortSignal): Promise<void>;
 }
 
+export interface FileManagerPanelProps {
+	/** Must match the key passed to openSession on this window. */
+	readonly ownerId: string;
+	readonly active: boolean;
+	readonly filesOnly?: boolean;
+	/** Use a denser toolbar for a panel presented in a sheet on a small screen. */
+	readonly sheet?: boolean;
+	readonly scale?: number;
+	readonly terminalDirectory?: FileTerminalDirectoryApi;
+}
+
+export type FileManagerPanelEvents = {
+	scale: (value: number) => void;
+};
+
+export interface FileTransferCenterProps {
+	readonly narrow: boolean;
+}
+
 export interface FileManagerWindowApi {
-	readonly panel: Component;
-	readonly transferCenter: Component;
+	readonly panel: DefineSetupFnComponent<FileManagerPanelProps, FileManagerPanelEvents>;
+	readonly transferCenter: DefineSetupFnComponent<FileTransferCenterProps>;
 	readonly activeTransfers: Readonly<Ref<number>>;
 	readonly transfersOpen: Readonly<Ref<boolean>>;
 	readonly confirmDeletion: Readonly<Ref<boolean>>;
@@ -18,6 +37,8 @@ export interface FileManagerWindowApi {
 	hideTransfers(): void;
 	/** Read the pending file work for one owner or for the entire bound window. */
 	hasPendingOperations(ownerId?: string): boolean;
+	/** Focus an unsaved document and veto release, or hold editing while the close is pending. */
+	prepareClose(ownerId: string, attempt: AbortSignal): boolean;
 	openSession(ownerId: string, connectionId: string): void;
 	closeSession(ownerId: string): Promise<void>;
 }

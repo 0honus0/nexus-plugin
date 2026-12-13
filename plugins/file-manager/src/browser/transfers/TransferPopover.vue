@@ -92,7 +92,7 @@
 		user-select: text;
 	}
 	@media (pointer: coarse) {
-		.workspace-transfer-popover .ui-button {
+		.workspace-transfer-popover [data-ui='button'] {
 			--ui-button-height: var(--ui-control-height-touch, 44px);
 		}
 	}

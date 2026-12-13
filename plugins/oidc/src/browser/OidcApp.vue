@@ -1,25 +1,36 @@
 <script setup lang="ts">
 	import { Copy, KeyRound, Link2, Save, Trash2 } from '@lucide/vue';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
-	import { UiBadge, UiButton, UiDialog, UiField, UiInput, UiSelect } from 'nexus-terminal/browser/ui';
+	import {
+		UiBadge,
+		UiButton,
+		UiDialog,
+		UiField,
+		UiInput,
+		UiSelect,
+		UiLoadingTiles,
+		UiEmptyState,
+	} from 'nexus-terminal/browser/ui';
 	import { computed, onMounted, onScopeDispose, ref, useId, watch } from 'vue';
 	import { useI18n } from 'vue-i18n';
 	import {
 		OidcBindingInputSchema,
 		OidcIssuerInputSchema,
 		OidcOriginSchema,
-		OidcStatusSchema,
+		type OidcStatus,
 		type OidcBindingInput,
 	} from '../shared/oidc-http-types.js';
 	import { messages } from './messages.js';
-	import { bindOidcAccount, reportOidcFailure, withOidcDeadline } from './oidc-client-api.js';
+	import { bindOidcAccount, reportOidcFailure, requestOidcConfiguration } from './oidc-client-api.js';
 
 	const { context, view } = defineProps<PluginWindowProps>();
 	const { t } = useI18n({ useScope: 'local', messages });
 	const providerTitleId = useId();
 	const signInTitleId = useId();
-	const issuerId = useId();
-	const status = ref<Awaited<ReturnType<typeof loadStatus>>>();
+	const issuerExample = 'https://id.example.com';
+	const checkedIssuer = ref(false);
+	const checkedOrigin = ref(false);
+	const status = ref<OidcStatus>();
 	const emptyForm = {
 		issuer: '',
 		origin: location.origin,
@@ -44,24 +55,28 @@
 		const path = status.value?.callbackPath;
 		return origin.success && path ? new URL(path, origin.data).href : '';
 	});
-	const bindingInput = computed(() => OidcBindingInputSchema.safeParse(form.value));
+	const invalidIssuer = computed(
+		() => checkedIssuer.value && !OidcIssuerInputSchema.safeParse(form.value.issuer).success,
+	);
+	const invalidOrigin = computed(() => checkedOrigin.value && !OidcOriginSchema.safeParse(form.value.origin).success);
+	const bindingInput = computed(() =>
+		OidcBindingInputSchema.safeParse(
+			form.value.authMethod === 'none' ? { ...form.value, clientSecret: undefined } : form.value,
+		),
+	);
 	const keepSecret = computed(() => {
 		const saved = status.value?.config;
 		return (
 			saved &&
 			saved.authMethod !== 'none' &&
 			saved.issuer === OidcIssuerInputSchema.safeParse(form.value.issuer).data &&
-			saved.clientId === form.value.clientId
+			saved.clientId === form.value.clientId.trim()
 		);
 	});
 
-	function loadStatus(signal: AbortSignal) {
-		return withOidcDeadline(signal, (active) =>
-			context.app.http.json('/configuration', OidcStatusSchema, { signal: active }),
-		);
-	}
-
-	function apply(value: Awaited<ReturnType<typeof loadStatus>>) {
+	function apply(value: OidcStatus) {
+		checkedIssuer.value = false;
+		checkedOrigin.value = false;
 		status.value = value;
 		if (!value.config) {
 			form.value = { ...emptyForm };
@@ -75,7 +90,7 @@
 		if (reading.value || view.signal.aborted) return;
 		reading.value = true;
 		try {
-			const initial = await loadStatus(view.signal);
+			const initial = await requestOidcConfiguration(context.app.http, 'GET', view.signal);
 			view.signal.throwIfAborted();
 			apply(initial);
 		} catch (cause) {
@@ -142,7 +157,7 @@
 		working.value = true;
 		try {
 			const next = await context.app.tasks.run(
-				(signal) => context.app.http.json('/configuration', OidcStatusSchema, { method: 'DELETE', signal }),
+				(signal) => requestOidcConfiguration(context.app.http, 'DELETE', signal),
 				{ view },
 			);
 			view.signal.throwIfAborted();
@@ -169,7 +184,11 @@
 
 <template>
 	<form class="oidc-app" :aria-busy="working || binding || reading" @submit.prevent="bind">
-		<div class="oidc-card">
+		<UiLoadingTiles v-if="reading" :label="t('loading')" />
+		<UiEmptyState v-else-if="!status" :icon="KeyRound" :title="t('unavailable')">
+			<UiButton @click="refreshStatus">{{ t('retry') }}</UiButton>
+		</UiEmptyState>
+		<div v-else class="oidc-card">
 			<section class="oidc-section" :aria-labelledby="providerTitleId">
 				<header class="oidc-section__header">
 					<h2 :id="providerTitleId" class="oidc-section__title">
@@ -179,18 +198,27 @@
 					<UiBadge v-if="status?.config" tone="success" dot>{{ t('configured') }}</UiBadge>
 				</header>
 				<div class="oidc-fields">
-					<UiField class="oidc-field-full" :id="issuerId" :label="t('issuer')">
+					<UiField
+						class="oidc-field-full"
+						:label="t('issuer')"
+						:hint="invalidIssuer ? t('invalidIssuer') : undefined"
+						v-slot="issuerField"
+					>
 						<UiInput
-							:id="issuerId"
+							:id="issuerField.id"
+							:invalid="invalidIssuer"
+							:aria-describedby="issuerField.describedby"
+							@blur="checkedIssuer = true"
+							maxlength="2048"
 							v-model="form.issuer"
 							type="url"
-							placeholder="https://id.example.com"
+							:placeholder="issuerExample"
 							:disabled="formDisabled"
 							required
 						/>
 					</UiField>
 					<UiField :label="t('clientId')" v-slot="{ id }">
-						<UiInput :id="id" v-model="form.clientId" :disabled="formDisabled" required />
+						<UiInput :id="id" v-model="form.clientId" maxlength="255" :disabled="formDisabled" required />
 					</UiField>
 					<UiField :label="t('authMethod')" v-slot="{ id }">
 						<UiSelect
@@ -211,6 +239,8 @@
 						<UiInput
 							:id="id"
 							v-model="form.clientSecret"
+							maxlength="4096"
+							:required="!keepSecret"
 							type="password"
 							autocomplete="new-password"
 							:disabled="formDisabled"
@@ -226,8 +256,22 @@
 						{{ t('signIn') }}
 					</h2>
 				</header>
-				<UiField :label="t('origin')" v-slot="{ id }">
-					<UiInput :id="id" v-model="form.origin" type="url" :disabled="formDisabled" required />
+				<UiField
+					:label="t('origin')"
+					:hint="invalidOrigin ? t('invalidOrigin') : undefined"
+					v-slot="{ id, describedby }"
+				>
+					<UiInput
+						:id="id"
+						v-model="form.origin"
+						:invalid="invalidOrigin"
+						:aria-describedby="describedby"
+						@blur="checkedOrigin = true"
+						maxlength="512"
+						type="url"
+						:disabled="formDisabled"
+						required
+					/>
 				</UiField>
 				<UiField :label="t('callback')" v-slot="{ id }">
 					<UiInput
@@ -296,13 +340,19 @@
 			size="sm"
 			:close-disabled="working"
 			:title="t('removeTitle')"
+			:description="t('removeDescription')"
 			:close-label="t('close')"
 			@update:open="confirming = $event"
 		>
-			<p class="oidc-clear-note">{{ t('removeDescription') }}</p>
+			<div v-if="status?.config" class="oidc-clear-target">
+				<strong>{{ status.config.issuer }}</strong>
+				<span>{{ status.config.clientId }}</span>
+			</div>
 			<template #footer>
 				<UiButton :disabled="working" @click="confirming = false">{{ t('cancel') }}</UiButton>
-				<UiButton tone="danger" :loading="working" @click="remove">{{ t('clear') }}</UiButton>
+				<UiButton tone="danger" appearance="solid" :loading="working" @click="remove">{{
+					t('clear')
+				}}</UiButton>
 			</template>
 		</UiDialog>
 	</form>
@@ -398,7 +448,7 @@
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
 
-	.oidc-footer :deep(.ui-button:focus-visible) {
+	.oidc-footer :deep([data-ui='button']:focus-visible) {
 		outline-offset: -4px;
 	}
 
@@ -453,5 +503,12 @@
 			--ui-button-padding-inline: 8px;
 			--ui-button-gap: 6px;
 		}
+	}
+	.oidc-clear-target {
+		display: grid;
+		gap: 4px;
+		overflow-wrap: anywhere;
+		font-size: 14px;
+		color: var(--ui-text);
 	}
 </style>

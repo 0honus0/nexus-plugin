@@ -1,23 +1,22 @@
 <script setup lang="ts">
-	import { computed } from 'vue';
+	import { computed, inject } from 'vue';
 	import { UiButton, UiEmptyState, UiLoadingTiles, UiTransition } from 'nexus-terminal/browser/ui';
 	import { FolderOpen } from '@lucide/vue';
 	import SshHostTrust from '../../../../shared/browser/connections/SshHostTrust.vue';
 	import FilePane from './FilePane.vue';
 	import type { FileManagerI18n } from './file-manager-i18n.js';
-	import type { FileTerminalDirectoryApi } from './file-manager-api.js';
+	import type { FileManagerPanelProps } from './file-manager-api.js';
+	import { fileNavigationKey } from './file-navigation.js';
 	import type { FileManagerWindow } from './file-manager-window.js';
 
-	const props = defineProps<{
-		window: FileManagerWindow;
-		i18n: FileManagerI18n;
-		ownerId: string;
-		active: boolean;
-		filesOnly?: boolean;
-		scale?: number;
-		terminalDirectory?: FileTerminalDirectoryApi;
-	}>();
+	const props = defineProps<
+		FileManagerPanelProps & {
+			window: FileManagerWindow;
+			i18n: FileManagerI18n;
+		}
+	>();
 	const emit = defineEmits<{ scale: [value: number] }>();
+	const navigation = inject(fileNavigationKey, undefined);
 	const entry = computed(() => props.window.get(props.ownerId));
 	const { t } = props.i18n;
 </script>
@@ -35,6 +34,7 @@
 				:manager="window"
 				:i18n="i18n"
 				:files-only="filesOnly"
+				:sheet="sheet"
 				:scale="scale"
 				:terminal-directory="terminalDirectory"
 				:enabled="active"
@@ -47,7 +47,9 @@
 					:icon="FolderOpen"
 					:title="t('sessionStatus.disconnected')"
 				>
-					<UiButton density="compact" @click="window.retry(ownerId)">{{ t('retryConnections') }}</UiButton>
+					<UiButton @click="navigation ? navigation.retry(ownerId) : window.retry(ownerId)">{{
+						t('retryConnections')
+					}}</UiButton>
 				</UiEmptyState>
 				<UiLoadingTiles v-else :label="t('sessionStatus.connecting')" />
 			</div>

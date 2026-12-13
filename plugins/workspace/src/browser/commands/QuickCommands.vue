@@ -17,8 +17,8 @@
 		ListOrdered,
 		Clock3,
 		Ellipsis,
-		Minimize2,
-		Maximize2,
+		Rows4,
+		Rows2,
 	} from '@lucide/vue';
 	import {
 		UiButton,
@@ -39,6 +39,7 @@
 	const { t, n } = props.i18n;
 	const catalog = useWorkspaceCatalog(),
 		targets = useCommandTargets();
+	const searchInput = ref<InstanceType<typeof UiInput>>();
 	const root = ref<HTMLElement>();
 	const searchExpanded = ref(false);
 	const search = ref(''),
@@ -107,7 +108,7 @@
 	}
 
 	async function send(item: QuickCommand, text: string, ids: string[]) {
-		if (!text || text.length > 32766 || new TextEncoder().encode(text).byteLength > 60000) {
+		if (!CommandInputSchema.shape.command.safeParse(text).success) {
 			catalog.report({ code: 'WORKSPACE_COMMAND_INVALID' });
 			return;
 		}
@@ -127,6 +128,7 @@
 	}
 
 	function run(item: QuickCommand, all = false) {
+		if (catalog.busy.value) return;
 		const list = targets.list().filter((target) => all || target.id === props.sessionId);
 		if (!list.length) {
 			catalog.report({ code: 'WORKSPACE_SESSION_NOT_FOUND' });
@@ -175,7 +177,7 @@
 	async function openSearch() {
 		searchExpanded.value = true;
 		await nextTick();
-		root.value?.querySelector<HTMLInputElement>('.workspace-quick-search input')?.focus();
+		searchInput.value?.focus();
 	}
 
 	function clearSearch() {
@@ -209,6 +211,10 @@
 
 	function keydown(event: KeyboardEvent) {
 		if (event.isComposing) return;
+		if (event.key === 'Enter') {
+			event.preventDefault();
+			if (event.repeat) return;
+		} else if (event.key !== 'Escape' && event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
 		if (event.key === 'Escape') {
 			event.preventDefault();
 			event.stopPropagation();
@@ -244,10 +250,7 @@
 				const rows = root.value?.querySelectorAll<HTMLElement>('.workspace-quick-row.is-selected') ?? [];
 				[...rows].find((row) => row.getClientRects().length)?.scrollIntoView({ block: 'nearest' });
 			});
-		} else if (event.key === 'Enter') {
-			event.preventDefault();
-			run(items.find((item) => item.id === focusedId.value) ?? items[0]);
-		}
+		} else run(items.find((item) => item.id === focusedId.value) ?? items[0]);
 	}
 
 	const contextItems = computed(() => [
@@ -304,6 +307,7 @@
 			/></UiButton>
 			<div v-else class="workspace-quick-search">
 				<UiInput
+					ref="searchInput"
 					v-model="search"
 					type="search"
 					:aria-label="t('tools.searchCommands')"
@@ -342,7 +346,7 @@
 					:title="t('tools.compactMode')"
 					:aria-pressed="compact"
 					@click="compact = !compact"
-					><component :is="compact ? Minimize2 : Maximize2" :size="15"
+					><component :is="compact ? Rows4 : Rows2" :size="15"
 				/></UiButton>
 				<UiButton
 					appearance="ghost"
@@ -474,7 +478,7 @@
 			<UiField v-for="key in commandVariables(executing?.command ?? '')" :key="key" :label="key" v-slot="field"
 				><UiInput v-model="values[key]" :id="field.id"
 			/></UiField>
-			<pre class="workspace-command-preview">{{ expanded }}</pre>
+			<pre class="workspace-command-preview">{{ expanded ?? t('errors.WORKSPACE_COMMAND_INVALID') }}</pre>
 		</div>
 		<template #footer
 			><UiButton @click="executing = undefined">{{ t('cancel') }}</UiButton
@@ -482,11 +486,12 @@
 				tone="primary"
 				:loading="catalog.busy.value"
 				:disabled="
-					expanded.length > 32766 ||
+					!CommandInputSchema.shape.command.safeParse(expanded).success ||
 					commandVariables(executing?.command ?? '').some((key) => values[key] === undefined)
 				"
 				@click="
 					executing &&
+					expanded !== undefined &&
 					send(
 						executing,
 						expanded,
@@ -547,7 +552,7 @@
 		flex: 1;
 		min-width: 0;
 	}
-	.workspace-quick-search :deep(.ui-input) {
+	.workspace-quick-search :deep([data-ui='input']) {
 		--ui-control-height: var(--workspace-control-height);
 		--ui-control-radius: var(--workspace-control-radius);
 		--ui-input-font-size: 13px;
@@ -560,13 +565,13 @@
 		--ui-button-height: 18px;
 		padding: 2px;
 	}
-	.workspace-quick-controls > :deep(.ui-button[data-appearance='ghost']),
-	.workspace-quick-controls .workspace-tool-group > :deep(.ui-button) {
+	.workspace-quick-controls > :deep([data-ui='button'][data-appearance='ghost']),
+	.workspace-quick-controls .workspace-tool-group > :deep([data-ui='button']) {
 		--ui-button-border: var(--workspace-panel-edge);
 		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 25%, var(--ui-border));
 	}
 	.workspace-quick-controls .workspace-quick-sort[data-active],
-	.workspace-quick-controls :deep(.ui-button[aria-pressed='true']) {
+	.workspace-quick-controls :deep([data-ui='button'][aria-pressed='true']) {
 		--ui-button-border: color-mix(in srgb, var(--ui-primary) 24%, var(--ui-border));
 		background: color-mix(in srgb, var(--ui-primary) 12%, var(--ui-surface));
 		color: var(--ui-primary);
@@ -586,8 +591,8 @@
 		.workspace-quick-controls .workspace-tool-group {
 			display: contents;
 		}
-		.workspace-quick-controls > :deep(.ui-button),
-		.workspace-quick-controls .workspace-tool-group > :deep(.ui-button) {
+		.workspace-quick-controls > :deep([data-ui='button']),
+		.workspace-quick-controls .workspace-tool-group > :deep([data-ui='button']) {
 			--ui-button-height: var(--workspace-control-height);
 			--ui-button-radius: var(--workspace-control-radius);
 			--ui-button-padding-inline: 0px;

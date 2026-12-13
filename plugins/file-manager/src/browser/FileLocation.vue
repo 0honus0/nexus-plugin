@@ -80,7 +80,7 @@
 		min-width: 0;
 		font-variant-numeric: tabular-nums;
 	}
-	.file-location-trigger :deep(.ui-button__content),
+	.file-location-trigger :deep([data-ui-part='button-content']),
 	.file-location-trigger__address {
 		min-width: 0;
 	}
@@ -116,7 +116,7 @@
 		white-space: normal;
 		text-align: start;
 	}
-	.file-location-popover__path :deep(.ui-button__content) {
+	.file-location-popover__path :deep([data-ui-part='button-content']) {
 		min-width: 0;
 	}
 	.file-location-popover__text {

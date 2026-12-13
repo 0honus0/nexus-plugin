@@ -2,14 +2,16 @@
 	import { onMounted, onScopeDispose, ref, watch, nextTick, computed, inject, useId } from 'vue';
 	import { Terminal } from '@xterm/xterm';
 	import { FitAddon } from '@xterm/addon-fit';
+	import { WebLinksAddon } from '@xterm/addon-web-links';
 	import { SearchAddon } from '@xterm/addon-search';
-	import { History } from '@lucide/vue';
-	import { UiButton } from 'nexus-terminal/browser/ui';
+	import { useDocumentVisibility } from '@vueuse/core';
+	import { ClipboardCopy, History, X } from '@lucide/vue';
+	import { UiButton, UiDialog } from 'nexus-terminal/browser/ui';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
 	import type { PluginWindowApi } from 'nexus-terminal/browser';
 	import type { WorkspaceI18n } from './workspace-i18n';
 	import type { SessionInfo } from '../shared/workspace-types';
-	import type { SessionTransport } from './use-session-transport';
+	import { fitTerminalDimensions, type SessionTransport } from './use-session-transport';
 	import type { SshRecovery } from './use-ssh-recovery';
 	import '@xterm/xterm/css/xterm.css';
 	import TerminalBackgroundLayer from './appearance/TerminalBackgroundLayer.vue';
@@ -19,6 +21,7 @@
 	import type { LayoutProfile } from '../shared/layout-types.js';
 	import type { TerminalInput } from './terminal/terminal-input';
 	import { useTerminalInteractions } from './terminal/use-terminal-interactions';
+	import { useRemoteClipboard } from './terminal/remote-clipboard';
 	import { TerminalEchoLayer } from './terminal/terminal-echo-layer';
 	import TerminalSelectionTools from './terminal/TerminalSelectionTools.vue';
 	import TerminalSearch from './terminal/TerminalSearch.vue';
@@ -27,6 +30,7 @@
 	import { panePresentationKey } from './presentation/pane-presentation';
 	const props = defineProps<{
 		session: SessionInfo;
+		host?: string;
 		transport: SessionTransport;
 		recovery: SshRecovery;
 		active: boolean;
@@ -37,18 +41,36 @@
 		view: PluginWindowApi;
 		i18n: WorkspaceI18n;
 	}>();
-	const emit = defineEmits<{ predictionChange: [enabled: boolean]; searchChange: [visible: boolean] }>();
+	const emit = defineEmits<{ predictionChange: [enabled: boolean]; inputChange: [enabled: boolean] }>();
 	const root = ref<HTMLElement>();
 	const inputId = useId();
 	const container = ref<HTMLElement>();
 	const search = ref<InstanceType<typeof TerminalSearch>>();
-	watch(
-		() => search.value?.visible ?? false,
-		(visible) => emit('searchChange', visible),
-		{ flush: 'sync' },
-	);
 	const active = computed(() => props.active && props.view.state.value.mode !== 'minimized');
 	const historyOpen = ref(false);
+	const visibility = useDocumentVisibility();
+	const foreground = computed(() => active.value && props.view.state.value.focused && visibility.value === 'visible');
+	const available = computed(() => foreground.value && !historyOpen.value && !search.value?.visible);
+
+	function report(code: string) {
+		props.ctx.app.log.report({ level: 'error', code, userVisible: true });
+	}
+
+	const { pending, reviewing, writing, offer, dismiss, confirm } = useRemoteClipboard(
+		() =>
+			available.value &&
+			props.transport.canInput.value &&
+			!props.view.signal.aborted &&
+			!props.ctx.signal.aborted,
+		report,
+	);
+	watch([() => props.host, () => props.session.name, () => props.session.id], dismiss, { flush: 'sync' });
+	const interactive = computed(() => available.value && !reviewing.value);
+	watch(
+		() => interactive.value && props.transport.canInput.value,
+		(enabled) => emit('inputChange', enabled),
+		{ flush: 'sync', immediate: true },
+	);
 	const atHistoryBoundary = ref(false);
 	const historyAvailable = computed(
 		() => active.value && !!props.session.outputLogId && props.transport.attached.value && !search.value?.visible,
@@ -74,7 +96,6 @@
 	let unbindInput: (() => void) | undefined;
 	let unbindEcho: (() => void) | undefined;
 	let echo: TerminalEchoLayer | undefined;
-	let touchStart: { y: number; at: number } | undefined;
 
 	function updateHistoryBoundary() {
 		const buffer = terminal?.buffer.active;
@@ -82,55 +103,23 @@
 	}
 
 	function openRetainedOutput() {
-		if (!historyAvailable.value || !atHistoryBoundary.value) return;
-		interactions.close();
+		if (historyOpen.value || !historyAvailable.value || !atHistoryBoundary.value) return;
 		historyOpen.value = true;
-	}
-
-	function beginHistoryGesture(event: TouchEvent) {
-		touchStart =
-			event.touches.length === 1 && historyAvailable.value && atHistoryBoundary.value
-				? { y: event.touches[0].clientY, at: event.timeStamp }
-				: undefined;
-	}
-
-	function endHistoryGesture(event: TouchEvent) {
-		const initial = touchStart;
-		touchStart = undefined;
-		if (!initial || event.touches.length || event.timeStamp - initial.at >= 400) return;
-		if ((event.changedTouches[0]?.clientY ?? initial.y) - initial.y > 32) openRetainedOutput();
 	}
 
 	watch([active, () => props.session.outputLogId], () => {
 		historyOpen.value = false;
 	});
 
-	function retryWithKey(event: KeyboardEvent) {
-		if (
-			!props.active ||
-			!props.recovery.canRetry.value ||
-			event.isComposing ||
-			event.repeat ||
-			event.ctrlKey ||
-			event.altKey ||
-			event.metaKey ||
-			(event.key !== 'Enter' && event.key.length !== 1)
-		)
-			return;
-		event.preventDefault();
-		event.stopImmediatePropagation();
-		props.recovery.retry();
-	}
-
 	function resize() {
-		cancelAnimationFrame(frame);
+		if (frame) return;
 		frame = requestAnimationFrame(() => {
+			frame = 0;
 			if (!props.active || !root.value?.clientWidth || !terminal || !ready) return;
-			terminal.options.fontSize = interactions.size.value;
-			// Docking and re-showing a pane briefly produces zero-size content boxes.
-			// Never propagate that transient geometry to the remote PTY or truncate its buffer.
-			const dimensions = fit.proposeDimensions();
-			if (!dimensions || dimensions.cols < 10 || dimensions.rows < 3) return;
+			if (terminal.options.fontSize !== interactions.size.value)
+				terminal.options.fontSize = interactions.size.value;
+			const dimensions = fitTerminalDimensions(fit.proposeDimensions());
+			if (!dimensions) return;
 			if (terminal.cols === dimensions.cols && terminal.rows === dimensions.rows) return;
 			echo?.reset();
 			terminal.resize(dimensions.cols, dimensions.rows);
@@ -174,12 +163,39 @@
 			await nextTick();
 			if (!active.value) return;
 			resize();
-			if (!historyOpen.value && !search.value?.visible && matchMedia('(pointer: fine)').matches)
-				terminal?.focus();
+			if (interactive.value && matchMedia('(pointer: fine)').matches) terminal?.focus();
 		},
 	);
+	let hoveredLink: { uri: string; named: boolean } | undefined;
+
+	function openLink(uri: string, named: boolean) {
+		const url = URL.parse(uri);
+		if (
+			!url ||
+			!['https:', 'http:'].includes(url.protocol) ||
+			!interactive.value ||
+			terminal?.modes.mouseTrackingMode !== 'none'
+		)
+			return;
+		if (named && !window.confirm(props.i18n.t('confirmTerminalLink', { url: url.href }))) return;
+		window.open(url.href, '_blank', 'noopener,noreferrer');
+	}
+
+	function leaveLink() {
+		hoveredLink = undefined;
+	}
+
 	onMounted(() => {
 		terminal = new Terminal({
+			linkHandler: {
+				activate: (_, uri) => openLink(uri, true),
+
+				hover: (_, uri) => {
+					hoveredLink = { uri, named: true };
+				},
+
+				leave: leaveLink,
+			},
 			fontFamily: display.value.fontFamily,
 			fontSize: interactions.size.value,
 			cursorBlink: true,
@@ -188,6 +204,16 @@
 			// The official search add-on uses terminal decorations for result counts and highlights.
 			allowProposedApi: true,
 		});
+		terminal.parser.registerOscHandler(52, offer);
+		terminal.loadAddon(
+			new WebLinksAddon((_, uri) => openLink(uri, false), {
+				hover: (_, uri) => {
+					hoveredLink = { uri, named: false };
+				},
+
+				leave: leaveLink,
+			}),
+		);
 		terminal.loadAddon(fit);
 		terminal.loadAddon(searchAddon);
 		const unbind = props.input.bindCursorMode(() => terminal?.modes.applicationCursorKeysMode ?? false);
@@ -211,12 +237,7 @@
 					updateHistoryBoundary();
 					props.transport.ready(message);
 					resize();
-					if (
-						active.value &&
-						!historyOpen.value &&
-						!search.value?.visible &&
-						matchMedia('(pointer: fine)').matches
-					)
+					if (interactive.value && props.transport.canInput.value && matchMedia('(pointer: fine)').matches)
 						terminal.focus();
 				});
 			} else if (message.type === 'output') echo!.write(message.data);
@@ -234,11 +255,28 @@
 
 		terminal: () => terminal,
 
-		active: () => active.value,
+		active: () => interactive.value,
 
 		onFind: () => search.value?.open(true),
 
-		canInput: () => ready && props.transport.connected.value && !props.transport.terminalClosed.value,
+		onLinkTap(point) {
+			const screen = terminal?.element?.querySelector('.xterm-screen');
+			if (!screen || !interactive.value) return false;
+			const box = screen.getBoundingClientRect();
+			if (point.x < box.left || point.x >= box.right || point.y < box.top || point.y >= box.bottom) return false;
+			// Ask the same xterm providers as a mouse hover. No synthetic
+			// button presses or access to private renderer and OSC state.
+			screen.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: point.x, clientY: point.y }));
+			if (!hoveredLink) return false;
+			openLink(hoveredLink.uri, hoveredLink.named);
+			return true;
+		},
+
+		canInput: () => props.transport.canInput.value,
+
+		canOpenHistory: () => historyAvailable.value && atHistoryBoundary.value,
+
+		onHistory: openRetainedOutput,
 
 		fontSize: () => fontSize.value,
 
@@ -252,9 +290,10 @@
 
 		onPaste: () => echo?.ignoreInput(),
 
-		report: (code) => props.ctx.app.log.report({ level: 'error', code, userVisible: true }),
+		report,
 	});
 	watch(fontSize, (size) => {
+		if (size === interactions.size.value) return;
 		interactions.size.value = size;
 		resize();
 	});
@@ -299,14 +338,13 @@
 		<TerminalSearch
 			ref="search"
 			:addon="searchAddon"
-			:active="active"
-			:compact="profile === 'compact'"
+			:active="active && !historyOpen"
+			:compact="view.state.value.compact"
 			:trigger-target="searchTrigger"
 			:highlight-limit="searchHighlightLimit"
 			:i18n="i18n"
-			@open="interactions.close()"
 			@clear-selection="terminal?.clearSelection()"
-			@focus-terminal="terminal?.focus()"
+			@focus-terminal="interactive && terminal?.focus()"
 			@reveal-match="revealSearchMatch"
 		/>
 		<div
@@ -314,22 +352,43 @@
 			class="workspace-terminal"
 			:style="hasBackground ? { background: 'transparent' } : undefined"
 			:aria-label="session.name"
-			:tabindex="transport.sshLost.value ? 0 : undefined"
-			@keydown.capture="retryWithKey"
-			@compositionend="active && recovery.canRetry.value && recovery.retry()"
-			@wheel.passive="(event) => !event.ctrlKey && !event.metaKey && event.deltaY < 0 && openRetainedOutput()"
-			@touchstart.passive="beginHistoryGesture"
-			@touchend.passive="endHistoryGesture"
-			@touchcancel.passive="touchStart = undefined"
 		/>
 		<UiButton
 			v-if="historyAvailable && atHistoryBoundary && !historyOpen"
 			class="workspace-terminal-history"
-			density="compact"
 			@click="openRetainedOutput"
 		>
 			<History :size="15" />{{ i18n.t('suspendedSession.history') }}
 		</UiButton>
+		<div v-if="pending && !reviewing" class="workspace-copy-request" role="status">
+			<UiButton appearance="ghost" @click="reviewing = true">
+				<ClipboardCopy :size="16" />{{ i18n.t('selection.reviewCopy') }}
+			</UiButton>
+			<UiButton appearance="ghost" icon-only :aria-label="i18n.t('selection.dismissCopy')" @click="dismiss">
+				<X :size="16" />
+			</UiButton>
+		</div>
+		<UiDialog
+			v-if="pending"
+			:open="reviewing"
+			:title="i18n.t('selection.confirmCopy')"
+			:close-label="i18n.t('cancel')"
+			:close-disabled="writing"
+			@update:open="(open) => !open && dismiss()"
+		>
+			<p class="workspace-copy-source">
+				<bdi>{{ session.name }}</bdi><template v-if="host">
+					· <bdi>{{ host }}</bdi></template
+				>
+			</p>
+			<pre class="workspace-copy-preview" data-ui-selection="text" tabindex="0">{{ pending }}</pre>
+			<template #footer>
+				<UiButton autofocus :disabled="writing" @click="dismiss">{{ i18n.t('cancel') }}</UiButton>
+				<UiButton tone="primary" :loading="writing" @click="confirm">{{
+					i18n.t('selection.copyOnce')
+				}}</UiButton>
+			</template>
+		</UiDialog>
 		<WorkspaceRetainedOutput
 			v-if="historyOpen && session.outputLogId"
 			:id="session.id"
@@ -341,7 +400,12 @@
 			@close="historyOpen = false"
 		/>
 		<TerminalSelectionTools :controls="interactions" :i18n="i18n" />
-		<WorkspaceReconnectNotice v-if="transport.sshLost.value" :recovery="recovery" :i18n="i18n" />
+		<WorkspaceReconnectNotice
+			v-if="transport.attached.value ? transport.sshLost.value : !transport.connecting.value"
+			:transport="transport"
+			:recovery="recovery"
+			:i18n="i18n"
+		/>
 	</div>
 </template>
 
@@ -360,7 +424,39 @@
 	.workspace-terminal-history {
 		position: absolute;
 		z-index: 2;
-		inset-block-start: 6px;
-		inset-inline-start: 6px;
+		inset-block-start: 8px;
+		inset-inline-start: 8px;
+		--ui-button-background: var(--ui-raised);
+	}
+	.workspace-copy-request {
+		position: absolute;
+		z-index: 3;
+		inset: auto 8px 8px auto;
+		display: flex;
+		padding: 4px;
+		border: 1px solid var(--ui-border);
+		border-radius: 14px;
+		background: var(--ui-raised);
+		box-shadow: 0 4px 16px #0002;
+	}
+	.workspace-copy-source {
+		margin: 0 0 12px;
+		font-weight: 500;
+		overflow-wrap: anywhere;
+	}
+	.workspace-copy-preview {
+		max-height: 38dvh;
+		overflow: auto;
+		margin: 0;
+		padding: 12px;
+		border: 1px solid var(--ui-border);
+		border-radius: 9px;
+		background: var(--ui-background);
+		font:
+			14px/1.5 ui-monospace,
+			monospace;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		unicode-bidi: plaintext;
 	}
 </style>

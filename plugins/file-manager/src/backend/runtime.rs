@@ -31,6 +31,7 @@ fn reset_state(state: &Mutex<Option<State>>) -> bool {
 #[derive(Default)]
 struct Observer {
     owner: String,
+    snapshot: Option<HashSet<String>>,
     tasks: HashSet<String>,
     removed: Vec<String>,
     directories: HashSet<String>,
@@ -84,14 +85,10 @@ impl State {
         closed && !stream::worker_failed()
     }
 
-    // A transient failure during a canceled upload gets one more attempt on
-    // the next tick or on session shutdown, while the handle is still live.
+    // Only the idempotent close of an owned stage may be attempted again.
+    // Do not repeat a write or publication when its reply was lost.
     pub fn cleanup_upload(&mut self, host: &dyn Host, session: &Session, path: String) {
-        if session.close_stage(host, &path).is_err()
-            && host
-                .invoke(c"request.cancelled", json!({}))
-                .is_ok_and(|v| v["cancelled"] == true)
-        {
+        if session.close_stage(host, &path).is_err() {
             self.deferred.push((session.id.clone(), path));
         }
     }
@@ -102,7 +99,7 @@ impl State {
         self.json_streams.retain(|_, s| s.expires > time);
         for (sid, path) in std::mem::take(&mut self.deferred) {
             if let Some(s) = self.sessions.get(&sid) {
-                let _ = s.close_stage(host, &path);
+                self.cleanup_unconfirmed |= s.close_stage(host, &path).is_err();
             }
         }
         let expired = self
@@ -153,12 +150,7 @@ impl State {
         // Coalesce cheap local steps without polling an in-flight transfer
         // repeatedly. Slow remote operations naturally yield after one step.
         let start = std::time::Instant::now();
-        while host
-            .invoke(c"request.cancelled", json!({}))
-            .is_ok_and(|v| v["cancelled"] == false)
-            && self.advance(host)
-            && start.elapsed().as_millis() < 12
-        {}
+        while !host.cancelled() && self.advance(host) && start.elapsed().as_millis() < 12 {}
     }
     pub fn session(&self, id: &str, owner: &str) -> Result<&Session, Problem> {
         self.sessions
@@ -195,6 +187,9 @@ impl State {
                 .values_mut()
                 .filter(|o| o.owner == task.owner)
             {
+                if let Some(snapshot) = &mut o.snapshot {
+                    snapshot.remove(task.id());
+                }
                 o.tasks.remove(task.id());
                 o.removed.push(task.id().into());
             }
@@ -261,7 +256,7 @@ impl State {
                 if owner.is_empty() {
                     return Err(INVALID);
                 }
-                let result = match dial(host, owner, &req.body)? {
+                let result = match dial(host, owner, &req.body, &mut self.cleanup_unconfirmed)? {
                     Open::Trust(value) => value,
                     Open::Ready(session) => {
                         let result = json!({"state":"opened","session":session.info()});
@@ -345,7 +340,7 @@ impl State {
                 }
             }
             "/transfers" => {
-                let opening = match event {
+                match event {
                     "open" => {
                         let pending = self
                             .tasks
@@ -357,13 +352,12 @@ impl State {
                             id.into(),
                             Observer {
                                 owner: owner.into(),
-                                tasks: pending,
+                                snapshot: Some(pending),
                                 ..Default::default()
                             },
                         );
-                        true
                     }
-                    "poll" => false,
+                    "poll" => {}
                     "close" => {
                         self.observers.remove(id);
                         return Ok(json!({}));
@@ -373,20 +367,22 @@ impl State {
                 let Some(o) = self.observers.get_mut(id).filter(|o| o.owner == owner) else {
                     return Ok(json!({"close":1008}));
                 };
-                if !opening
+                if o.snapshot.is_none()
                     && o.tasks.is_empty()
                     && o.directories.is_empty()
                     && o.removed.is_empty()
                 {
                     return Ok(json!({}));
                 }
-                // The first frame resets the client snapshot. Continue with
-                // incremental events so no single 4 MiB ABI call has to hold
-                // the complete history, including Base64 and framing.
+                // Changes queue separately so a busy transfer cannot keep
+                // earlier snapshot pages cycling ahead of the remaining IDs.
+                let snapshot = o.snapshot.is_some();
+                let pending = o.snapshot.as_mut().unwrap_or(&mut o.tasks);
+                // Leave room for Base64 and framing in the 4 MiB ABI call.
                 let mut budget = 2usize << 20;
                 let mut tasks = Vec::new();
                 for task in self.tasks.iter().filter(|t| t.owner == owner) {
-                    if !o.tasks.contains(task.id()) {
+                    if !pending.contains(task.id()) {
                         continue;
                     }
                     let bytes = task.view.to_string().len() + 1;
@@ -395,10 +391,14 @@ impl State {
                     }
                     budget = budget.saturating_sub(bytes);
                     tasks.push(&task.view);
-                    o.tasks.remove(task.id());
+                    pending.remove(task.id());
                 }
-                if opening {
-                    return Ok(send(json!({"type":"snapshot","tasks":tasks})));
+                if snapshot {
+                    let more = !pending.is_empty();
+                    if !more {
+                        o.snapshot = None;
+                    }
+                    return Ok(send(json!({"type":"snapshot","tasks":tasks,"more":more})));
                 }
                 let removed = o
                     .removed

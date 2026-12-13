@@ -1,7 +1,7 @@
 import type { LayoutProfile } from '../../shared/layout-types.js';
 import type { PresentationProfile } from './presentation-types';
 
-/** Only this table chooses positions, default visibility and navigation for each available-width profile. */
+/** Only this table chooses positions, default visibility and tool placement for each available-width profile. */
 export const presentationProfiles = {
 	compact: {
 		regions: ['terminal', 'files', 'commands', 'status'],
@@ -15,10 +15,6 @@ export const presentationProfiles = {
 			status: { presentation: 'sheet', defaultOpen: false },
 			themes: { presentation: 'sheet', defaultOpen: false },
 			keyboard: { presentation: 'bottom', defaultOpen: false, remember: true },
-		},
-		navigation: {
-			placement: 'bottom',
-			items: ['files', 'commands', 'status', 'keyboard'],
 		},
 	},
 	wide: {
@@ -34,10 +30,6 @@ export const presentationProfiles = {
 		tools: {
 			themes: { presentation: 'sheet', defaultOpen: false },
 			keyboard: { presentation: 'bottom', defaultOpen: false },
-		},
-		navigation: {
-			placement: 'side',
-			items: [],
 		},
 	},
 } satisfies Record<LayoutProfile, PresentationProfile>;

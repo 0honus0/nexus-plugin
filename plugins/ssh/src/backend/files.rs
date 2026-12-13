@@ -78,7 +78,7 @@ impl Files {
             return Ok((200, json!({})));
         }
         let request = Request::parse_rpc(method, input)?;
-        if crate::cancelled(host) {
+        if host.cancelled() {
             return Err(Problem(409, "SSH_OPERATION_CANCELLED"));
         }
 
@@ -111,7 +111,7 @@ async fn cancelled(host: &dyn Host) {
     let mut timer = interval(Duration::from_millis(40));
     loop {
         timer.tick().await;
-        if crate::cancelled(host) {
+        if host.cancelled() {
             break;
         }
     }

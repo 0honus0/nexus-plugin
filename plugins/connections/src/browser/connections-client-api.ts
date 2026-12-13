@@ -1,6 +1,17 @@
 import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 import { PluginHttpError, type PluginContextApi, type PluginViewApi } from 'nexus-terminal/browser';
-import { readonly, ref, shallowReadonly, shallowRef } from 'vue';
+import {
+	defineComponent,
+	h,
+	markRaw,
+	onScopeDispose,
+	provide,
+	readonly,
+	ref,
+	shallowReadonly,
+	shallowRef,
+	type PropType,
+} from 'vue';
 import { z } from 'zod';
 import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
@@ -19,7 +30,13 @@ import {
 } from '../shared/connection-types.js';
 import type { ConnectionTestResult } from '../shared/ssh-route-types.js';
 
-import type { ConnectionCreateOptions, ConnectionsClientApi } from './connections-client-contract.js';
+import { connectionsKey } from './connections-view.js';
+import type {
+	ConnectionCreateOptions,
+	ConnectionsClientApi,
+	ConnectionEditorProps,
+	ConnectionEditorEvents,
+} from './connections-client-contract.js';
 import { testFailureCode } from './messages.js';
 
 function createRequestId(): string {
@@ -33,69 +50,110 @@ function createRequestId(): string {
 	return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
 
-interface ConnectionEditorRequest {
-	readonly connectionId: string;
-}
-
 export class ConnectionsClient implements ConnectionsClientApi {
 	readonly #catalog = shallowRef<ConnectionCatalog>({ connections: [], tags: [] });
 	readonly #requests = ref(0);
 	readonly #loaded = ref(false);
 	readonly #pendingCreates = new WeakMap<object, { payload: string; id: string }>();
 	readonly #credentials = shallowRef<CredentialsClientApi>();
-	readonly #editor = shallowRef<ConnectionEditorRequest>();
 	readonly catalog = shallowReadonly(this.#catalog);
 	readonly loaded = readonly(this.#loaded);
 	readonly requests = readonly(this.#requests);
 	readonly credentials = shallowReadonly(this.#credentials);
-	readonly editorRequest = shallowReadonly(this.#editor);
 	#subscribed = false;
 	#reading: Promise<void> | undefined;
 	#revision: number | undefined;
 	#snapshotRevision: number | undefined;
 	#generation = 0;
-	#navigation = 0;
 
 	readonly #context: PluginContextApi;
 
 	constructor(ctx: PluginContextApi) {
 		this.#context = ctx;
 		ctx.use({ credentials: ['@nexus-terminal/credentials', 'credentials'] }, (scope) => {
-			this.#credentials.value = scope.plugin.credentials;
-			scope.onDispose(() => {
-				this.#credentials.value = undefined;
-			});
+			scope.signal.throwIfAborted();
+			const credentials = scope.plugin.credentials;
+			this.#credentials.value = credentials;
+			scope.signal.addEventListener(
+				'abort',
+				() => {
+					if (this.#credentials.value === credentials) this.#credentials.value = undefined;
+				},
+				{ once: true },
+			);
 		});
 	}
 
-	openManager(): void {
-		this.#context.app.windows.open('main');
-	}
+	readonly editor = markRaw(
+		defineComponent<ConnectionEditorProps, ConnectionEditorEvents>(
+			({ view, connectionId, signal: owner }, { emit }) => {
+				provide(connectionsKey, this);
+				const lifetime = new AbortController();
+				const signal = AbortSignal.any([
+					this.#context.signal,
+					view.signal,
+					lifetime.signal,
+					...(owner ? [owner] : []),
+				]);
+				const current = shallowRef<{
+					editor: (typeof import('./ConnectionEditor.vue'))['default'];
+					connection: Connection;
+				}>();
+				onScopeDispose(() => lifetime.abort());
 
-	async openEditor(connectionId: string, signal: AbortSignal): Promise<void> {
-		const id = ConnectionSchema.shape.id.parse(connectionId);
-		signal.throwIfAborted();
-		const navigation = ++this.#navigation;
-		await this.refresh(signal);
-		this.#context.signal.throwIfAborted();
-		signal.throwIfAborted();
-		if (navigation !== this.#navigation) return;
-		if (!this.#catalog.value.connections.some((connection) => connection.id === id))
-			throw new Error('CONNECTIONS_NOT_FOUND');
+				function finish(saved?: Connection) {
+					if (lifetime.signal.aborted) return;
+					lifetime.abort();
+					current.value = undefined;
+					emit('finish', saved);
+				}
 
-		const previous = this.#editor.value;
-		this.#editor.value = { connectionId: id };
-		try {
-			this.openManager();
-		} catch (cause) {
-			this.#editor.value = previous;
-			throw cause;
-		}
-	}
+				signal.addEventListener('abort', () => finish(), { once: true });
 
-	clearEditorRequest(request: ConnectionEditorRequest): void {
-		if (this.#editor.value === request) this.#editor.value = undefined;
-	}
+				const load = async () => {
+					if (signal.aborted) return finish();
+					const [module] = await Promise.all([
+						waitForSharedRead(
+							import('./ConnectionEditor.vue'),
+							AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+						),
+						this.refresh(signal),
+					]);
+					if (signal.aborted) return;
+					const connection = this.#catalog.value.connections.find(({ id }) => id === connectionId);
+					if (!connection) throw new Error('CONNECTIONS_NOT_FOUND');
+					current.value = { editor: module.default, connection };
+				};
+
+				void load().catch((cause) => {
+					this.report(cause, signal);
+					finish();
+				});
+				return () =>
+					current.value
+						? h(current.value.editor, {
+								connection: current.value.connection,
+								signal,
+								view,
+
+								onClose: () => finish(),
+
+								onSaved: finish,
+							})
+						: null;
+			},
+			{
+				name: 'ConnectionEditor',
+				inheritAttrs: false,
+				props: {
+					connectionId: { type: String, required: true },
+					view: { type: Object as PropType<ConnectionEditorProps['view']>, required: true },
+					signal: Object as PropType<AbortSignal>,
+				},
+				emits: ['finish'],
+			},
+		),
+	);
 
 	async refresh(signal?: AbortSignal): Promise<void> {
 		this.#context.signal.throwIfAborted();
@@ -199,14 +257,7 @@ export class ConnectionsClient implements ConnectionsClientApi {
 		const parsed = ConnectionInputSchema.safeParse(input);
 		if (!parsed.success)
 			throw Object.assign(new Error('CONNECTIONS_INVALID_REQUEST'), { code: 'CONNECTIONS_INVALID_REQUEST' });
-		const created = await this.save(parsed.data, undefined, options?.view, options?.signal);
-		// 立即同步本地目录，调用方在保存后即可直接基于返回 ID 发起连接。
-		this.#catalog.value = {
-			...this.#catalog.value,
-			connections: [...this.#catalog.value.connections.filter(({ id }) => id !== created.id), created],
-		};
-		void this.refresh().catch((cause) => this.report(cause, undefined, false));
-		return created;
+		return this.save(parsed.data, undefined, options?.view, options?.signal);
 	}
 
 	save(connection: ConnectionInput, id: string | undefined, view?: PluginViewApi, signal?: AbortSignal) {
@@ -229,7 +280,7 @@ export class ConnectionsClient implements ConnectionsClientApi {
 					ConnectionSchema,
 					{
 						method: id ? 'PUT' : 'POST',
-						signal: activeSignal,
+						signal: AbortSignal.any([activeSignal, AbortSignal.timeout(15_000)]),
 						headers: { 'content-type': 'application/json' },
 						body: JSON.stringify({ connection, requestId: pending?.id }),
 					},
@@ -237,6 +288,14 @@ export class ConnectionsClient implements ConnectionsClientApi {
 				activeSignal.throwIfAborted();
 				if (pending && this.#pendingCreates.get(owner) === pending) this.#pendingCreates.delete(owner);
 				this.#generation++;
+				// 来源可以在完成回调中立即使用保存结果，后台再核对目录与标签。
+				const catalog = this.#catalog.value;
+				const connections = [...catalog.connections];
+				const index = connections.findIndex(({ id }) => id === result.id);
+				if (index < 0) connections.push(result);
+				else connections[index] = result;
+				this.#catalog.value = { ...catalog, connections };
+				void this.refresh().catch((cause) => this.report(cause, undefined, false));
 				this.#context.app.log.report({ level: 'info', code: 'CONNECTION_SAVED', userVisible: true });
 				return result;
 			},
@@ -270,7 +329,10 @@ export class ConnectionsClient implements ConnectionsClientApi {
 	#delete(path: string, code: string, view: PluginViewApi) {
 		return this.#context.app.tasks.run(
 			async (signal) => {
-				await this.#context.app.http.json(path, z.undefined(), { method: 'DELETE', signal });
+				await this.#context.app.http.json(path, z.undefined(), {
+					method: 'DELETE',
+					signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+				});
 				signal.throwIfAborted();
 				this.#generation++;
 				this.#context.app.log.report({ level: 'info', code, userVisible: true });

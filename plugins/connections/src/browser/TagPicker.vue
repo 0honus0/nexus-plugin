@@ -27,7 +27,6 @@
 		view: PluginWindowApi;
 	}>();
 	const emit = defineEmits<{
-		deleted: [id: string, name: string];
 		overlayChange: [open: boolean];
 	}>();
 	const { t } = useI18n({ useScope: 'parent' });
@@ -79,7 +78,7 @@
 			if (props.signal.aborted) return;
 			selected.value = selected.value.filter((name) => name !== tag.name);
 			pending.value = undefined;
-			emit('deleted', tag.id, tag.name);
+			void client.refresh(props.signal).catch((cause) => client.report(cause, props.signal));
 		} catch (cause) {
 			client.report(cause, props.signal);
 		} finally {
@@ -96,9 +95,10 @@
 					type="button"
 					:disabled="disabled"
 					:aria-label="t('detachTag', { name })"
+					:data-ui-tooltip="t('detachTag', { name })"
 					@click="selected = selected.filter((value) => value !== name)"
 				>
-					<X :size="12" /></button
+					<X :size="15" aria-hidden="true" /></button
 			></span>
 		</div>
 		<ComboboxRoot
@@ -119,7 +119,9 @@
 					:maxlength="40"
 					@click="open = true"
 				/>
-				<ComboboxTrigger :aria-label="t('tags')"><ChevronDown :size="16" /></ComboboxTrigger>
+				<ComboboxTrigger :aria-label="t('tags')" :data-ui-tooltip="t('tags')"
+					><ChevronDown :size="16"
+				/></ComboboxTrigger>
 			</ComboboxAnchor>
 			<ComboboxPortal :to="portalTarget" :disabled="!portalTarget">
 				<ComboboxContent
@@ -148,6 +150,7 @@
 								v-if="tag"
 								type="button"
 								class="connections-tag-delete"
+								tone="danger"
 								appearance="ghost"
 								density="compact"
 								icon-only

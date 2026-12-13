@@ -16,6 +16,14 @@ bash scripts/check-rust.sh
 
 浏览器入口为 `src/browser/index.ts`，输出到各插件的 `dist/browser/`。构建时校验入口、分块和外部导入。Rust 入口为 `src/backend/lib.rs`。检查脚本逐个运行 rustfmt、Clippy 和单元测试，含远程桌面的跨语言契约验证。
 
+## 代码归属与交付边界
+
+- 插件自行管理请求、窗口、可变状态和资源释放。文件管理器和终端各自持有 HTTP 客户端，按业务选择视图、会话或后台操作的生命周期。仅把语义相同且不持有业务资源的协议处理放入共享目录，例如 SSH 指纹确认和语言选择。保留少量相似代码，避免引入跨插件的基类或全局状态。
+- 浏览器通过宿主 SDK 和清单声明的服务调用其他插件。类型引用只描述契约。共享目录可以引用公开契约类型。运行时 Schema 放在所属模块的 `src/shared`，请求到达 Rust 后仍按当前协议独立校验。宿主只处理通用传输、身份和存储约束。导入边界由 `scripts/browser-boundaries.test.mjs` 检查，构建还会检查动态分包有没有夹带其他插件的浏览器实现。
+- 优先沿用 xterm 官方扩展、Vue I18n 的局部消息、VueUse 和浏览器取消信号。跨协议的错误分类、命令是否已派发、输入法和多指手势冲突由业务模块决定。引入新库前核对目标平台、卸载路径、重复打包代价和测试收益。
+- 终端关闭来源前调用文件服务的 `prepareClose(ownerId, attempt)`。草稿或保存中的预览会阻止关闭。放弃关闭时取消本次信号，允许继续编辑。真正释放来源后保留可读预览。文件传输的首批快照需要等待 `more: false` 才能替换原任务和释放重试句柄。
+- 本轮沿用开发版本 0.0.2。工作区和文件管理器必须同时重新构建并更新，文件管理器前后端使用同一份包。正式发布时为新契约分配新版本并提升消费者的依赖下限，先验证从已发布组合更新的计划。禁止使用方法探测或回退读取旧格式。
+
 ## 本地插件目录
 
 根目录的 `catalog.json` 记录已发布版本。开发和联调请使用本次构建输出的 `dist/native/catalog.json`。
@@ -26,9 +34,15 @@ python3 scripts/check-packages.py dist/native/catalog.json
 python3 -m http.server 8765 --bind 127.0.0.1 --directory dist/native
 ```
 
-完整打包自动构建宿主浏览器 SDK、插件前端与后端。第二个参数为绝对路径。生成的十个归档和 `catalog.json` 位于指定目录。首个参数决定目录中的下载地址，本地测试时向市场添加 `http://127.0.0.1:8765/catalog.json`。如使用容器，应将基址改为宿主进程可访问的地址。
+完整打包自动构建宿主浏览器 SDK、插件前端与后端。第二个参数为绝对路径。每份源码清单对应一个本机归档，归档和 `catalog.json` 位于指定目录。首个参数决定目录中的下载地址，本地测试时向市场添加 `http://127.0.0.1:8765/catalog.json`。如使用容器，应将基址改为宿主进程可访问的地址。
 
-仅验证工作区后端时可运行 `bash scripts/package-native.sh http://127.0.0.1:8765 dist/headless`。在命令末尾追加插件目录名可指定打包范围。该模式从同一份清单移除浏览器入口，登录插件安装需使用完整包。
+新增同类插件只需在 `plugins/<目录>/` 提交清单、实现和插件文档，并更新根目录的文档索引。通用打包、校验和发布脚本无需增加名单。删除插件时同步处理调用方依赖，保留已发布的历史记录。脚本忽略删除源码后残留的构建目录，仍会拒绝缺失清单的源码、入口不匹配以及缺失或不兼容的依赖。
+
+- `package.json` 使用 `@nexus-terminal/<目录>`。构建工具依据 `src/browser/index.ts`、`Cargo.toml` 和 `src/backend/lib.rs` 核对 `nexus.entry`。声明 `authMethods: true` 需要同时提供前后端入口，登录权限仍由宿主审核。
+- 浏览器包必须提供非空的 `index.js`、`index.css` 和 `third-party-licenses.md`。额外的必需文件在插件自己的 `required-files.txt` 中每行列一个，例如 `dist/browser/worker.wasm` 或 `NOTICE`。此文件只用于校验，不会把任意路径加入归档。构建、离线检查和发布会核对这些文件。
+- `check-packages.py` 校验完整本机目录。它逐项比较源码、目录和包内清单，核实平台、ELF 架构、归档内容与摘要，不执行归档中的代码。
+
+仅验证工作区后端时可运行 `bash scripts/package-native.sh http://127.0.0.1:8765 dist/headless`。默认沿工作区的 `nexus.dependsOn` 自动收集传递依赖。在命令末尾追加插件目录名时只打包明确指定的插件。该模式从同一份清单移除浏览器入口，登录插件安装需使用完整包。
 
 ## 宿主集成测试
 
@@ -45,7 +59,7 @@ node plugins/workspace/tests/browser.mjs
 node plugins/remote-desktop/tests/browser.mjs
 ```
 
-Chromium 通过插件市场安装工作区，核对临时 SSH 主机指纹，验证终端输入和回显，再在文件管理器中编辑、保存并重新打开文件。SSH 测试服务使用内存文件系统。桌面和认证测试的覆盖范围见各插件文档。
+Chromium 通过市场安装工作区，核对临时 SSH 主机指纹，检查终端输入、链接、会话切换、挂起恢复、移动触控及文件编辑。SSH 测试服务使用内存文件系统。详见[工作区浏览器回归](plugins/workspace/README.md#浏览器回归)。桌面和认证测试的覆盖范围见各插件文档。
 
 ## 独立版本与首发
 
@@ -83,6 +97,6 @@ python3 scripts/release.py preview --artifacts dist/release > dist/catalog-previ
 gh workflow run release.yml --ref main -f plugin=ssh -f version=0.0.3
 ```
 
-自动发布按依赖顺序创建 `<目录>/v<版本>` 标签和 Release 草稿。原生插件每个版本有两个 Linux glibc ABI 1 分发包。主题只发布一份不带平台字段的前端包，取自 amd64 的验证产物。上传后重新下载核对清单和 SHA-256，全部通过后再公开。所有选中版本就绪后，发布任务通过单次非强制更新把新记录追加到 [官方目录](https://raw.githubusercontent.com/0honus0/nexus-plugin/main/catalog.json)。
+自动发布按依赖顺序创建 `<目录>/v<版本>` 标签和 Release 草稿。原生插件每个版本有两个 Linux glibc ABI 1 分发包。纯浏览器插件只发布一份不带平台字段的前端包，取自 amd64 的验证产物。上传后重新下载核对清单和 SHA-256，全部通过后再公开。所有选中版本就绪后，发布任务通过单次非强制更新把新记录追加到 [官方目录](https://raw.githubusercontent.com/0honus0/nexus-plugin/main/catalog.json)。
 
 若只有目录发生并发更新，任务会重读并合并。若源码发生变化，旧任务停止发布。部分上传失败时优先重跑原任务，已上传的同名文件必须与验证产物一致。若标签指向不同源码、公开版本缺少必要文件或摘要不一致，停止重试并检查发布记录，修正后使用新版本。

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 	import '../../../../shared/browser/styles/catalog.css';
 	import { useI18n } from 'vue-i18n';
-	import { computed, onMounted, ref, shallowReactive, watch, watchEffect, type Ref } from 'vue';
+	import { computed, onMounted, ref, shallowReactive, watch } from 'vue';
 	import { messages } from './messages.js';
 	import { Activity, Server, Terminal, Monitor, PanelsTopLeft, Search, Plus, Copy, Trash2 } from '@lucide/vue';
 	import { UiInput, UiButton, UiCard, UiEmptyState, UiDialog, UiLoadingTiles } from 'nexus-terminal/browser/ui';
@@ -11,16 +11,16 @@
 	import { groupConnections } from '../../../../shared/browser/connections/group-connections.mjs';
 	import type { Connection } from '../shared/connection-types';
 	import { useConnections } from './connections-view.js';
-	import { connectionAddress } from './connection-presentation';
+	import { connectionAddress, connectionEndpoint } from './connection-presentation';
 	import ConnectionEditor from './ConnectionEditor.vue';
 	import ConnectionTest from './ConnectionTest.vue';
 	import type { ConnectionTestInput } from '../shared/connection-http-types.js';
-	const props = defineProps<PluginWindowProps & { label: Ref<string> }>();
+	const props = defineProps<PluginWindowProps>();
 	const { t, n, locale } = useI18n({ useScope: 'local', messages });
 	const dateFormatter = computed(
 		() => new Intl.DateTimeFormat(locale.value, { year: 'numeric', month: '2-digit', day: '2-digit' }),
 	);
-	watchEffect(() => (props.label.value = t('title')));
+
 	const client = useConnections();
 	const { catalog, loaded, requests, credentials } = client;
 	const loading = computed(() => requests.value > 0);
@@ -43,20 +43,6 @@
 	function testConnection({ id, createdAt: _createdAt, updatedAt: _updatedAt, ...connection }: Connection) {
 		if (!signal.aborted && !testing.has(id)) testing.set(id, { connection, connectionId: id });
 	}
-
-	watch(
-		[client.editorRequest, editor, () => props.view.state.value.focused],
-		([request, current, focused]) => {
-			if (!request || !focused) return;
-			// 另一个编辑器已有草稿时，把导航请求留到该草稿关闭后。
-			if (current && (current.duplicate || current.connection?.id !== request.connectionId)) return;
-
-			const connection = catalog.value.connections.find(({ id }) => id === request.connectionId);
-			client.clearEditorRequest(request);
-			if (connection && !current) editor.value = { connection };
-		},
-		{ immediate: true },
-	);
 
 	const icons = { ssh: Terminal, rdp: Monitor, vnc: PanelsTopLeft };
 	const query = computed(() => search.value.trim().toLocaleLowerCase());
@@ -102,11 +88,10 @@
 		if (!loaded.value) void refresh();
 	});
 
-	async function saved() {
+	function saved() {
 		const current = editor.value;
 		if (current?.connection && !current.duplicate) testing.delete(current.connection.id);
 		editor.value = undefined;
-		await refresh();
 	}
 
 	async function remove() {
@@ -236,6 +221,14 @@
 			</ConnectionGroups>
 			<UiLoadingTiles v-if="!loaded && loading" class="plugin-catalog__empty" :label="t('loadingConnections')" />
 			<UiEmptyState
+				v-if="!loaded && !loading"
+				class="plugin-catalog__empty"
+				:icon="Server"
+				:title="t('notices.CONNECTIONS_CATALOG_UNAVAILABLE')"
+			>
+				<UiButton @click="refresh">{{ t('reload') }}</UiButton>
+			</UiEmptyState>
+			<UiEmptyState
 				class="connections-empty plugin-catalog__empty"
 				v-if="loaded && !groups.size"
 				:icon="catalog.connections.length ? Search : Server"
@@ -276,10 +269,14 @@
 		:close-disabled="deleting"
 		@update:open="
 			(value) => {
-				if (!value) pending = undefined;
+				if (!value && !deleting) pending = undefined;
 			}
 		"
 	>
+		<div v-if="pending" class="connections-delete-address">
+			<span>{{ t('types.' + pending.type) }}</span>
+			<bdi dir="ltr" data-ui-selection="text">{{ connectionEndpoint(pending) }}</bdi>
+		</div>
 		<template #footer
 			><UiButton :disabled="deleting" @click="pending = undefined">{{ t('cancel') }}</UiButton
 			><UiButton

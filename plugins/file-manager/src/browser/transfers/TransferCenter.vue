@@ -2,6 +2,7 @@
 	import { computed, nextTick, provide, ref, shallowRef, useId, useTemplateRef, watch } from 'vue';
 	import { Archive, ArrowDownUp, ChevronLeft, LoaderCircle } from '@lucide/vue';
 	import { UiButton, UiDialog, UiEmptyState, UiScrollArea, UiTabs, UiTransition } from 'nexus-terminal/browser/ui';
+	import type { FileTransferCenterProps } from '../file-manager-api.js';
 	import type { FileManagerI18n } from '../file-manager-i18n';
 	import { canCancelTransfer, isTransferFinished, type TransferTask } from '../../shared/workspace-transfer-types';
 	import WorkspaceHostTrust from '../../../../../shared/browser/connections/SshHostTrust.vue';
@@ -11,8 +12,8 @@
 	import { transferPopoverKey } from './transfer-view';
 	import type { WorkspaceTransfers } from './workspace-transfers';
 
-	const props = defineProps<{ transfers: WorkspaceTransfers; i18n: FileManagerI18n; narrow: boolean }>();
-	const { t, n } = props.i18n;
+	const props = defineProps<FileTransferCenterProps & { transfers: WorkspaceTransfers; i18n: FileManagerI18n }>();
+	const { t } = props.i18n;
 	const section = ref('active');
 	const titleId = useId();
 	const selectedKey = ref<string>();
@@ -197,7 +198,7 @@
 	let touchY: number | undefined;
 
 	function startSwipe(event: TouchEvent) {
-		if (props.narrow && event.target instanceof Element && event.target.closest('.ui-dialog__header')) {
+		if (props.narrow && event.target instanceof Element && event.target.closest('[data-ui-part="dialog-header"]')) {
 			touchY = event.touches[0]?.clientY;
 		}
 	}
@@ -404,7 +405,7 @@
 </template>
 
 <style>
-	.ui-dialog.workspace-transfer-center {
+	[data-ui='dialog'].workspace-transfer-center {
 		--transfer-gutter: 16px;
 		inset: auto 24px 24px auto;
 		width: min(444px, calc(100vw - 32px));
@@ -423,22 +424,22 @@
 		border-bottom: 0;
 		border-radius: 22px 22px 0 0;
 	}
-	.workspace-transfer-center > .ui-dialog__surface > .ui-dialog__header {
+	.workspace-transfer-center > [data-ui-part='dialog-surface'] > [data-ui-part='dialog-header'] {
 		padding-inline: var(--transfer-gutter);
 	}
-	.workspace-transfer-center[data-narrow='true'] > .ui-dialog__surface > .ui-dialog__header {
+	.workspace-transfer-center[data-narrow='true'] > [data-ui-part='dialog-surface'] > [data-ui-part='dialog-header'] {
 		touch-action: none;
 	}
-	.workspace-transfer-center .ui-dialog__title {
+	.workspace-transfer-center [data-ui-part='dialog-title'] {
 		display: flex;
 		align-items: center;
 		gap: 9px;
 		font-size: 16px;
 	}
-	.workspace-transfer-center[data-detail] .ui-dialog__header {
+	.workspace-transfer-center[data-detail] [data-ui-part='dialog-header'] {
 		background: transparent;
 	}
-	.workspace-transfer-center[data-detail] .ui-dialog__title {
+	.workspace-transfer-center[data-detail] [data-ui-part='dialog-title'] {
 		font-size: 14px;
 		font-weight: 520;
 	}
@@ -458,8 +459,8 @@
 		--transfer-hairline: color-mix(in srgb, var(--ui-border) 66%, transparent);
 	}
 
-	.workspace-transfer-center .workspace-transfer-back.ui-button,
-	.workspace-transfer-center .ui-dialog__close {
+	.workspace-transfer-center .workspace-transfer-back[data-ui='button'],
+	.workspace-transfer-center [data-ui-part='dialog-close'] {
 		--ui-button-radius: 8px;
 		--ui-button-background: transparent;
 		--ui-button-border: transparent;
@@ -468,8 +469,8 @@
 	.workspace-transfer-body,
 	.workspace-transfer-list-view,
 	.workspace-transfer-tabs,
-	.workspace-transfer-tabs > .ui-tabs__panels,
-	.workspace-transfer-tabs .ui-tabs__panel[data-state='active'] {
+	.workspace-transfer-tabs > [data-ui-part='tabs-panels'],
+	.workspace-transfer-tabs [data-ui-part='tabs-panel'][data-state='active'] {
 		display: flex;
 		flex: 1 1 auto;
 		flex-direction: column;
@@ -488,7 +489,7 @@
 		outline: none;
 	}
 
-	.workspace-transfer-tabs > .ui-tabs__list {
+	.workspace-transfer-tabs > [data-ui-part='tabs-list'] {
 		flex: none;
 		block-size: var(--transfer-toolbar-height);
 		max-inline-size: 166px;
@@ -499,7 +500,7 @@
 		background: transparent;
 	}
 
-	.workspace-transfer-tabs .ui-tabs__trigger {
+	.workspace-transfer-tabs [data-ui-part='tabs-trigger'] {
 		min-block-size: 0;
 		padding: 4px 8px;
 		border-radius: 8px;
@@ -508,13 +509,13 @@
 		white-space: nowrap;
 	}
 
-	.workspace-transfer-tabs .ui-tabs__trigger[data-state='active'] {
+	.workspace-transfer-tabs [data-ui-part='tabs-trigger'][data-state='active'] {
 		background: color-mix(in srgb, var(--ui-text) 7%, transparent);
 		color: var(--ui-text);
 		font-weight: 550;
 	}
 
-	.workspace-transfer-bulk.ui-button {
+	.workspace-transfer-bulk[data-ui='button'] {
 		--ui-button-height: var(--transfer-toolbar-height);
 		--ui-button-padding-inline: 6px;
 		--ui-button-radius: 8px;
@@ -530,7 +531,7 @@
 		inline-size: var(--transfer-bulk-width);
 	}
 
-	.workspace-transfer-bulk.ui-button:not(:disabled):is(:hover, :focus-visible) {
+	.workspace-transfer-bulk[data-ui='button']:not(:disabled):is(:hover, :focus-visible) {
 		--ui-button-text: var(--ui-danger);
 	}
 
@@ -543,7 +544,7 @@
 		padding: 1px var(--transfer-gutter) 12px;
 	}
 
-	.workspace-transfer-list .ui-empty-state {
+	.workspace-transfer-list [data-ui='empty-state'] {
 		margin: auto 0;
 	}
 
@@ -587,7 +588,7 @@
 		color: var(--ui-warning);
 	}
 
-	.workspace-transfer-cancel-button.ui-button {
+	.workspace-transfer-cancel-button[data-ui='button'] {
 		--ui-button-height: 30px;
 		--ui-button-radius: 50%;
 		--ui-button-text: var(--ui-muted);
@@ -596,7 +597,7 @@
 		--ui-button-active-background: color-mix(in srgb, var(--ui-danger) 15%, transparent);
 	}
 
-	.workspace-transfer-cancel-button.ui-button:not(:disabled):is(:hover, :focus-visible) {
+	.workspace-transfer-cancel-button[data-ui='button']:not(:disabled):is(:hover, :focus-visible) {
 		--ui-button-text: var(--ui-danger);
 	}
 
@@ -605,7 +606,7 @@
 			--transfer-toolbar-height: 44px;
 		}
 
-		.workspace-transfer-cancel-button.ui-button::before {
+		.workspace-transfer-cancel-button[data-ui='button']::before {
 			position: absolute;
 			inset: -6px;
 			content: '';

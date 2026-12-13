@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build all browser assets and the nine independent native plugins.
+# Build all browser assets and independent native plugins.
 set -euo pipefail
 if [[ $# != 2 || "$2" != /* ]]; then
     echo "Usage: $0 <http(s) repository URL> <absolute output directory>" >&2

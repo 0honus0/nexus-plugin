@@ -176,6 +176,14 @@ export class VncDesktop implements NativeRemoteDesktopPeer {
 		}
 	}
 
+	suspendAutoResize(suspended: boolean): void {
+		if (this.client && !this.closed) this.client.resizeSession = !suspended;
+	}
+
+	fitScreen(): void {
+		this.touch?.fit();
+	}
+
 	setTouchMode(mode: RemoteTouchMode): void {
 		this.touch?.setMode(mode);
 		this.touchMode = mode;

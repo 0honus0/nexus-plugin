@@ -1,5 +1,5 @@
 export const transferMessages = {
-	'zh-CN': {
+	zh: {
 		title: '传输中心',
 		detail: '传输详情',
 		back: '返回{tab}',

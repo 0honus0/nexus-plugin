@@ -21,7 +21,7 @@
 				<summary class="workspace-transfer-file-row">
 					<span class="workspace-transfer-file-name">
 						<FileIcon :name="entry.name" kind="directory" />
-						<bdi :title="entry.name">{{ entry.name }}</bdi>
+						<bdi :data-ui-tooltip="entry.name">{{ entry.name }}</bdi>
 					</span>
 				</summary>
 				<TransferFileTree :entries="entry.children" :n="n" :depth="depth + 1">
@@ -31,7 +31,7 @@
 			<div v-else class="workspace-transfer-file-row">
 				<span class="workspace-transfer-file-name">
 					<FileIcon :name="entry.name" :kind="entry.children ? 'directory' : 'file'" />
-					<bdi :title="entry.key">{{ entry.name }}</bdi>
+					<bdi :data-ui-tooltip="entry.key">{{ entry.name }}</bdi>
 				</span>
 				<span
 					v-if="entry.progress !== undefined"

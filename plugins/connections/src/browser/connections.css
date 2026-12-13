@@ -33,7 +33,7 @@
 	grid-template-columns: minmax(0, min(100%, 426px));
 }
 
-.connections-app .connections-card.ui-card {
+.connections-app .connections-card[data-ui='card'] {
 	--_protocol-tone: var(--ui-primary);
 	--connection-card-inset: clamp(9px, 3.7cqi, 12px);
 	--ui-card-padding: 10px 0 10px var(--connection-card-inset);
@@ -59,22 +59,22 @@
 	--_protocol-tone: var(--ui-app-cyan, #327688);
 }
 
-.connections-app .connections-card.ui-card:hover {
+.connections-app .connections-card[data-ui='card']:hover {
 	border-color: color-mix(in srgb, var(--_protocol-tone) 40%, var(--ui-border));
 }
 
-.connections-app .connections-card.ui-card .ui-card__main {
+.connections-app .connections-card[data-ui='card'] [data-ui-part='card-main'] {
 	min-height: 60px;
 	gap: clamp(6px, 2.7cqi, 9px);
 }
 
-.connections-card .ui-card__main::before {
+.connections-card [data-ui-part='card-main']::before {
 	position: absolute;
 	inset: 0;
 	content: '';
 }
 
-.connections-app .connections-card.ui-card .ui-card__icon {
+.connections-app .connections-card[data-ui='card'] [data-ui-part='card-icon'] {
 	width: clamp(28px, 11cqi, 36px);
 	height: auto;
 	aspect-ratio: 1;
@@ -82,23 +82,23 @@
 	background: color-mix(in srgb, var(--_protocol-tone) 12%, transparent);
 }
 
-.connections-app .connections-card.ui-card .ui-card__icon svg {
+.connections-app .connections-card[data-ui='card'] [data-ui-part='card-icon'] svg {
 	width: clamp(16px, 6cqi, 20px);
 	height: auto;
 }
 
-.connections-app .connections-card.ui-card .ui-card__body strong {
+.connections-app .connections-card[data-ui='card'] [data-ui-part='card-body'] strong {
 	font-size: clamp(14px, 4.6cqi, 15px);
 	font-weight: 630;
 }
 
-.connections-app .connections-card.ui-card .ui-card__side {
+.connections-app .connections-card[data-ui='card'] [data-ui-part='card-side'] {
 	position: relative;
 	z-index: 1;
 	padding: 0 var(--connection-card-inset) 0 clamp(5px, 2.4cqi, 8px);
 }
 
-.connections-app .connections-card.ui-card .ui-card__actions {
+.connections-app .connections-card[data-ui='card'] [data-ui-part='card-actions'] {
 	--ui-button-radius: 8px;
 	--ui-button-background: light-dark(transparent, var(--ui-surface-input, var(--ui-surface)));
 	--ui-button-border: light-dark(transparent, color-mix(in srgb, var(--ui-card-border) 85%, transparent));
@@ -513,4 +513,36 @@
 .connections-jump-actions {
 	display: flex;
 	flex: none;
+}
+.connections-delete-address {
+	display: flex;
+	align-items: baseline;
+	gap: 12px;
+	padding: 12px;
+	border-radius: 9px;
+	background: var(--ui-primary-soft);
+	font-size: 14px;
+}
+.connections-delete-address > span {
+	color: var(--ui-primary);
+	font-weight: 600;
+}
+.connections-delete-address bdi {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	font-variant-numeric: tabular-nums;
+	user-select: text;
+}
+.connections-jump-position {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 24px;
+	height: 24px;
+	border-radius: 50%;
+	font-size: 13px;
+	font-weight: 600;
+	background: var(--ui-primary-soft);
+	color: var(--ui-primary);
+	font-variant-numeric: tabular-nums;
 }

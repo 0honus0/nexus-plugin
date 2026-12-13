@@ -5,13 +5,14 @@
 	import { UiButton, UiDialog, UiField, UiInput, UiSelect } from 'nexus-terminal/browser/ui';
 	import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
-	import { type DesktopProtocol } from '../shared/desktop-session.js';
+	import type { DesktopProtocol } from '../shared/desktop-session.js';
 	import { messages } from './messages.js';
 
 	const props = defineProps<{
 		connections: ConnectionsClientApi;
 		credentials: CredentialsClientApi;
 		view: PluginWindowApi;
+		signal: AbortSignal;
 	}>();
 	const emit = defineEmits<{ close: []; failure: [code: string] }>();
 	const { t } = useI18n({ useScope: 'local', messages });
@@ -33,8 +34,10 @@
 	const domain = ref('');
 	const saving = ref(false);
 	const dialog = new AbortController();
-	const signal = AbortSignal.any([props.view.signal, dialog.signal]);
-	const passwords = computed(() => props.credentials.items.value.filter(({ type }) => type === 'password'));
+	const signal = AbortSignal.any([props.signal, dialog.signal]);
+	const passwords = computed(() =>
+		signal.aborted ? [] : props.credentials.items.value.filter(({ type }) => type === 'password'),
+	);
 	const credentialOptions = computed(() => [
 		...(protocol.value === 'vnc' ? [{ value: 'none', label: t('create.noCredential') }] : []),
 		...passwords.value.map(({ id, name, username }) => ({ value: id, label: `${name} · ${username}` })),
@@ -42,7 +45,7 @@
 	const selectedCredential = computed({
 		get: () => {
 			if (credentialOptions.value.some(({ value }) => value === credentialId.value)) return credentialId.value;
-			return protocol.value === 'vnc' ? 'none' : undefined;
+			return protocol.value === 'vnc' && !credentialId.value ? 'none' : undefined;
 		},
 
 		set: (value: string | undefined) => {
@@ -63,7 +66,7 @@
 	});
 
 	onMounted(() => {
-		if (!props.credentials.loaded.value) {
+		if (!signal.aborted && !props.credentials.loaded.value) {
 			void props.credentials.refresh(signal).catch(() => {
 				if (!signal.aborted) emit('failure', 'DESKTOP_CREDENTIALS_UNAVAILABLE');
 			});
@@ -88,7 +91,7 @@
 			!Number.isInteger(numericPort) ||
 			numericPort < 1 ||
 			numericPort > 65535 ||
-			(creatingCredential ? !account || !password.value : type === 'rdp' && !choice)
+			(creatingCredential ? !account || !password.value : !choice)
 		) {
 			emit('failure', 'DESKTOP_CONNECTION_INVALID');
 			return;

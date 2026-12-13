@@ -28,38 +28,6 @@
 	/* FitAddon includes this inset when measuring the cell grid. */
 	padding: 8px 10px;
 }
-.workspace-files-session {
-	position: relative;
-}
-.workspace-reconnect-notice {
-	position: absolute;
-	z-index: 5;
-	inset: auto 8px 8px;
-	width: min(520px, calc(100% - 16px));
-	margin-inline: auto;
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	justify-content: space-between;
-	gap: 6px;
-	padding: 8px;
-	border: 1px solid var(--ui-border);
-	border-radius: 10px;
-	background: var(--ui-surface);
-	color: var(--ui-text);
-	font-size: 12px;
-	line-height: 1.3;
-}
-.workspace-reconnect-notice > span {
-	flex: 1 1 140px;
-	min-width: 0;
-	overflow-wrap: anywhere;
-}
-.workspace-reconnect-actions {
-	display: flex;
-	gap: 6px;
-	margin-inline-start: auto;
-}
 /* xterm owns a 14px scroll/drag target. Paint a 6px rounded thumb inside it
  * without changing the library's geometry or coupling it to the host palette. */
 .workspace-terminal .xterm-scrollable-element > .scrollbar.vertical > .slider {
@@ -88,15 +56,6 @@
 	min-width: 0;
 	min-height: 0;
 }
-.workspace-files {
-	flex: 1;
-	display: flex;
-	flex-direction: column;
-	min-width: 0;
-	min-height: 0;
-	background: var(--ui-surface);
-	overflow: auto;
-}
 .workspace-panel-bar {
 	--workspace-control-height: 32px;
 	--workspace-control-radius: 8px;
@@ -106,7 +65,7 @@
 	border-bottom: 1px solid var(--workspace-panel-edge);
 	background: color-mix(in srgb, var(--ui-window-header, var(--ui-surface)) 35%, var(--ui-surface));
 }
-.workspace-panel-bar .ui-button {
+.workspace-panel-bar [data-ui='button'] {
 	--ui-button-height: var(--workspace-control-height);
 	--ui-button-radius: var(--workspace-control-radius);
 }
@@ -133,57 +92,29 @@
 	border-radius: var(--workspace-control-radius);
 	background: color-mix(in srgb, var(--ui-text) 3%, var(--ui-surface));
 }
-.workspace-tool-group .ui-button {
+.workspace-tool-group [data-ui='button'] {
 	--ui-button-height: calc(var(--workspace-control-height) - 4px);
 	--ui-button-radius: calc(var(--workspace-control-radius) - 2px);
 }
-.workspace-tool-group .ui-button:is([data-state='open'], [aria-pressed='true']) {
+.workspace-tool-group [data-ui='button']:is([data-state='open'], [aria-pressed='true']) {
 	--ui-button-background: color-mix(in srgb, var(--ui-primary) 14%, var(--ui-surface));
 	--ui-button-text: var(--ui-primary);
 }
-.workspace-panel-empty.ui-empty-state {
+.workspace-panel-empty[data-ui='empty-state'] {
 	gap: 8px;
 	padding: 22px 12px;
 }
-.workspace-panel-empty .ui-empty-state__icon {
+.workspace-panel-empty [data-ui-part='empty-state-icon'] {
 	width: 36px;
 	height: 36px;
 	border-radius: 9px;
 }
-.workspace-panel-empty .ui-empty-state__icon > svg {
+.workspace-panel-empty [data-ui-part='empty-state-icon'] > svg {
 	width: 18px;
 	height: 18px;
 }
 .workspace-panel-empty h3 {
 	font-size: 13px;
-}
-.workspace-file-list {
-	flex: 1 0 72px;
-	min-height: 72px;
-	overflow: auto;
-	padding: 4px 6px 8px;
-	overscroll-behavior: contain;
-}
-.workspace-file-row:hover {
-	background: color-mix(in srgb, var(--ui-text) 5.5%, transparent);
-}
-.workspace-file-row.is-selected {
-	background: color-mix(in srgb, var(--ui-primary) 12%, transparent);
-}
-.workspace-file-row:focus-visible {
-	outline: 2px solid var(--ui-primary);
-	outline-offset: -2px;
-}
-.workspace-file-row svg {
-	flex: none;
-}
-.workspace-file-row svg.is-folder {
-	color: var(--ui-primary);
-}
-.workspace-file-size {
-	color: var(--ui-muted);
-	font-size: 11px;
-	white-space: nowrap;
 }
 
 .workspace-file-slot {
@@ -203,7 +134,7 @@
 .workspace-suspended-list:has(> :nth-child(2):last-child) {
 	max-width: 710px;
 }
-.workspace-home .workspace-suspended-card .ui-card__main {
+.workspace-home .workspace-suspended-card [data-ui-part='card-main'] {
 	display: grid;
 	grid-template-columns: auto minmax(0, 1fr);
 	grid-auto-rows: min-content;
@@ -211,28 +142,28 @@
 	align-content: start;
 	gap: 5px 8px;
 }
-.workspace-home .workspace-suspended-card .ui-card__icon {
+.workspace-home .workspace-suspended-card [data-ui-part='card-icon'] {
 	grid-row: 1;
 	grid-column: 1;
 	width: 27px;
 	height: 27px;
 	border-radius: 8px;
 }
-.workspace-home .workspace-suspended-card .ui-card__body {
+.workspace-home .workspace-suspended-card [data-ui-part='card-body'] {
 	display: contents;
 }
-.workspace-suspended-card .ui-card__body > strong {
+.workspace-suspended-card [data-ui-part='card-body'] > strong {
 	grid-row: 1;
 	grid-column: 2;
 }
-.workspace-home .workspace-suspended-card .ui-card__body strong {
+.workspace-home .workspace-suspended-card [data-ui-part='card-body'] strong {
 	display: -webkit-box;
 	-webkit-box-orient: vertical;
 	-webkit-line-clamp: 2;
 	white-space: normal;
 	overflow-wrap: anywhere;
 }
-.workspace-home .workspace-suspended-card .ui-card__description {
+.workspace-home .workspace-suspended-card [data-ui-part='card-description'] {
 	display: -webkit-box;
 	grid-column: 1 / -1;
 	-webkit-box-orient: vertical;
@@ -244,7 +175,7 @@
 	white-space: normal;
 	word-break: break-all;
 }
-.workspace-home .workspace-suspended-card .ui-card__tags {
+.workspace-home .workspace-suspended-card [data-ui-part='card-tags'] {
 	grid-column: 1 / -1;
 }
 .workspace-suspended-state {
@@ -262,16 +193,16 @@
 	font-weight: 650;
 	color: var(--ui-text);
 }
-.workspace-suspended-card.ui-card {
+.workspace-suspended-card[data-ui='card'] {
 	--ui-card-padding: 11px 12px;
 	--ui-card-radius: 12px;
 	--ui-card-border: color-mix(in srgb, var(--ui-warning) 24%, var(--ui-border-subtle, var(--ui-border)));
 	--ui-card-background: color-mix(in srgb, var(--ui-warning) 5%, var(--ui-surface));
 }
-.workspace-suspended-card .ui-card__side {
+.workspace-suspended-card [data-ui-part='card-side'] {
 	padding: 4px 8px 4px 0;
 }
-.workspace-suspended-card .ui-card__actions:only-child {
+.workspace-suspended-card [data-ui-part='card-actions']:only-child {
 	margin-top: 0;
 }
 
@@ -373,7 +304,7 @@
 	font-size: 12px;
 	color: var(--ui-muted);
 }
-.workspace-layout-edit-bar > .ui-button {
+.workspace-layout-edit-bar > [data-ui='button'] {
 	flex: none;
 }
 .workspace-dock-viewport {
@@ -416,7 +347,7 @@
 	border-bottom: 0;
 	padding: 2px 8px max(2px, env(safe-area-inset-bottom));
 }
-.workspace-navigation[data-placement='bottom'] .ui-button {
+.workspace-navigation[data-placement='bottom'] [data-ui='button'] {
 	--ui-button-height: 30px;
 	--ui-button-border: color-mix(in srgb, var(--ui-border) 65%, transparent);
 	--ui-button-hover-border: var(--ui-border);
@@ -424,7 +355,7 @@
 	min-width: 0;
 	max-width: 80px;
 }
-.workspace-navigation[data-placement='bottom'] .ui-button svg {
+.workspace-navigation[data-placement='bottom'] [data-ui='button'] svg {
 	width: 15px;
 	height: 15px;
 }
@@ -462,7 +393,7 @@
 .workspace-tool-sheet {
 	height: min(78dvh, 800px);
 }
-.workspace-tool-sheet .ui-dialog__body {
+.workspace-tool-sheet [data-ui-part='dialog-body'] {
 	display: flex;
 	flex: 1;
 	min-height: 0;
@@ -474,7 +405,7 @@
 	min-height: 0;
 	min-width: 0;
 }
-.workspace-tool-sheet .ui-dialog__heading:has(.workspace-status-title) {
+.workspace-tool-sheet [data-ui-part='dialog-heading']:has(.workspace-status-title) {
 	flex: 1;
 }
 .workspace-status-title {
@@ -501,7 +432,7 @@
 	font-size: 12px;
 }
 @media (max-width: 699px) {
-	.workspace-tool-sheet :is(.workspace-file-header, .workspace-quick-controls) {
+	.workspace-tool-sheet :is(.workspace-quick-controls) {
 		--workspace-control-height: 29px;
 		padding-block: 5px;
 	}
@@ -594,7 +525,7 @@
 	gap: 6px;
 	align-items: center;
 }
-.workspace-library-toolbar > .ui-input {
+.workspace-library-toolbar > [data-ui='input'] {
 	flex: 1;
 	min-width: 0;
 }
@@ -613,7 +544,7 @@
 .workspace-library-card-actions {
 	gap: 1px;
 }
-.workspace-library-card-actions .ui-button {
+.workspace-library-card-actions [data-ui='button'] {
 	--ui-button-height: 28px;
 	width: 26px;
 	min-width: 26px;
@@ -872,7 +803,7 @@
 	border-radius: 12px;
 	background: color-mix(in srgb, var(--ui-text) 2%, var(--ui-surface));
 }
-.workspace-display-section > .ui-section__header {
+.workspace-display-section > [data-ui-part='section-header'] {
 	min-block-size: 42px;
 	gap: 10px;
 }
@@ -888,7 +819,7 @@
 	grid-template-columns: var(--workspace-display-label-width) minmax(0, 1fr);
 	gap: 10px;
 }
-.workspace-display-font > .ui-form-row__control {
+.workspace-display-font > [data-ui-part='form-row-control'] {
 	margin-inline-start: 0;
 }
 .workspace-display-font label {
@@ -916,7 +847,7 @@
 	align-items: center;
 	gap: 10px;
 }
-.workspace-display-slider > .ui-slider {
+.workspace-display-slider > [data-ui='slider'] {
 	min-block-size: 32px;
 }
 .workspace-display-slider output {
@@ -932,7 +863,7 @@
 		gap: 0 10px;
 		padding-block: 8px 0;
 	}
-	.workspace-display-slider > .ui-slider {
+	.workspace-display-slider > [data-ui='slider'] {
 		grid-row: 2;
 		grid-column: 1 / -1;
 	}
@@ -967,28 +898,28 @@
 	height: 100%;
 	min-height: 0;
 }
-.workspace-appearance-tabs > .ui-tabs__list {
+.workspace-appearance-tabs > [data-ui-part='tabs-list'] {
 	margin: 10px 14px 0;
 	flex: none;
 }
 @container workspace-appearance (max-width: 440px) {
-	.workspace-appearance-tabs > .ui-tabs__list .ui-tabs__trigger {
+	.workspace-appearance-tabs > [data-ui-part='tabs-list'] [data-ui-part='tabs-trigger'] {
 		min-width: 0;
 		gap: 0;
 		padding-inline: 6px;
 		/* Keep the tab label available to assistive technology. */
 		font-size: 0;
 	}
-	.workspace-appearance-tabs > .ui-tabs__list .ui-tabs__trigger > svg {
+	.workspace-appearance-tabs > [data-ui-part='tabs-list'] [data-ui-part='tabs-trigger'] > svg {
 		flex: none;
 	}
 }
-.workspace-appearance-tabs > .ui-tabs__panels {
+.workspace-appearance-tabs > [data-ui-part='tabs-panels'] {
 	flex: 1;
 	min-height: 0;
 	overflow: auto;
 }
-.workspace-appearance-tabs .ui-tabs__panel[data-state='active'] {
+.workspace-appearance-tabs [data-ui-part='tabs-panel'][data-state='active'] {
 	height: 100%;
 }
 .workspace-background-panel {
@@ -1027,7 +958,7 @@
 .workspace-background-control > :not(span) {
 	flex: none;
 }
-.workspace-background-control .ui-select {
+.workspace-background-control [data-ui='select'] {
 	width: 110px;
 }
 .workspace-background-image-actions {
@@ -1082,10 +1013,10 @@
 	--ui-dialog-border: transparent;
 	--ui-dialog-shadow: none;
 }
-.workspace-tool-sheet:has(.workspace-background-opacity[data-previewing]) .ui-dialog__surface {
+.workspace-tool-sheet:has(.workspace-background-opacity[data-previewing]) [data-ui-part='dialog-surface'] {
 	visibility: hidden;
 }
-.ui-dialog-overlay:has(+ .workspace-tool-sheet .workspace-background-opacity[data-previewing]) {
+[data-ui='dialog-overlay']:has(+ .workspace-tool-sheet .workspace-background-opacity[data-previewing]) {
 	--ui-dialog-overlay: transparent;
 	--ui-dialog-overlay-filter: none;
 }

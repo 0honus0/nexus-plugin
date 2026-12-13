@@ -1,6 +1,14 @@
 <script setup lang="ts">
 	import { RotateCcw } from '@lucide/vue';
-	import { UiButton, UiFormRow, UiSection, UiSelect, UiSlider, type UiThemeMode } from 'nexus-terminal/browser/ui';
+	import {
+		UiButton,
+		UiDialog,
+		UiFormRow,
+		UiSection,
+		UiSelect,
+		UiSlider,
+		type UiThemeMode,
+	} from 'nexus-terminal/browser/ui';
 	import { computed, ref } from 'vue';
 	import { useI18n } from 'vue-i18n';
 	import ThemeColorInput from './ThemeColorInput.vue';
@@ -19,6 +27,7 @@
 	const profiles = defineModel<ThemeProfiles>({ required: true });
 	const { t } = useI18n({ useScope: 'local', messages });
 	const mode = ref<UiThemeMode>('dark');
+	const confirming = ref(false);
 	const profile = computed(() => profiles.value[mode.value]);
 	const options = computed(() => modes.map((value) => ({ value, label: t('mode.' + value) })));
 
@@ -28,6 +37,11 @@
 
 	function update(next: ThemeProfile): void {
 		profiles.value = { ...profiles.value, [mode.value]: next };
+	}
+
+	function reset() {
+		update(defaultProfiles[mode.value]);
+		confirming.value = false;
 	}
 
 	function setColor(field: keyof ThemeProfile['colors'], value: string): void {
@@ -51,7 +65,7 @@
 					@update:model-value="select"
 				/>
 			</UiFormRow>
-			<UiButton @click="update(defaultProfiles[mode])"><RotateCcw :size="15" />{{ t('reset') }}</UiButton>
+			<UiButton @click="confirming = true"><RotateCcw :size="15" />{{ t('reset') }}</UiButton>
 		</div>
 		<p class="theme-editor__help">{{ t('apply', { theme: t('custom.' + mode) }) }}</p>
 		<UiSection appearance="panel" :title="t('palette')">
@@ -97,6 +111,18 @@
 			</div>
 		</UiSection>
 	</div>
+	<UiDialog
+		v-model:open="confirming"
+		size="sm"
+		:title="t('resetTitle', { theme: t('custom.' + mode) })"
+		:close-label="t('close')"
+		:description="t('resetDescription')"
+	>
+		<template #footer>
+			<UiButton @click="confirming = false">{{ t('cancel') }}</UiButton>
+			<UiButton appearance="solid" tone="primary" @click="reset">{{ t('reset') }}</UiButton>
+		</template>
+	</UiDialog>
 </template>
 
 <style scoped>

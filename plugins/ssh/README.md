@@ -11,7 +11,7 @@
 ## 连接与资源
 
 - `key.validate` 校验单个私钥，可提供口令，返回公钥类型与指纹。支持 OpenSSH 和 PEM，包括加密 PKCS#8。
-- `ssh.connect` 接收主机、端口、用户名和密码或私钥。受理后立即返回 202 和 `{"job":"…"}`。用该对象调用 `ssh.connect.poll`，等待期间返回相同的 202 和任务标识。成功时返回 200、`handle`、`username`、`fingerprint` 和 `latencyMs`。缺少目标指纹或指纹不符时，插件在用户认证前中断握手，返回 409、`SSH_HOST_KEY_REJECTED` 和观察到的 SHA-256 指纹。由连接管理器完成用户确认后再发起连接。
+- `ssh.connect` 接收主机、端口、用户名和密码或私钥。受理后立即返回 202 和 `{"job":"…"}`。用该对象调用 `ssh.connect.poll`，等待期间返回相同的 202 和任务标识。成功时返回 200、`handle`、`username`、`fingerprint` 和 `latencyMs`。连接管理器根据已保存的指纹或用户确认结果选定唯一的 `hostKeyFingerprint`。SSH 不接收历史指纹字段。缺少目标指纹或指纹不符时，插件在用户认证前中断握手，返回 409、`SSH_HOST_KEY_REJECTED` 和观察到的 SHA-256 指纹。由连接管理器完成用户确认后再发起连接。
 - 可在最终目标的 `ssh.connect` 请求中传入 `"terminal":{"term":"xterm-256color","cols":80,"rows":24}`。终端类型为 1 到 128 字节，不含回车、换行或空字符，行列数各为 1 到 4096。认证通过后，后台任务继续申请 PTY 并启动 Shell，两次请求都被接受才会在成功响应中额外返回 `shell`。未提供 `terminal` 时只建立连接。已有连接仍可单独调用 `shell.open`。
 - 建连任务独立执行，不占用其他会话的 RPC。建连总限时 20 秒，包含可选的 PTY 和 Shell 请求，最终结果只领取一次，完成后 30 秒仍未领取会自动释放连接和终端。用同一任务标识调用 `ssh.connect.close` 可取消建连或丢弃待领结果，重复调用安全，已领取的连接不受影响。停用插件时一并取消所有待处理任务。
 - 直连、SOCKS5（`socks5`）、HTTP CONNECT（`http-connect`）和 SSH 跳板共用主机校验。跳板使用上游 SSH 句柄，`ownJump` 为真时，在成功领取新连接后由新连接负责关闭上游。建连失败、取消或未领取时调用方仍负责关闭上游。上游关闭会取消依赖它的建连任务。
@@ -35,7 +35,7 @@
 
 插件支持 ZIP、tar.gz 和 tar.bz2。创建归档时用标准输入分批发送同一目录内的路径清单，文件内容留在远端。创建 ZIP 需要 Info-ZIP 的 `zip` 和 `unzip`，解压 ZIP 只需要 `unzip`。TAR 需要 GNU tar 及 gzip 或 bzip2。解压前使用 GNU cp 创建私有快照。加密 ZIP 通过独立 PTY 交付密码，用 `stty` 和 `dd` 确认已关闭终端回显，密码不进入命令参数。工具缺失或目标仅支持 SFTP 时返回 `REMOTE_TOOLS_ARCHIVE_TOOL_MISSING`。
 
-解压前检查条目并拒绝越界路径、链接、特殊文件与重名条目。remote-tools 经 SFTP 检查暂存目录和目标冲突，发布完成后通知 SSH 清理。GNU tar 通过记录检查点报告进度。只有收到远端退出状态才能确认清理，任务关闭时不重放写入。
+解压前检查条目并拒绝越界路径、链接、特殊文件与重名条目。remote-tools 经 SFTP 检查暂存目录和目标冲突，发布完成后通知 SSH 清理。GNU tar 通过记录检查点报告进度。正常压缩和解压不受交接计时影响。最后通知远端释放后，最多等待 15 秒确认退出。逾时按结果未知处理，任务关闭时不重放写入。
 
 ## 验证
 

@@ -1,4 +1,11 @@
 import { z } from 'zod';
+import { privateKeyMaxBytes } from '../../../../shared/browser/credentials/private-key.js';
+
+const PrivateKeySchema = z
+	.string()
+	.min(1)
+	.max(privateKeyMaxBytes)
+	.refine((value) => new TextEncoder().encode(value).length <= privateKeyMaxBytes);
 
 export const sshJumpLimit = 8;
 
@@ -34,8 +41,6 @@ export const SshJumpFingerprintsSchema = z.record(z.uuid(), SshFingerprintSchema
 
 export const ConnectionDialStageSchema = z.enum(['route', 'proxy', 'jump', 'forward', 'target']);
 
-export type ConnectionDialStage = z.infer<typeof ConnectionDialStageSchema>;
-
 export const ConnectionTestIssueSchema = z.strictObject({
 	stage: ConnectionDialStageSchema,
 	code: z.string().regex(/^(?:CONNECTIONS|CREDENTIALS|SSH)_[A-Z_]+$/u),
@@ -61,13 +66,7 @@ export const TestCredentialSchema = z.discriminatedUnion('type', [
 	TestCredentialBase.extend({ type: z.literal('password'), password: z.string().min(1).max(16384) }),
 	TestCredentialBase.extend({
 		type: z.literal('privateKey'),
-		privateKey: z
-			.string()
-			.min(1)
-			.max(65536)
-			.refine((value) => new TextEncoder().encode(value).length <= 65536),
+		privateKey: PrivateKeySchema,
 		passphrase: z.string().max(1024).nullish(),
 	}),
 ]);
-
-export type TestCredential = z.infer<typeof TestCredentialSchema>;

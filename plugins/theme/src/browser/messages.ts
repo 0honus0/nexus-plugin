@@ -1,3 +1,5 @@
+import { localized } from '../../../../shared/browser/i18n/messages.js';
+
 export const messages = {
 	en: {
 		title: 'Theme',
@@ -6,6 +8,11 @@ export const messages = {
 		profile: 'Theme to edit',
 		apply: 'Choose {theme} in Settings → Appearance → Theme source to apply these changes.',
 		reset: 'Restore defaults',
+		resetTitle: 'Reset {theme}?',
+		resetDescription: 'This will replace the colors and corner radii in this profile.',
+		close: 'Close',
+		cancel: 'Cancel',
+		sample: 'Preview',
 		palette: 'Colors',
 		corners: 'Corner radius',
 		picker: 'Pick {color}',
@@ -28,6 +35,11 @@ export const messages = {
 		profile: '编辑主题',
 		apply: '在「设置 → 外观 → 主题来源」选择「{theme}」即可应用这些调整。',
 		reset: '恢复默认',
+		resetTitle: '重置「{theme}」？',
+		resetDescription: '将恢复此方案的默认配色和圆角。',
+		close: '关闭',
+		cancel: '取消',
+		sample: '效果预览',
 		palette: '配色',
 		corners: '圆角',
 		picker: '选取{color}',
@@ -45,10 +57,8 @@ export const messages = {
 	},
 };
 
-const translations = new Map(Object.entries(messages));
-
-export function themeMessages(locale = 'en') {
-	return translations.get(locale.split('-', 1)[0]) ?? messages.en;
+export function themeMessages(locale?: string) {
+	return localized(messages, locale);
 }
 
 export const notices = {

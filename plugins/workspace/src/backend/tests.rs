@@ -56,6 +56,12 @@ impl Host for Local {
         }
         let body = &input["input"];
         let response = match (string(&input["pluginId"]), string(&input["method"])) {
+            (SSH, "shell.poll" | "shell.input" | "shell.resize") if self.cancelled.get() => {
+                return Err(FAILED)
+            }
+            (SSH, "shell.input" | "shell.resize") if self.disconnected.get() => {
+                return Ok(json!({"status":502}))
+            }
             (SSH, "shell.poll") => {
                 json!({"data":STANDARD.encode(self.output.take()),"done":self.disconnected.get()})
             }
@@ -169,6 +175,23 @@ fn request(r: &mut Registry, host: &Local, method: &str, path: &str, body: Value
     });
     r.flush(host);
     response
+}
+
+#[test]
+fn session_ids_match_the_workspace_uuid_schema() {
+    let mut r = Registry::default();
+    let h = Local::default();
+    for id in [
+        "80b909a6-ec8a-9f6d-af07-a6c29f156b10",
+        "80b909a6-ec8a-4f6d-0f07-a6c29f156b10",
+    ] {
+        assert_eq!(
+            request(&mut r, &h, "POST", "/sessions", json!({"connectionId":id})),
+            Err(INVALID)
+        );
+    }
+    assert!(valid_id(&Uuid::nil().to_string()));
+    assert!(valid_id(&Uuid::max().to_string()));
 }
 
 fn create(r: &mut Registry, h: &Local) -> Result<String, Problem> {
@@ -823,5 +846,77 @@ fn failed_or_cancelled_resize_releases_the_pending_handle() {
         assert_eq!(r.items[&id].generation, 0);
         assert_eq!(r.items[&id].info.terminal, Terminal::Lost);
         assert!(r.items[&id].handle.is_empty());
+    }
+}
+
+#[test]
+fn failed_cleanup_before_stop_also_blocks_reuse() {
+    for cancelled in [true, false] {
+        let h = Local::default();
+        let mut registry = Registry::default();
+        h.fail_close.set(true);
+        if cancelled {
+            h.cancelled.set(true);
+            assert!(create(&mut registry, &h).is_err());
+            h.cancelled.set(false);
+        } else {
+            let id = create(&mut registry, &h).unwrap();
+            registry.remove(&h, &id);
+        }
+        assert!(registry.items.is_empty());
+        assert_eq!(h.closed.get(), 1);
+        assert!(!registry.stop(&h));
+    }
+}
+
+#[test]
+fn cancelled_poll_during_pause_preserves_the_session() {
+    let h = Local::default();
+    let mut r = Registry::default();
+    let id = create(&mut r, &h).unwrap();
+    h.cancelled.set(true);
+    r.tick(&h);
+    assert_eq!(h.closed.get(), 0);
+    assert!(r.items[&id].info.terminal == Terminal::Running);
+    h.cancelled.set(false);
+    r.tick(&h);
+    assert!(r.stop(&h));
+    assert_eq!(h.closed.get(), 1);
+}
+
+#[test]
+fn cancelled_terminal_writes_allow_reattach_but_disconnected_writes_close_ssh() {
+    for message in [
+        json!({"type":"input","data":"text","generation":0}),
+        json!({"type":"resize","cols":132,"rows":42,"generation":0}),
+    ] {
+        let h = Local::default();
+        let mut r = Registry::default();
+        let id = create(&mut r, &h).unwrap();
+        open(&mut r, &h, &id, "ws", false);
+
+        h.cancelled.set(true);
+        assert_eq!(send(&mut r, &h, message.clone()), json!({}));
+        h.cancelled.set(false);
+        r.socket(&h, json!({"id":"ws","event":"close","code":1001}))
+            .unwrap();
+        let snapshot = frame(&open(&mut r, &h, &id, "ws", false));
+        assert_eq!(snapshot["closed"], false);
+        assert_eq!(snapshot["cols"], 80);
+        assert_eq!(snapshot["rows"], 24);
+        h.output.replace(b"still running".to_vec());
+        assert_eq!(
+            poll(&mut r, &h, "ws")["frames"][0]["data"],
+            STANDARD.encode("still running")
+        );
+        assert!(h.input.borrow().is_empty());
+        assert!(h.resizes.borrow().is_empty());
+        assert_eq!(h.closed.get(), 0);
+
+        h.disconnected.set(true);
+        assert_eq!(frame(&send(&mut r, &h, message))["type"], "ssh-lost");
+        assert_eq!(r.items[&id].info.terminal, Terminal::Lost);
+        assert!(r.stop(&h));
+        assert_eq!(h.closed.get(), 1);
     }
 }

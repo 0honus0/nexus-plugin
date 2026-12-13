@@ -1,18 +1,25 @@
 import { z } from 'zod';
+import { FileSessionListSchema } from '../shared/file-session-types.js';
 import { DirectoryPageSchema } from '../shared/workspace-file-http-types.js';
 import { FileEntrySchema, type RemoteDirectory } from '../shared/workspace-file-types';
-import { PluginHttpError, type PluginBrowserLogInput, type PluginContextApi } from 'nexus-terminal/browser';
+import {
+	HttpProblemSchema,
+	PluginHttpError,
+	type PluginBrowserLogInput,
+	type PluginContextApi,
+} from 'nexus-terminal/browser';
 import { describeWorkspaceError } from '../../../../shared/browser/workspace/workspace-error.js';
 
-export function isHttpRequestCanceled(cause: unknown): boolean {
+function isHttpRequestCanceled(cause: unknown): boolean {
 	return cause instanceof DOMException && cause.name === 'AbortError';
 }
 
 /** Host authentication is inherited; callers select a view or plugin lifetime. */
-export class WorkspaceClient {
+export class FileClient {
 	constructor(
 		private readonly ctx: PluginContextApi,
 		private readonly signal: AbortSignal,
+		private readonly jsonTimeout?: number,
 	) {
 		this.request = this.request.bind(this);
 	}
@@ -33,7 +40,10 @@ export class WorkspaceClient {
 	request(path: string, method = 'GET', data?: unknown, schema: z.ZodType = z.unknown()) {
 		return this.ctx.app.http.json(path, schema, {
 			method,
-			signal: this.signal,
+			signal:
+				this.jsonTimeout === undefined
+					? this.signal
+					: AbortSignal.any([this.signal, AbortSignal.timeout(this.jsonTimeout)]),
 			...(data === undefined
 				? {}
 				: {
@@ -41,6 +51,11 @@ export class WorkspaceClient {
 						headers: { 'content-type': 'application/json' },
 					}),
 		});
+	}
+
+	async liveSessions(): Promise<ReadonlySet<string>> {
+		const { items } = await this.request('sessions', 'GET', undefined, FileSessionListSchema);
+		return new Set(items.map(({ id }) => id));
 	}
 
 	/** Read one logical directory. Never cache an incomplete or canceled listing. */
@@ -75,10 +90,12 @@ export class WorkspaceClient {
 	}
 
 	async binary(path: string, options: RequestInit): Promise<Response> {
-		const response = await this.ctx.app.http.request(path, { ...options, signal: options.signal ?? this.signal });
+		const signal = options.signal ? AbortSignal.any([this.signal, options.signal]) : this.signal;
+		const response = await this.ctx.app.http.request(path, { ...options, signal });
 		if (!response.ok) {
-			const code = z.object({ code: z.string() }).safeParse(await response.json().catch(() => undefined));
-			throw new PluginHttpError(response.status, code.data?.code ?? 'WORKSPACE_OPERATION_FAILED');
+			const problem = HttpProblemSchema.safeParse(await response.json().catch(() => undefined));
+			signal.throwIfAborted();
+			throw new PluginHttpError(response.status, problem.data?.code ?? 'WORKSPACE_OPERATION_FAILED');
 		}
 		return response;
 	}

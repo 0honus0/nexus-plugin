@@ -18,12 +18,49 @@ pub(super) struct Sample {
     tx: f64,
 }
 
+fn closed(reply: &Response) -> bool {
+    matches!(reply, Ok((200, _)))
+        || matches!(reply, Ok((404, body)) if body["code"] == "SSH_CONNECTION_CLOSED")
+}
+
 impl Service {
+    pub(super) fn stop_sampling(&mut self, host: &dyn Host) {
+        for handle in self.pending_samples.drain() {
+            let reply = ssh(host, "status.close", json!({"handle":handle}));
+            self.cleanup_unconfirmed |= !closed(&reply);
+        }
+        self.samples.clear();
+    }
+
+    pub(super) fn end_sampling(&mut self, host: &dyn Host, method: &str, handle: &str) -> Response {
+        self.samples.remove(handle);
+        let reply = ssh(host, method, json!({"handle":handle}));
+        if closed(&reply) {
+            self.pending_samples.remove(handle);
+        }
+        reply
+    }
+
     pub(super) fn status(&mut self, host: &dyn Host, handle: &str) -> Response {
         let reply = ssh(host, "status.poll", json!({"handle":handle}));
+        // The first poll may start work before there is any rate baseline.
+        // A lost reply can also hide an accepted sample.
         if matches!(reply, Ok((202, _))) {
+            self.pending_samples.insert(handle.into());
             return reply;
         }
+        // A 409 can come from the SSH provider before it reaches the
+        // sampler. The handle still owns any earlier 202 in that case.
+        if reply.is_err()
+            || matches!(&reply, Ok((409, body)) if body["code"] == "SSH_OPERATION_CANCELLED"
+                || body["code"] == "SSH_CONNECTION_CLOSED" && self.pending_samples.contains(handle))
+        {
+            if !closed(&self.end_sampling(host, "status.close", handle)) {
+                self.pending_samples.insert(handle.into());
+            }
+            return reply;
+        }
+        self.pending_samples.remove(handle);
         // Failed, expired and malformed samples interrupt the rate baseline.
         let previous = self.samples.remove(handle);
         let (code, data) = reply?;

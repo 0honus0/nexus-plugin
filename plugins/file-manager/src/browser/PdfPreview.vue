@@ -21,7 +21,8 @@
 		PDFLinkService,
 		PDFViewer,
 	} from 'pdfjs-dist/web/pdf_viewer.mjs';
-	import { language, messages } from './messages.js';
+	import { localized } from '../../../../shared/browser/i18n/messages.js';
+	import { messages } from './messages.js';
 	import PreviewSearchBar from './PreviewSearchBar.vue';
 
 	type Destination = string | unknown[];
@@ -33,7 +34,7 @@
 	const emit = defineEmits<{ failed: [] }>();
 	const position = defineModel<{ page: number; scale: string; outline: boolean }>('position', { required: true });
 	const { locale } = useI18n({ useScope: 'global' });
-	const copy = computed(() => messages[language(locale.value)]);
+	const copy = computed(() => localized(messages, locale.value));
 	const labels = computed(() => copy.value.pdf);
 	const root = ref<HTMLElement>();
 	const scroller = ref<HTMLDivElement>();
@@ -56,6 +57,7 @@
 		}
 		return active;
 	});
+	const searchButton = ref<InstanceType<typeof UiButton>>();
 	const searchOpen = ref(false);
 	const query = ref('');
 	const matches = ref<MatchesCount>({ current: 0, total: 0 });
@@ -409,10 +411,11 @@
 	function closeSearch() {
 		searchOpen.value = false;
 		query.value = '';
+		searchButton.value?.$el?.focus({ preventScroll: true });
 	}
 
 	useEventListener(window, 'keydown', (event) => {
-		if (!props.focused || !props.visible || event.defaultPrevented) return;
+		if (!props.focused || !props.visible || event.defaultPrevented || event.isComposing) return;
 		if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f' && pageCount.value) {
 			event.preventDefault();
 			void openSearch();
@@ -494,6 +497,7 @@
 				appearance="ghost"
 				density="compact"
 				icon-only
+				ref="searchButton"
 				:aria-label="copy.find"
 				:title="copy.find"
 				:aria-expanded="searchOpen"

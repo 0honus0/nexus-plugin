@@ -3,82 +3,24 @@
 import argparse
 import base64
 from copy import deepcopy
-from graphlib import TopologicalSorter
 import hashlib
 import json
 from pathlib import Path
-import re
 import tarfile
-import tomllib
 from urllib.parse import urlsplit
 
-from package_all import ROOT, encode, load, manifest
+from package_all import FORBIDDEN_SUFFIXES, encode, required_files
+from plugin_sources import PLUGINS, PREFIX, ROOT, compatible, dependencies, load, order, plugins, version
 
 REPOSITORY = '0honus0/nexus-plugin'
-PREFIX = '@nexus-terminal/'
 ARCHES = {'amd64': 62, 'arm64': 183}
 
 
-def version(value):
-    if not re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', value):
-        raise ValueError(f'Expected a stable MAJOR.MINOR.PATCH version, got {value}')
-    parts = tuple(map(int, value.split('.')))
-    if max(parts) >= 2**53:
-        raise ValueError(f'Version exceeds browser integer range: {value}')
-    return parts
-
-
-def plugins():
-    packages = {}
-    for directory in sorted((ROOT / 'plugins').iterdir()):
-        if not directory.is_dir():
-            continue
-        name = directory.name
-        if not re.fullmatch(r'[a-z0-9][a-z0-9-]*', name):
-            raise ValueError(f'Invalid plugin name: {name}')
-        package = manifest(name)
-        version(package['version'])
-        if package.get('private') or package['type'] != 'module':
-            raise ValueError(f'{name}: expected a public plugin module')
-        if 'backend' in package['nexus']['entry']:
-            crate = tomllib.loads((directory / 'Cargo.toml').read_text())['package']
-            locked = tomllib.loads((directory / 'Cargo.lock').read_text())['package']
-            if (crate['name'] != 'nexus-' + name or crate['version'] != package['version']
-                    or not any(p['name'] == crate['name'] and p['version'] == crate['version'] for p in locked)):
-                raise ValueError(f'{name}: package.json, Cargo.toml and Cargo.lock must agree')
-        packages[package['name']] = package
-    return packages
-
-
-def compatible(actual, required):
-    # Official manifests use a host floor and tilde ranges for plugin dependencies.
-    if required.startswith('>='):
-        return version(actual) >= version(required[2:])
-    if required.startswith('~'):
-        minimum = version(required[1:])
-        return version(actual) >= minimum and version(actual)[:2] == minimum[:2]
-    return version(actual) == version(required)
-
-
-def dependencies(package):
-    return package['nexus'].get('dependsOn', {})
-
-
-def order(packages):
-    graph = TopologicalSorter()
-    for key, package in packages.items():
-        for dep, required in dependencies(package).items():
-            if dep not in packages or not compatible(packages[dep]['version'], required):
-                raise ValueError(f'{key} requires {dep} {required}')
-        graph.add(key, *dependencies(package))
-    return list(graph.static_order())
-
-
 def check_host(packages, host):
-    sdk = load(host / 'package.json')['version']
-    runtime = (host / 'internal/version/version.go').read_text()
-    if not re.search(r'^const Host = "' + re.escape(sdk) + r'"$', runtime, re.M):
-        raise ValueError('Host SDK and Go version differ')
+    manifest = load(host / 'package.json')
+    if manifest.get('name') != 'nexus-terminal':
+        raise ValueError('Expected the nexus-terminal host package')
+    sdk = manifest['version']
     for key in order(packages):
         if not compatible(sdk, packages[key]['peerDependencies']['nexus-terminal']):
             raise ValueError(f'{key} is incompatible with host {sdk}')
@@ -152,24 +94,56 @@ def validate_archive(path, package, arch):
     if path.stat().st_size > 32 << 20:
         raise ValueError(f'{path}: download exceeds 32 MiB')
     with tarfile.open(path, 'r:gz') as tar:
-        names = tar.getnames()
-        if (len(names) != len(set(names)) or any(not item.isfile() for item in tar)
-                or json.load(tar.extractfile('package/package.json')) != package):
+        members = {item.name: item for item in tar}
+        if len(members) != len(tar.getmembers()) or len(members) > 4096 or tar.offset > 128 << 20:
+            raise ValueError(f'{path}: duplicate members or unpacked size limit exceeded')
+        entries = package['nexus']['entry']
+        if bool(arch) != ('backend' in entries):
+            raise ValueError(f'{path}: platform does not match entrypoints')
+        for name, item in members.items():
+            asset = Path(name)
+            if not item.isfile() or item.mtime != 0 or '..' in asset.parts or asset.as_posix() != name:
+                raise ValueError(f'{path}: invalid archive member {name}')
+            if name in {'package/package.json', 'package/NOTICE'}:
+                continue
+            if arch and name == 'package/native/backend.so':
+                continue
+            if ('frontend' not in entries or not name.startswith('package/dist/browser/')
+                    or asset.suffix in FORBIDDEN_SUFFIXES):
+                raise ValueError(f'{path}: unexpected archive member {name}')
+        source = PLUGINS / package['name'].removeprefix(PREFIX)
+        for entry in required_files(source, package) | {'package.json'}:
+            member = members.get('package/' + entry)
+            if not member or not member.size:
+                raise ValueError(f'{path}: missing or empty {entry}')
+        if json.load(tar.extractfile('package/package.json')) != package:
             raise ValueError(f'{path}: inconsistent package contents')
-        for entry in package['nexus']['entry'].values():
-            if tar.getmember('package/' + entry).size == 0:
-                raise ValueError(f'{path}: empty entrypoint')
         if arch:
             header = tar.extractfile('package/native/backend.so').read(20)
             if header[:4] != b'\x7fELF' or int.from_bytes(header[18:20], 'little') != ARCHES[arch]:
                 raise ValueError(f'{path}: expected a Linux {arch} backend')
-        elif 'package/native/backend.so' in names:
-            raise ValueError(f'{path}: unexpected native library')
     return 'sha256-' + base64.b64encode(hashlib.sha256(path.read_bytes()).digest()).decode()
 
 
+def validate_distribution(directory, package, release, arch):
+    key = package['name']
+    dist, = release['distributions']
+    file = filename(package, arch)
+    if release['package'] != package or Path(urlsplit(dist['tarball']).path).name != file:
+        raise ValueError(f'{key}: inconsistent {directory.name} catalog entry')
+    if arch is None:
+        if 'platform' in dist:
+            raise ValueError(f'{key}: browser-only package has a platform')
+    elif arch not in ARCHES or dist.get('platform') != platform(arch):
+        raise ValueError(f'{key}: unexpected native platform for {arch}')
+    integrity = validate_archive(directory / file, package, arch)
+    if dist['integrity'] != integrity:
+        raise ValueError(f'{key}: unexpected {directory.name} checksum')
+    return integrity
+
+
 def assemble(selected, artifacts):
-    # The browser-only theme is delivered once, from the tested amd64 bundle.
+    # Browser-only plugins are delivered once, from the tested amd64 bundle.
     sources = {arch: index(load(artifacts / arch / 'catalog.json')) for arch in ARCHES}
     releases = []
     for key, package in selected.items():
@@ -177,16 +151,10 @@ def assemble(selected, artifacts):
         native = 'backend' in package['nexus']['entry']
         for arch, source in sources.items():
             release, = source[key]
-            dist, = release['distributions']
             target = arch if native else None
-            file = filename(package, target)
-            if (release['package'] != package or Path(urlsplit(dist['tarball']).path).name != file
-                    or dist.get('platform') != (platform(arch) if native else None)):
-                raise ValueError(f'{key}: inconsistent {arch} catalog entry')
-            integrity = validate_archive(artifacts / arch / file, package, target)
-            if dist['integrity'] != integrity:
-                raise ValueError(f'{key}: unexpected {arch} checksum')
+            integrity = validate_distribution(artifacts / arch, package, release, target)
             if native or arch == 'amd64':
+                file = filename(package, target)
                 url = f'https://github.com/{REPOSITORY}/releases/download/{tag(package)}/{file}'
                 entry = {'tarball': url, 'integrity': integrity}
                 if native:

@@ -1,10 +1,14 @@
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
 import type { PluginContextApi } from 'nexus-terminal/browser';
-import { SessionReconnectResultSchema, type HostConfirmation } from '../shared/workspace-types';
+import { SessionReconnectResultSchema } from '../shared/workspace-types';
 import type { SessionTransport } from './use-session-transport';
 import { WorkspaceClient } from './workspace-client';
 import { describeWorkspaceError } from '../../../../shared/browser/workspace/workspace-error.js';
-import { acceptWorkspaceHost, type WorkspaceHostTrust } from './workspace-host-trust';
+import {
+	acceptHost,
+	type HostTrust,
+	type HostConfirmation,
+} from '../../../../shared/browser/connections/ssh-host-trust.js';
 
 const retryDelays = [2000, 4000, 8000];
 
@@ -43,7 +47,7 @@ export function useSshRecovery(
 	let pending: { controller: AbortController; manual: boolean } | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let attempts = 0;
-	let trust: WorkspaceHostTrust = {};
+	let trust: HostTrust = {};
 
 	const active = () => enabled() && transport.attached.value && transport.sshLost.value && !signal.aborted;
 
@@ -139,7 +143,7 @@ export function useSshRecovery(
 	function confirm() {
 		const confirmation = host.value;
 		if (!confirmation || !active()) return;
-		trust = acceptWorkspaceHost(trust, confirmation);
+		trust = acceptHost(trust, confirmation);
 		host.value = undefined;
 		retry();
 	}

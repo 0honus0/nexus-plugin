@@ -1,16 +1,17 @@
 <script setup lang="ts">
-	import { computed, defineAsyncComponent, onScopeDispose, ref, shallowRef, watch } from 'vue';
-	import { useWindowSize } from '@vueuse/core';
+	import { computed, defineAsyncComponent, onScopeDispose, provide, ref, shallowRef, watch } from 'vue';
+	import { credentialTarget } from '../../../../shared/browser/connections/credential-target.js';
 	import { ArrowDownUp } from '@lucide/vue';
 	import { UiButton, UiDialog, UiTransition } from 'nexus-terminal/browser/ui';
 	import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
-	import { WorkspaceClient } from './workspace-client.js';
+	import { FileClient } from './file-client.js';
 	import { WorkspaceModuleError } from '../../../../shared/browser/workspace/workspace-error.js';
 	import { workspaceUuid } from './workspace-uuid.js';
 	import type { FileManagerI18n } from './file-manager-i18n.js';
+	import { fileNavigationKey } from './file-navigation.js';
 	import type { FileManagerWindow } from './file-manager-window.js';
 	import { fileManagerTitle } from './messages.js';
 
@@ -32,10 +33,24 @@
 	}>();
 	const { files } = props;
 	const { t } = props.i18n;
-	const { width } = useWindowSize();
-	const client = new WorkspaceClient(props.context, props.view.signal);
+	const editing = shallowRef<{ id: string; target: string; owner: string; signal: AbortSignal }>();
+	const credentialLifetime = new AbortController();
+	onScopeDispose(() => credentialLifetime.abort());
+	const client = new FileClient(props.context, props.view.signal);
 	const { report } = client;
 	const active = ref('home');
+	const compact = computed(() => props.view.state.value.compact);
+
+	function newSession() {
+		active.value = 'home';
+	}
+
+	provide(fileNavigationKey, {
+		retry(ownerId) {
+			const entry = files.get(ownerId);
+			if (entry?.state === 'disconnected') connect(entry.connectionId, ownerId);
+		},
+	});
 	const createOpen = ref(false);
 	const failed = ref(false);
 	const tabs = ref<{ id: string; label: string }[]>([]);
@@ -54,12 +69,50 @@
 			: []),
 	]);
 
-	function connect(connectionId: string): void {
-		if (pending.value) return;
+	function missingCredential(connection: Connection) {
+		const api = props.credentials;
+		return credentialTarget(connection, saved.value, api?.loaded.value ? api.items.value : undefined);
+	}
+
+	function finishEditor(result?: Connection) {
+		const request = editing.value;
+		editing.value = undefined;
+		if (
+			!request ||
+			active.value !== request.owner ||
+			request.signal.aborted ||
+			result?.id !== request.id ||
+			!result.credentialId
+		)
+			return;
+		const target = saved.value.find((connection) => connection.id === request.target);
+		if (!target || missingCredential(target) === request.id) return;
+		connect(target.id, request.owner);
+	}
+
+	function connect(connectionId: string, owner = 'home'): void {
+		if (editing.value || props.view.signal.aborted || active.value !== owner) return;
+		const retry = owner !== 'home' ? files.get(owner) : undefined;
+		if (owner === 'home' ? !!pending.value : retry?.state !== 'disconnected' || retry.connectionId !== connectionId)
+			return;
 		const profile = saved.value.find(({ id }) => id === connectionId);
-		if (!profile) return;
-		if (!profile.credentialId) {
-			report(new WorkspaceModuleError('WORKSPACE_CREDENTIAL_REQUIRED'));
+		if (!profile) {
+			if (retry) void files.retry(owner);
+			else report(new WorkspaceModuleError('WORKSPACE_CONNECTION_REQUIRED'));
+			return;
+		}
+		const missing = missingCredential(profile);
+		if (missing) {
+			editing.value = {
+				id: missing,
+				target: connectionId,
+				owner,
+				signal: AbortSignal.any([retry?.signal ?? props.view.signal, credentialLifetime.signal]),
+			};
+			return;
+		}
+		if (retry) {
+			void files.retry(owner);
 			return;
 		}
 		const id = workspaceUuid();
@@ -68,6 +121,7 @@
 	}
 
 	function cancelOpening(): void {
+		editing.value = undefined;
 		const attempt = pending.value;
 		if (!attempt) return;
 		pending.value = undefined;
@@ -115,11 +169,29 @@
 		}
 		if (!(await confirmClose(id)) || props.view.signal.aborted) return;
 		const position = tabs.value.findIndex((tab) => tab.id === id);
-		if (position < 0) return;
+		if (position < 0 || !files.prepareClose(id, props.view.signal)) return;
 		tabs.value.splice(position, 1);
 		if (active.value === id) active.value = tabs.value[position]?.id ?? tabs.value.at(-1)?.id ?? 'home';
 		void files.closeSession(id);
 	}
+
+	watch([active, saved, () => props.connections], ([tab, items, api], [, , previous]) => {
+		const request = editing.value;
+		if (request && (api !== previous || tab !== request.owner || !items.some((item) => item.id === request.target)))
+			editing.value = undefined;
+	});
+	watch(
+		() => props.credentials,
+		(api, _, cleanup) => {
+			if (!api || api.loaded.value) return;
+			const controller = new AbortController();
+			cleanup(() => controller.abort());
+			const signal = AbortSignal.any([controller.signal, props.view.signal]);
+			// A missing directory does not establish that a saved credential is invalid.
+			void api.refresh(signal).catch(() => undefined);
+		},
+		{ immediate: true },
+	);
 
 	const stops = [
 		props.view.registerTabs({
@@ -135,12 +207,10 @@
 
 			onClose: close,
 
-			onAdd() {
-				active.value = 'home';
-			},
+			onAdd: newSession,
 		}),
 		props.view.registerActions({
-			items: [{ id: 'transfers', label: t('transferCenter.title'), icon: ArrowDownUp }],
+			items: computed(() => [{ id: 'transfers', label: t('transferCenter.title'), icon: ArrowDownUp }]),
 
 			onSelect() {
 				files.toggleTransfers();
@@ -183,7 +253,7 @@
 </script>
 
 <template>
-	<section class="workspace-app workspace-connection-view file-manager-app" data-ui-selection="none">
+	<section class="file-manager-app" data-ui-selection="none">
 		<div v-show="active === 'home'" class="file-manager-home">
 			<UiTransition preset="fade">
 				<ConnectionDirectory
@@ -193,8 +263,8 @@
 					:connections-read-failed="failed"
 					:connections-starting="!context.signal.aborted && context.self.backend?.runtime === 'starting'"
 					:offline="!context.app.lifecycle.state.value.online"
-					:connecting="opening?.state === 'opening'"
-					:selected="pending?.connectionId ?? ''"
+					:connecting="!!editing || opening?.state === 'opening'"
+					:selected="editing?.target ?? pending?.connectionId ?? ''"
 					:i18n="i18n"
 					files-only
 					@connect="connect($event)"
@@ -203,13 +273,8 @@
 				/>
 			</UiTransition>
 		</div>
-		<div v-show="active !== 'home'" class="workspace-sessions">
-			<div
-				v-for="tab in tabs"
-				v-show="active === tab.id"
-				:key="tab.id"
-				class="workspace-tab-panel workspace-files-session"
-			>
+		<div v-show="active !== 'home'" class="file-manager-sessions">
+			<div v-for="tab in tabs" v-show="active === tab.id" :key="tab.id" class="file-manager-tab">
 				<component :is="files.panel" :owner-id="tab.id" :active="active === tab.id" files-only />
 			</div>
 		</div>
@@ -221,7 +286,16 @@
 		@confirm="pending && files.confirm(pending.id)"
 		@cancel="cancelOpening"
 	/>
-	<component :is="files.transferCenter" :narrow="width < 800" />
+	<component
+		v-if="connections && editing"
+		:is="connections.editor"
+		:key="editing.id"
+		:connection-id="editing.id"
+		:view="view"
+		:signal="editing.signal"
+		@finish="finishEditor"
+	/>
+	<component :is="files.transferCenter" :narrow="compact" />
 	<CreateSshConnection
 		v-model:open="createOpen"
 		:connections="connections"
@@ -246,10 +320,30 @@
 </template>
 
 <style scoped>
-	.file-manager-home {
+	.file-manager-app {
+		display: grid;
+		grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+		height: 100%;
+		min-height: 0;
+		overflow: hidden;
+		color: var(--ui-text);
+		container-type: inline-size;
+	}
+	.file-manager-home,
+	.file-manager-sessions {
+		grid-area: 1 / 1;
+		display: flex;
+		min-width: 0;
+		min-height: 0;
+	}
+	.file-manager-sessions,
+	.file-manager-tab {
+		flex-direction: column;
+	}
+	.file-manager-tab {
+		position: relative;
 		display: flex;
 		flex: 1;
-		grid-area: 1 / 1;
 		min-width: 0;
 		min-height: 0;
 	}

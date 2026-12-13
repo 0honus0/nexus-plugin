@@ -1,10 +1,11 @@
+import { localized } from '../../../../shared/browser/i18n/messages.js';
 import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
 import { Server } from '@lucide/vue';
-import { defineAsyncComponent, defineComponent, h, provide, ref } from 'vue';
+import { defineAsyncComponent, defineComponent, h, provide } from 'vue';
 import type { PluginApplicationTileProps, PluginModuleApi, PluginWindowProps } from 'nexus-terminal/browser';
 import { ConnectionsClient } from './connections-client-api.js';
 import { connectionsKey } from './connections-view.js';
-import { noticeMessages } from './messages.js';
+import { messages, noticeMessages } from './messages.js';
 import ConnectionsTile from './ConnectionsTile.vue';
 import './connections.css';
 
@@ -14,7 +15,6 @@ export const activate: PluginModuleApi['activate'] = async (context) => {
 		zh: noticeMessages('zh'),
 	});
 	const client = new ConnectionsClient(context);
-	const label = ref('Connections');
 
 	attachPluginStylesheet(context, import.meta.url);
 
@@ -39,7 +39,7 @@ export const activate: PluginModuleApi['activate'] = async (context) => {
 
 		setup(props: PluginWindowProps) {
 			provide(connectionsKey, client);
-			return () => h(App, { ...props, label });
+			return () => h(App, props);
 		},
 	});
 
@@ -48,17 +48,19 @@ export const activate: PluginModuleApi['activate'] = async (context) => {
 		props: ['context', 'view', 'size', 'open'],
 
 		setup(props: PluginApplicationTileProps) {
-			return () => h(ConnectionsTile, { ...props, runtime: client, label });
+			return () => h(ConnectionsTile, { ...props, runtime: client });
 		},
 	});
 
 	context.provide('connections', client);
 	const application = {
 		id: 'main',
-		label,
+
+		label: (locale?: string) => localized(messages, locale).title,
+
 		icon: Server,
 		component,
-		tile: { component: tile, showAtIconSize: true },
+		tile: { component: tile },
 		scrollbarGutter: 'stable',
 	} as const;
 	context.contribute({ applications: [{ ...application, preload }] });

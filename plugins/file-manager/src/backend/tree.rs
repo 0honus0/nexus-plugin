@@ -155,7 +155,14 @@ fn upload(
         return Err(EXISTS);
     }
     let tmp = join(dir, &format!(".nexus-upload-{}", host.uuid()?));
-    s.call(host, "sftp.mkdir", json!({"path":tmp,"stage":true}))?;
+    if let Err(issue) = s.call(host, "sftp.mkdir", json!({"path":tmp,"stage":true})) {
+        let issue = dispatch_error(issue);
+        if issue == UNKNOWN {
+            // SSH may have registered the stage before the reply was lost.
+            state.cleanup_upload(host, s, tmp);
+        }
+        return Err(issue);
+    }
     let result = (|| {
         let files = || manifest.entries.iter().filter(|e| e.kind == "file");
         let mut buf = vec![0; CHUNK as usize];

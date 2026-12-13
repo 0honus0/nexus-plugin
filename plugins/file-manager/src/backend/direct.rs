@@ -42,6 +42,7 @@ impl Method {
 pub struct Direct {
     id: Option<String>,
     selected: Option<Method>,
+    close_unconfirmed: bool,
 }
 
 pub enum Outcome {
@@ -54,20 +55,30 @@ impl Direct {
     pub fn active(&self) -> bool {
         self.id.is_some()
     }
+
     pub fn close(&mut self, host: &dyn Host, src: &Session) -> Result<bool, Problem> {
+        // A second close cannot recover a lost handoff. The SSH job may
+        // already be gone, so preserve the uncertainty for task cleanup.
+        if self.close_unconfirmed {
+            return Err(UNKNOWN);
+        }
         let Some(id) = self.id.take() else {
             return Ok(false);
         };
-        match src
+        self.close_unconfirmed = true;
+        let copied = match src
             .call(host, "transfer.close", json!({"id":id}))
             .map_err(|_| UNKNOWN)?["state"]
             .as_str()
         {
-            Some("copied") => Ok(true),
-            Some("closed") => Ok(false),
-            _ => Err(UNKNOWN),
-        }
+            Some("copied") => true,
+            Some("closed") => false,
+            _ => return Err(UNKNOWN),
+        };
+        self.close_unconfirmed = false;
+        Ok(copied)
     }
+
     pub fn step(
         &mut self,
         host: &dyn Host,
@@ -86,7 +97,7 @@ impl Direct {
             });
             let result = src
                 .call(host, "transfer.start", args)
-                .map_err(transfer_error)?;
+                .map_err(dispatch_error)?;
             return match result["state"].as_str() {
                 Some("unavailable") => Ok(Outcome::Unavailable),
                 Some("running") => {
@@ -101,7 +112,7 @@ impl Direct {
         };
         let result = src
             .call(host, "transfer.poll", json!({"id":id}))
-            .map_err(transfer_error)?;
+            .map_err(dispatch_error)?;
         let selected = match result.get("method").and_then(Value::as_str) {
             Some("local") if method == Method::Local => Some(Method::Local),
             Some("scp") => Some(Method::Scp),
@@ -127,13 +138,5 @@ impl Direct {
             }),
             _ => Err(UNKNOWN),
         }
-    }
-}
-
-fn transfer_error(problem: Problem) -> Problem {
-    if problem == INTERNAL || problem.1 == "WORKSPACE_SESSION_DISCONNECTED" {
-        UNKNOWN
-    } else {
-        problem
     }
 }

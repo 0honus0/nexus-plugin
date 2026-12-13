@@ -5,6 +5,7 @@ export class RdpKeyboardAnchor {
 	private x = 0;
 	private y = 0;
 	private closed = false;
+	private readonly listeners = new AbortController();
 
 	readonly update = () => {
 		if (this.closed) return;
@@ -41,11 +42,12 @@ export class RdpKeyboardAnchor {
 		});
 		this.resize.observe(element);
 		this.resize.observe(this.canvas);
-		window.addEventListener('scroll', this.update, true);
-		window.addEventListener('resize', this.update);
-		document.addEventListener('fullscreenchange', this.update);
-		window.visualViewport?.addEventListener('resize', this.update);
-		window.visualViewport?.addEventListener('scroll', this.update);
+		const { signal } = this.listeners;
+		window.addEventListener('scroll', this.update, { capture: true, signal });
+		window.addEventListener('resize', this.update, { signal });
+		document.addEventListener('fullscreenchange', this.update, { signal });
+		window.visualViewport?.addEventListener('resize', this.update, { signal });
+		window.visualViewport?.addEventListener('scroll', this.update, { signal });
 	}
 
 	move(clientX: number, clientY: number): void {
@@ -59,11 +61,7 @@ export class RdpKeyboardAnchor {
 	close(): void {
 		this.closed = true;
 		this.resize.disconnect();
-		window.removeEventListener('scroll', this.update, true);
-		window.removeEventListener('resize', this.update);
-		document.removeEventListener('fullscreenchange', this.update);
-		window.visualViewport?.removeEventListener('resize', this.update);
-		window.visualViewport?.removeEventListener('scroll', this.update);
+		this.listeners.abort();
 		if (this.previousStyle === null) this.keyboard.removeAttribute('style');
 		else this.keyboard.setAttribute('style', this.previousStyle);
 	}

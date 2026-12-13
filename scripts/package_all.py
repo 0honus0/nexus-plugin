@@ -1,49 +1,67 @@
-"""Assemble the ten production plugin distributions from freshly built artifacts."""
+"""Assemble production plugin distributions from freshly built artifacts."""
 
 import argparse
 import base64
+from copy import deepcopy
 import gzip
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
 import tarfile
 from urllib.parse import urlsplit
 
-ROOT = Path(__file__).resolve().parents[1]
-PLUGINS = ROOT / 'plugins'
+from plugin_sources import PLUGINS, PREFIX, ROOT, dependencies, order, plugins
 
-
-def load(path):
-    return json.loads(path.read_text(encoding='utf-8'))
+BROWSER_OUTPUTS = ('dist/browser/index.css', 'dist/browser/third-party-licenses.md')
+FORBIDDEN_SUFFIXES = {'.map', '.ts', '.node', '.so', '.vue'}
 
 
 def encode(data):
     return (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode()
 
 
-def manifest(name, backend_only=False):
-    directory = PLUGINS / name
-    package = load(directory / 'package.json')
-    if package['name'] != '@nexus-terminal/' + name or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', package['version']):
-        raise ValueError(f'{name}: mismatched plugin identity or invalid version')
-    entries = {}
-    if (directory / 'src/browser/index.ts').is_file():
-        entries['frontend'] = 'dist/browser/index.js'
-    if (directory / 'Cargo.toml').is_file():
-        entries['backend'] = 'native/backend.so'
-    if not entries or package['nexus']['entry'] != entries:
-        raise ValueError(f'{name}: manifest entries do not match sources')
-    if backend_only:
-        if 'backend' not in entries:
-            raise ValueError(f'{name}: missing native backend')
+def backend_packages(packages, names, include_dependencies=False):
+    keys = {PREFIX + name for name in names}
+    if include_dependencies:
+        # Consumers appear before their providers in reverse topological order.
+        for key in reversed(order(packages)):
+            if key in keys:
+                keys.update(dependencies(packages[key]))
+    selected = {}
+    for key in sorted(keys):
+        if key not in packages or 'backend' not in packages[key]['nexus']['entry']:
+            raise ValueError(f'{key}: missing native backend')
+        package = deepcopy(packages[key])
         package['nexus']['entry'].pop('frontend', None)
-    return package
+        selected[key] = package
+    return selected
+
+
+def required_files(directory, package):
+    """A plugin can require extra outputs. Declarations never select files for inclusion."""
+    entries = package['nexus']['entry']
+    required = set(entries.values())
+    if 'frontend' in entries:
+        required.update(BROWSER_OUTPUTS)
+    if (directory / 'NOTICE').is_file():
+        required.add('NOTICE')
+    spec = directory / 'required-files.txt'
+    if spec.is_file():
+        for line in spec.read_text(encoding='utf-8').splitlines():
+            path = Path(line)
+            if line == 'NOTICE':
+                required.add(line)
+            elif (not line.startswith('dist/browser/') or '..' in path.parts or path.as_posix() != line
+                  or path.suffix in FORBIDDEN_SUFFIXES):
+                raise ValueError(f'{spec}: invalid required file {line!r}')
+            elif 'frontend' in entries:
+                required.add(line)
+    return required
 
 
 def build(name, version, target):
@@ -63,16 +81,18 @@ def files(name, package, library):
     yield 'package.json', encode(package)
     if library:
         yield 'native/backend.so', library.read_bytes()
-        notice = PLUGINS / name / 'NOTICE'
-        if notice.is_file():
-            yield 'NOTICE', notice.read_bytes()
+    root = PLUGINS / name
+    for entry in required_files(root, package) - {'native/backend.so'}:
+        path = root / entry
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError(f'{name}: missing or empty {entry}')
+    notice = root / 'NOTICE'
+    if notice.is_file():
+        yield 'NOTICE', notice.read_bytes()
     if 'frontend' in package['nexus']['entry']:
-        directory = PLUGINS / name / 'dist/browser'
-        for entry in ['index.js', 'index.css', 'third-party-licenses.md']:
-            if not (directory / entry).is_file():
-                raise ValueError(f'{name}: missing {entry}')
+        directory = root / 'dist/browser'
         for asset in sorted(directory.rglob('*')):
-            if asset.is_symlink() or asset.suffix in {'.map', '.ts', '.node', '.so', '.vue'}:
+            if asset.is_symlink() or asset.suffix in FORBIDDEN_SUFFIXES:
                 raise ValueError(f'{name}: unexpected browser asset {asset.name}')
             if asset.is_file():
                 yield 'dist/browser/' + asset.relative_to(directory).as_posix(), asset.read_bytes()
@@ -93,10 +113,7 @@ def write_archive(archive, entries):
     return 'sha256-' + base64.b64encode(hashlib.sha256(archive.read_bytes()).digest()).decode()
 
 
-def main(base, out, stage, backends):
-    url = urlsplit(base)
-    if url.scheme not in {'http', 'https'} or not url.hostname or url.username is not None or url.query or url.fragment:
-        raise ValueError('Invalid repository base URL')
+def native_target():
     info = subprocess.check_output(['rustc', '-vV'], text=True)
     target = next(line[6:] for line in info.splitlines() if line.startswith('host: '))
     arch = {'x86_64-unknown-linux-gnu': 'amd64', 'aarch64-unknown-linux-gnu': 'arm64'}.get(target)
@@ -104,10 +121,25 @@ def main(base, out, stage, backends):
         raise ValueError(f'Unsupported native target: {target}')
     # A shared target directory lets independent crates reuse identical dependencies.
     os.environ.setdefault('CARGO_TARGET_DIR', str(ROOT / 'target'))
+    return target, arch
+
+
+def main(base, out, stage, backends, graph):
+    url = urlsplit(base)
+    if url.scheme not in {'http', 'https'} or not url.hostname or url.username is not None or url.query or url.fragment:
+        raise ValueError('Invalid repository base URL')
+    packages = plugins()
+    if graph is not None:
+        packages = backend_packages(packages, [graph], include_dependencies=True)
+    elif backends is not None:
+        packages = backend_packages(packages, backends)
+    else:
+        order(packages)
+    if any('backend' in package['nexus']['entry'] for package in packages.values()):
+        target, arch = native_target()
     catalog = []
-    names = set(backends) if backends else {p.name for p in PLUGINS.iterdir() if p.is_dir()}
-    for name in sorted(names):
-        package = manifest(name, bool(backends))
+    for key, package in packages.items():
+        name = key.removeprefix(PREFIX)
         library = build(name, package['version'], target) if 'backend' in package['nexus']['entry'] else None
         suffix = '-linux-' + arch if library else ''
         archive = stage / f"{name}-{package['version']}{suffix}.tgz"
@@ -131,7 +163,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('base')
     parser.add_argument('out', type=Path)
-    parser.add_argument('--backend', nargs='+', choices=sorted(p.parent.name for p in PLUGINS.glob('*/Cargo.toml')))
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--backend', nargs='+', metavar='NAME')
+    selection.add_argument('--backend-graph', metavar='ROOT')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='nexus-catalog-') as directory:
-        main(args.base, args.out, Path(directory), args.backend)
+        main(args.base, args.out, Path(directory), args.backend, args.backend_graph)

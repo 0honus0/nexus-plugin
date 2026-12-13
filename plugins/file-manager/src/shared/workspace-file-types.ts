@@ -40,5 +40,3 @@ export const FileSearchResultSchema = z.object({
 });
 
 export type FileSearchEntry = z.infer<typeof FileSearchEntrySchema>;
-
-export type FileSearchResult = z.infer<typeof FileSearchResultSchema>;

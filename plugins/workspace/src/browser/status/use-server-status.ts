@@ -1,6 +1,6 @@
 import { onScopeDispose, shallowRef, ref, watch } from 'vue';
 import { useDocumentVisibility } from '@vueuse/core';
-import type { PluginContextApi } from 'nexus-terminal/browser';
+import type { PluginContextApi, PluginWsClientOptions } from 'nexus-terminal/browser';
 import type { ErrorDetail } from '../../../../../shared/browser/workspace/workspace-diagnostic-types.js';
 import { emptyStatusHistory, appendStatusHistory } from './status-history';
 import { StatusEventSchema, type ServerStatus } from '../../shared/workspace-status-types';
@@ -33,14 +33,19 @@ export function useServerStatus(props: { ctx: PluginContextApi; sessionId: strin
 			const token = generation;
 			loading.value = true;
 			error.value = undefined;
-			stream = props.ctx.app.ws.connect('/status?sessionId=' + encodeURIComponent(props.sessionId), {
+
+			function failed() {
+				if (token !== generation) return;
+				loading.value = false;
+				available.value = false;
+				error.value ??= { source: 'workspace', operation: 'status', code: 'WORKSPACE_STATUS_UNAVAILABLE' };
+			}
+
+			const options: PluginWsClientOptions = {
 				autoReconnect: {
 					retries: 5,
 					delay: 1500,
-
-					onFailed() {
-						if (token === generation) loading.value = false;
-					},
+					onFailed: failed,
 				},
 
 				onDisconnected() {
@@ -73,7 +78,12 @@ export function useServerStatus(props: { ctx: PluginContextApi; sessionId: strin
 					error.value = undefined;
 					history.value = appendStatusHistory(history.value, message.sample, ++sequence);
 				},
-			});
+			};
+			try {
+				stream = props.ctx.app.ws.connect('/status?sessionId=' + encodeURIComponent(props.sessionId), options);
+			} catch {
+				failed();
+			}
 		},
 		{ immediate: true },
 	);

@@ -155,6 +155,10 @@ impl Service {
         } else {
             Identity::default()
         };
+        // Profile and gateway lookups may outlive the WebSocket open.
+        if host.cancelled() || grant.expires <= Instant::now() {
+            return Err(1008);
+        }
         let (input, rx) = mpsc::channel(128);
         let (queue, output) = mpsc::channel(MAX_OUTPUT_FRAMES);
         let tx = Output {

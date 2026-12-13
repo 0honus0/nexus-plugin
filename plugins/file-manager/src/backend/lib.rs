@@ -20,6 +20,7 @@ struct Favorite {
     version: u64,
     name: String,
     path: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     last_used_at: Option<u64>,
 }
 
@@ -72,10 +73,8 @@ fn valid_id(id: &str) -> Result<(), Problem> {
     }
 }
 
-fn version(input: &Value) -> Result<u64, Problem> {
+fn version(input: Option<u64>) -> Result<u64, Problem> {
     input
-        .as_u64()
-        .or_else(|| input.as_str()?.parse().ok())
         .filter(|v| (1..=MAX_SAFE_INTEGER).contains(v))
         .ok_or(INVALID)
 }
@@ -138,10 +137,9 @@ fn handle(host: &dyn Host, req: Request) -> Response {
         }
         ("PUT", ["", "favorites", id]) => {
             let expected = version(
-                &body
-                    .as_object_mut()
+                body.as_object_mut()
                     .and_then(|m| m.remove("version"))
-                    .ok_or(INVALID)?,
+                    .and_then(|value| value.as_u64()),
             )?;
             let input = parse_input(body)?;
             let i = current(&items, id, expected)?;
@@ -157,7 +155,7 @@ fn handle(host: &dyn Host, req: Request) -> Response {
             if !empty || req.query.len() != 1 {
                 return Err(INVALID);
             }
-            let expected = version(&json!(req.query.get("version")))?;
+            let expected = version(req.query.get("version").and_then(|v| v.parse().ok()))?;
             let i = current(&items, id, expected)?;
             items.remove(i);
         }
@@ -210,6 +208,7 @@ export_plugin!(
 
 type ResultValue = Result<Value, Problem>;
 const FAILED: Problem = Problem(502, "WORKSPACE_OPERATION_FAILED");
+const REMOTE_UNAVAILABLE: Problem = Problem(503, FAILED.1);
 const EXISTS: Problem = Problem(409, "WORKSPACE_FILE_EXISTS");
 const INVALID_FILE: Problem = Problem(400, "WORKSPACE_INVALID_REQUEST");
 const MISSING: Problem = Problem(404, "WORKSPACE_SESSION_NOT_FOUND");
@@ -217,6 +216,15 @@ const METHOD_UNAVAILABLE: Problem = Problem(409, "WORKSPACE_TRANSFER_METHOD_UNAV
 const SOURCE_CHANGED: Problem = Problem(409, "WORKSPACE_TRANSFER_SOURCE_CHANGED");
 const UNKNOWN: Problem = Problem(409, "WORKSPACE_TRANSFER_UNKNOWN");
 const SIZE_MISMATCH: Problem = Problem(400, "WORKSPACE_TRANSFER_SIZE_MISMATCH");
+
+// After dispatch, a lost reply cannot prove that a remote write never ran.
+fn dispatch_error(err: Problem) -> Problem {
+    if err == INTERNAL || err == REMOTE_UNAVAILABLE || err.1 == "WORKSPACE_SESSION_DISCONNECTED" {
+        UNKNOWN
+    } else {
+        err
+    }
+}
 
 fn now() -> u64 {
     SystemTime::now()
@@ -263,6 +271,23 @@ fn parent(path: &str) -> &str {
 fn join(dir: &str, base: &str) -> String {
     format!("{}/{}", dir.trim_end_matches('/'), base)
 }
+
+fn trim_history(items: &mut Vec<String>) {
+    items.truncate(2000);
+    // storage.set limits the whole JSON request, including escapes and commas.
+    let envelope = br#"{"key":"path-history","value":[]}"#;
+    let mut budget = stream::InlineBudget((1 << 20) - envelope.len());
+    for (index, entry) in items.iter().enumerate() {
+        if index != 0 {
+            budget.0 = budget.0.saturating_sub(1);
+        }
+        if serde_json::to_writer(&mut budget, entry).is_err() {
+            items.truncate(index);
+            break;
+        }
+    }
+}
+
 fn history(host: &dyn Host, req: &Request) -> ResultValue {
     let mut items: Vec<String> = match host.get("path-history")? {
         Value::Null => vec![],
@@ -279,7 +304,7 @@ fn history(host: &dyn Host, req: &Request) -> ResultValue {
             items.retain(|v| v != path);
             if req.method == "POST" {
                 items.insert(0, path.into());
-                items.truncate(2000);
+                trim_history(&mut items);
             }
             host.set("path-history", &json!(items))?;
         }

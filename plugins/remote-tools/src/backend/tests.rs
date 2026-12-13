@@ -18,6 +18,7 @@ struct Fixture {
     late_conflict: bool,
     overwrite: bool,
     status: Option<Value>,
+    fail_sample_close: bool,
 }
 
 impl Fixture {
@@ -83,6 +84,7 @@ impl Host for Fixture {
         let mut status = 200;
         let body = match rpc {
             "status.poll" => return self.status.clone().ok_or(INTERNAL),
+            "status.close" if self.fail_sample_close => return Err(INTERNAL),
             "ssh.close" | "status.close" => json!({}),
             "transfer.start" | "transfer.poll" | "transfer.close" | "shell.open"
             | "sftp.readlink" | "sftp.symlink" | "sftp.stage.close" => req.clone(),
@@ -247,10 +249,81 @@ fn routing_and_direct_transfer() {
 }
 
 #[test]
+fn stop_releases_only_outstanding_samples_even_before_first_result() {
+    for action in [
+        "pending",
+        "failed-close",
+        "ssh.close",
+        "status.close",
+        "finished",
+    ] {
+        let mut host = Fixture {
+            status: Some(json!({"status":202,"body":{}})),
+            ..Default::default()
+        };
+        let mut service = Service::default();
+        for _ in 0..2 {
+            service.rpc(&host, "status.poll", job()).unwrap();
+        }
+        assert!(service.samples.is_empty());
+        assert_eq!(service.pending_samples.len(), 1);
+        match action {
+            "failed-close" => host.fail_sample_close = true,
+            "pending" => (),
+            "finished" => {
+                host.status = Some(json!({"status":200,"body":{"timestamp":1}}));
+                // An aged sample maps to 202 locally but the SSH task is over.
+                assert_eq!(service.rpc(&host, "status.poll", job()).unwrap().0, 202);
+            }
+            method => {
+                service.rpc(&host, method, job()).unwrap();
+            }
+        }
+        service.dispatch(&host, "plugin.stop", json!({})).unwrap();
+        assert_eq!(
+            host.count("status.close"),
+            usize::from(!matches!(action, "ssh.close" | "finished"))
+        );
+        assert_eq!(service.cleanup_unconfirmed, action == "failed-close");
+        assert!(service.pending_samples.is_empty());
+    }
+}
+
+#[test]
+fn lost_sample_reply_triggers_cleanup_and_stop_retries_failed_close() {
+    let mut host = Fixture {
+        fail_sample_close: true,
+        ..Default::default()
+    };
+    let mut service = Service::default();
+    assert_eq!(service.rpc(&host, "status.poll", job()), Err(UNAVAILABLE));
+    assert_eq!(host.count("status.close"), 1);
+    host.fail_sample_close = false;
+    service.dispatch(&host, "plugin.stop", json!({})).unwrap();
+    assert_eq!(host.count("status.close"), 2);
+    assert!(!service.cleanup_unconfirmed);
+}
+
+#[test]
+fn interrupted_poll_closes_the_previously_accepted_sample() {
+    for code in ["SSH_OPERATION_CANCELLED", "SSH_CONNECTION_CLOSED"] {
+        let mut host = Fixture {
+            status: Some(json!({"status":202,"body":{}})),
+            ..Default::default()
+        };
+        let mut service = Service::default();
+        service.rpc(&host, "status.poll", job()).unwrap();
+        host.status = Some(json!({"status":409,"body":{"code":code}}));
+        assert_eq!(service.rpc(&host, "status.poll", job()).unwrap().0, 409);
+        assert_eq!(host.count("status.close"), 1, "{code}");
+        assert!(service.pending_samples.is_empty());
+    }
+}
+
+#[test]
 fn status_pending_invalid_and_close() {
     let mut host = Fixture::default();
     let mut service = Service::default();
-    assert_eq!(service.rpc(&host, "status.poll", job()), Err(UNAVAILABLE));
     host.status = Some(json!({"status":202,"body":{"pending":true}}));
     assert_eq!(
         service.rpc(&host, "status.poll", job()),
@@ -452,6 +525,7 @@ fn overwrite_existing_member_and_report_uncertain_mutation() {
         }
         assert_eq!(host.count("sftp.rename"), 1);
         assert!(host.count("archive.stage.close") > 0);
+        assert_eq!(service.cleanup_unconfirmed, cleanup_failed);
     }
 }
 
@@ -493,6 +567,7 @@ fn cancellation_is_bound_to_the_handle_and_stop_releases_jobs() {
             assert_eq!(host.count("archive.cancel.close"), 1);
         }
         assert!(service.archives.is_empty());
+        assert!(!service.cleanup_unconfirmed);
     }
     for stop in [true, false] {
         let host = Fixture::default();
@@ -529,6 +604,7 @@ fn pending_cancel_preserves_cleanup_failure_and_lost_ready_uncertainty() {
         assert_eq!(close(&mut service, &host)["state"], "unknown");
         assert!(service.archives.is_empty());
         assert_eq!(host.count("archive.cancel.close"), 2);
+        assert_eq!(service.cleanup_unconfirmed, host.cleanup_failed);
         assert_eq!(host.count("archive.extract"), 1);
     }
 }
@@ -582,6 +658,22 @@ fn reuse_requires_confirmed_archive_cleanup() {
         let state = SERVICE.lock().unwrap();
         assert!(state.samples.is_empty() && state.archives.is_empty());
     }
+    // A normal close can finish before stop. A lost ready reply leaves
+    // the publication unknown even if SSH then confirms cancellation.
+    for failed in [true, false] {
+        let host = Fixture {
+            issue: Some(UNKNOWN.1),
+            cleanup_failed: failed,
+            ..Default::default()
+        };
+        let mut service = SERVICE.lock().unwrap();
+        service.rpc(&host, "archive.start", extract()).unwrap();
+        assert_eq!(host.finish(&mut service), Err(UNKNOWN));
+        drop(service);
+        dispatch(&host, "plugin.stop", json!({})).unwrap();
+        assert_eq!(reset(), !failed);
+        assert_eq!(host.count("archive.cancel.close"), 1);
+    }
     let host = Fixture::default();
     SERVICE
         .lock()
@@ -590,4 +682,11 @@ fn reuse_requires_confirmed_archive_cleanup() {
         .unwrap();
     assert!(!reset(), "reset cannot cancel a job without host callbacks");
     assert_eq!(host.count("archive.cancel.close"), 0);
+
+    let mut service = SERVICE.lock().unwrap();
+    service.pending_samples.insert("fixture".into());
+    assert!(!reset(), "a busy service cannot be reused");
+    drop(service);
+    assert!(!reset(), "reset cannot release a pending sample");
+    assert_eq!(host.count("status.close"), 0);
 }

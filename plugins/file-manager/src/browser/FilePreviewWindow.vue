@@ -16,7 +16,8 @@
 	import { File, Settings2 } from '@lucide/vue';
 	import type { EditorPreferences } from './editor-preferences.js';
 	import { isDirty, type PreviewDocument } from './preview-document.js';
-	import { language, messages } from './messages.js';
+	import { localized } from '../../../../shared/browser/i18n/messages.js';
+	import { messages } from './messages.js';
 
 	const props = defineProps<{
 		tabs: readonly PreviewDocument[];
@@ -27,7 +28,7 @@
 	const active = defineModel<string | undefined>('active');
 	const emit = defineEmits<{ close: [ids: readonly string[]]; open: [file: FileManagerFile] }>();
 	const { locale } = useI18n({ useScope: 'global' });
-	const copy = computed(() => messages[language(locale.value)]);
+	const copy = computed(() => localized(messages, locale.value));
 	const preview = shallowRef<(typeof import('./FilePreview.vue'))['default']>();
 	const loadFailed = ref(false);
 	const visible = computed(() => props.view.state.value.mode !== 'minimized');
@@ -76,7 +77,7 @@
 			const discard = await new Promise<boolean>((resolve) => {
 				discardTarget.value = { resolve };
 			});
-			if (!discard) event.preventDefault();
+			if (!discard || props.tabs.some((tab) => tab.saving)) event.preventDefault();
 		}),
 	);
 	onScopeDispose(() => finishDiscard(false));
@@ -145,14 +146,17 @@
 		}),
 	);
 
+	function openEditorSettings() {
+		fontFamily.value = settings.value.fontFamily;
+		editorSettingsOpen.value = true;
+	}
+
 	onScopeDispose(
 		props.view.registerActions({
 			items: computed(() => [{ id: 'editor-settings', label: copy.value.editor.settings, icon: Settings2 }]),
 
 			onSelect(id) {
-				if (id !== 'editor-settings') return;
-				fontFamily.value = settings.value.fontFamily;
-				editorSettingsOpen.value = true;
+				if (id === 'editor-settings') openEditorSettings();
 			},
 		}),
 	);
@@ -163,6 +167,9 @@
 		(event) => {
 			if (
 				!focused.value ||
+				event.defaultPrevented ||
+				event.isComposing ||
+				(event.target instanceof Element && !!event.target.closest('[role="dialog"]')) ||
 				!event.altKey ||
 				event.ctrlKey ||
 				event.metaKey ||

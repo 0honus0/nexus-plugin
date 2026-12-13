@@ -1,5 +1,5 @@
 export const backgroundMessages = {
-	'zh-CN': {
+	zh: {
 		colors: '配色',
 		title: '背景',
 		settings: '背景设置',
@@ -101,7 +101,7 @@ export const backgroundMessages = {
 };
 
 export const backgroundErrors = {
-	'zh-CN': {
+	zh: {
 		WORKSPACE_BACKGROUND_IMAGE_INVALID: '请选择有效的 PNG、JPEG、WebP 或 GIF 图片，大小不超过 5 MiB。',
 		WORKSPACE_BACKGROUND_TOO_LARGE: '文件超过大小限制：图片最多 5 MiB，HTML 最多 256 KiB。',
 		WORKSPACE_BACKGROUND_HTML_INVALID: '背景文件无效，请选择不超过 256 KiB 的 HTML 文件。',

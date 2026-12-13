@@ -16,7 +16,7 @@
 	import { UiButton, UiContextMenu } from 'nexus-terminal/browser/ui';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
 	import { WorkspacePathHistorySchema } from '../../shared/workspace-path-history-types';
-	import { WorkspaceClient } from '../workspace-client';
+	import { FileClient } from '../file-client';
 	import type { FileManagerI18n } from '../file-manager-i18n';
 
 	const props = defineProps<{
@@ -30,7 +30,7 @@
 	}>();
 	const { t } = props.i18n;
 	const { copy } = useClipboard({ legacy: true });
-	const client = new WorkspaceClient(props.ctx, props.ctx.signal);
+	const client = new FileClient(props.ctx, props.ctx.signal);
 	const draft = ref(props.path);
 	const open = ref(false);
 	const anchor = ref<HTMLFormElement>();
@@ -126,7 +126,7 @@
 		try {
 			await writes;
 			signal.throwIfAborted();
-			const reader = new WorkspaceClient(props.ctx, signal);
+			const reader = new FileClient(props.ctx, signal);
 			const { paths } = await reader.request('path-history', undefined, undefined, WorkspacePathHistorySchema);
 			if (!signal.aborted) history.value = paths;
 		} catch {
@@ -213,7 +213,6 @@
 							type="button"
 							class="path-history-toggle"
 							appearance="ghost"
-							density="compact"
 							icon-only
 							:aria-label="t('pathHistory.title')"
 							:title="t('pathHistory.title')"
@@ -251,7 +250,7 @@
 						<ComboboxItem
 							:value="choice"
 							class="path-history-option"
-							:title="choice"
+							:data-ui-tooltip="choice"
 							:aria-label="choice"
 							@select.prevent="choose(choice)"
 						>

@@ -34,7 +34,7 @@
 		createTerminalBackgroundDocument({
 			html: props.html,
 			imageVisible: !!props.imageUrl,
-			compact: resolveLayoutProfile(width.value) === 'compact',
+			compact: resolveLayoutProfile(width.value, height.value) === 'compact',
 			motion: true,
 		}),
 	);

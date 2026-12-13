@@ -1,15 +1,29 @@
 import { computed, onScopeDispose, ref } from 'vue';
 import type { z } from 'zod';
-import type { PluginContextApi, PluginViewCloseEvent } from 'nexus-terminal/browser';
+import type { PluginContextApi, PluginViewCloseEvent, PluginWsClientOptions } from 'nexus-terminal/browser';
 import { TerminalControlSchema } from '../shared/workspace-types';
+
 type Control = z.infer<typeof TerminalControlSchema>;
 
 type LatencyReply = Extract<Control, { type: 'latency' }>;
 
 type Output = Exclude<Control, LatencyReply> | { type: 'output'; data: Uint8Array };
 
+type TerminalMessage = { type: 'input'; data: string } | { type: 'resize'; cols: number; rows: number };
+
+// terminal.rs accepts 65536 JSON bytes and 32768 UTF-16 units. Even if every
+// unit needs a six-byte JSON escape, 8192 leaves room for the envelope.
+const inputChunkUnits = 8192;
 const reconnectCloseCode = 4000;
 const detachGraceMs = 120_000;
+
+/** Ignore transient dock sizes and fit both xterm and the remote PTY to the same grid. */
+export function fitTerminalDimensions(dimensions: { cols: number; rows: number } | undefined) {
+	if (!dimensions) return;
+	const { cols, rows } = dimensions;
+	if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 10 || rows < 3) return;
+	return { cols: Math.min(cols, 500), rows: Math.min(rows, 200) };
+}
 
 /** The connection tab owns its attachment. Switching terminal/files never detaches SSH. */
 export function useSessionTransport(
@@ -79,7 +93,7 @@ export function useSessionTransport(
 		const retryDelay = () =>
 			reconnectUntil === undefined ? 1000 : Math.min(1000 * 2 ** Math.min(failures - 1, 3), 5000);
 
-		stream = ctx.app.ws.connect(url, {
+		const socketOptions: PluginWsClientOptions = {
 			signal,
 			autoReconnect: {
 				retries: () => {
@@ -98,11 +112,6 @@ export function useSessionTransport(
 					exhausted = true;
 					connecting.value = false;
 				},
-			},
-
-			onConnected(socket) {
-				if (!isCurrent()) return;
-				socket.binaryType = 'arraybuffer';
 			},
 
 			onDisconnected() {
@@ -155,7 +164,14 @@ export function useSessionTransport(
 				}
 				for (const listener of listeners) listener(message);
 			},
-		});
+		};
+		try {
+			stream = ctx.app.ws.connect(url, socketOptions);
+		} catch {
+			if (!isCurrent()) return;
+			connecting.value = false;
+			ctx.app.log.report({ level: 'error', code: 'WORKSPACE_SESSION_DISCONNECTED', userVisible: true });
+		}
 	}
 
 	function recover() {
@@ -215,9 +231,23 @@ export function useSessionTransport(
 			if (snapshot === message) rendered.value = true;
 		},
 
-		send(message: Record<string, unknown>) {
-			if (signal.aborted || !canInput.value) return false;
-			return stream?.send(JSON.stringify({ ...message, generation: remoteGeneration }), false) ?? false;
+		send(message: TerminalMessage) {
+			if (signal.aborted || !canInput.value || !stream) return false;
+			const generation = remoteGeneration;
+			if (message.type === 'resize' || message.data.length <= inputChunkUnits)
+				return stream.send(JSON.stringify({ ...message, generation }), false);
+
+			const { data } = message;
+			let start = 0;
+			while (start < data.length) {
+				let end = Math.min(start + inputChunkUnits, data.length);
+				// Leave a surrogate pair together for the next JSON string.
+				if (end < data.length && data.codePointAt(end - 1)! > 0xffff) end--;
+				if (!stream.send(JSON.stringify({ type: 'input', data: data.slice(start, end), generation }), false))
+					return false;
+				start = end;
+			}
+			return true;
 		},
 
 		subscribe(listener: (message: Output) => void) {

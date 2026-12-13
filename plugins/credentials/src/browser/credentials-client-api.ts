@@ -1,5 +1,5 @@
 import { PluginHttpError, type PluginContextApi, type PluginViewApi } from 'nexus-terminal/browser';
-import { readonly, ref, shallowRef } from 'vue';
+import { defineComponent, h, markRaw, readonly, ref, shallowRef, type PropType } from 'vue';
 import { z } from 'zod';
 import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
@@ -13,7 +13,13 @@ import {
 	type CredentialPatch,
 } from '../shared/credentials-types.js';
 
-import type { CredentialCreateOptions, CredentialsClientApi } from './credentials-client-contract.js';
+import { useCredentialPicker } from './use-credential-picker.js';
+import type {
+	CredentialCreateOptions,
+	CredentialPickerProps,
+	CredentialPickerEvents,
+	CredentialsClientApi,
+} from './credentials-client-contract.js';
 
 export class CredentialsClient implements CredentialsClientApi {
 	readonly #items = shallowRef<readonly Credential[]>([]);
@@ -34,9 +40,41 @@ export class CredentialsClient implements CredentialsClientApi {
 		this.#context = context;
 	}
 
-	openManager(): void {
-		this.#context.app.windows.open('main');
-	}
+	readonly picker = markRaw(
+		defineComponent<CredentialPickerProps, CredentialPickerEvents>(
+			(props, { emit }) => {
+				const picker = useCredentialPicker(props, this.items, this.#context.signal, (item) =>
+					emit('finish', item),
+				);
+				const dialog = shallowRef<(typeof import('./CredentialPicker.vue'))['default']>();
+				const { signal } = picker;
+				if (!signal.aborted) {
+					const loading = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+					void waitForSharedRead(import('./CredentialPicker.vue'), loading)
+						.then((module) => {
+							if (!signal.aborted) dialog.value = module.default;
+						})
+						.catch((cause) => {
+							this.report(cause, signal);
+							picker.finish();
+						});
+				}
+				return () =>
+					dialog.value && picker.open.value ? h(dialog.value, { ...props, runtime: this, picker }) : null;
+			},
+			{
+				name: 'CredentialPicker',
+				inheritAttrs: false,
+				props: {
+					view: { type: Object as PropType<PluginViewApi>, required: true },
+					signal: { type: Object as PropType<AbortSignal>, required: true },
+					types: { type: Array as PropType<CredentialPickerProps['types']>, required: true },
+					currentId: String,
+				},
+				emits: ['finish'],
+			},
+		),
+	);
 
 	async refresh(signal?: AbortSignal): Promise<void> {
 		this.#context.signal.throwIfAborted();
@@ -134,7 +172,7 @@ export class CredentialsClient implements CredentialsClientApi {
 				const url = id ? '/credentials/' + encodeURIComponent(id) : '/credentials';
 				const item = await this.#context.app.http.json(url, CredentialSchema, {
 					method: id ? 'PATCH' : 'POST',
-					signal,
+					signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
 					headers: { 'content-type': 'application/json' },
 					body: JSON.stringify(id ? { patch: value } : { credential: value }),
 				});
@@ -162,7 +200,7 @@ export class CredentialsClient implements CredentialsClientApi {
 			async (signal) => {
 				await this.#context.app.http.json('/credentials/' + encodeURIComponent(id), z.undefined(), {
 					method: 'DELETE',
-					signal,
+					signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
 				});
 				signal.throwIfAborted();
 				this.#context.app.log.report({ level: 'info', code: 'CREDENTIALS_DELETED', userVisible: true });

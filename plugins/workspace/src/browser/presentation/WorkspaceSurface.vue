@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { computed, ref, shallowReactive, watch, type ComponentPublicInstance } from 'vue';
+	import { computed, ref, shallowReactive, type ComponentPublicInstance } from 'vue';
 	import { useResizeObserver } from '@vueuse/core';
 	import { DockviewVue, type DockviewOptions } from 'dockview-vue';
 	import { Check, GripHorizontal } from '@lucide/vue';
@@ -34,11 +34,13 @@
 		panelVisibility,
 		minimumSize,
 		keyboardAvailable,
+		keyboardOpen,
 		notePointer,
 	} = presentation;
 	const focused = computed(() => props.context.active && props.context.view.state.value.focused);
 	const searchTrigger = ref<HTMLElement>();
-	const searchVisible = ref(false);
+	const inputEnabled = ref(false);
+	const keyboardVisible = computed(() => visible('keyboard'));
 	const statusTitle = ref<HTMLElement>();
 
 	function bindStatusTitle(node: Element | ComponentPublicInstance | null) {
@@ -49,8 +51,8 @@
 		predictionEnabled.value = enabled;
 	}
 
-	function updateSearch(visible: boolean) {
-		searchVisible.value = visible;
+	function updateInput(enabled: boolean) {
+		inputEnabled.value = enabled;
 	}
 
 	const definitions: PresentationItem[] = [
@@ -70,11 +72,12 @@
 					transport,
 					recovery,
 					input,
+					host: props.context.host,
 					profile: profile.value,
 					searchTrigger: searchTrigger.value,
 					active: active && visible('terminal'),
 					onPredictionChange: updatePrediction,
-					onSearchChange: updateSearch,
+					onInputChange: updateInput,
 				};
 			},
 		},
@@ -94,6 +97,7 @@
 						visible('files') &&
 						view.state.value.mode !== 'minimized' &&
 						(panelVisibility.files || focused.value),
+					sheet: !panelVisibility.files && config.value.tools.files?.presentation === 'sheet',
 					terminalAvailable: transport.connected.value && !transport.terminalClosed.value,
 				};
 			},
@@ -145,12 +149,12 @@
 			component: TerminalKeyboard,
 
 			props() {
-				const { input, i18n, active, transport } = props.context;
+				const { input, i18n, active } = props.context;
 				return {
 					input,
 					i18n,
-					active: active && visible('keyboard'),
-					enabled: active && transport.canInput.value && !searchVisible.value,
+					active: active && keyboardVisible.value,
+					enabled: inputEnabled.value,
 				};
 			},
 		},
@@ -178,7 +182,7 @@
 		[root, dockViewport],
 		(entries) => {
 			const surface = entries.find(({ target }) => target === root.value);
-			if (surface) resize(surface.contentRect.width);
+			if (surface && !keyboardOpen.value) resize(surface.contentRect.width, window.innerHeight);
 			const viewport = entries.find(({ target }) => target === dockViewport.value);
 			const box = viewport?.borderBoxSize[0];
 			if (box) resizeViewport(box.inlineSize, box.blockSize);
@@ -197,13 +201,8 @@
 		:data-profile="profile"
 		@pointerdown.capture="notePointer"
 	>
-		<WorkspaceNavigation
-			v-if="navigation.length"
-			:items="navigation"
-			:config="config.navigation"
-			:label="context.i18n.t('workspaceTools')"
-		>
-			<span v-if="profile === 'compact'" ref="searchTrigger" class="workspace-navigation-search" />
+		<WorkspaceNavigation v-if="navigation.length" :items="navigation" :label="context.i18n.t('workspaceTools')">
+			<span ref="searchTrigger" class="workspace-navigation-search" />
 		</WorkspaceNavigation>
 		<div class="workspace-stage">
 			<div v-if="!locked" class="workspace-layout-edit-bar">
@@ -285,7 +284,7 @@
 		<template v-for="item in tools" :key="item.id">
 			<div
 				v-if="config.tools[item.id]?.presentation === 'bottom'"
-				v-show="toolOpen[item.id]"
+				v-show="keyboardVisible"
 				:ref="(node) => bind(item.id, node, true)"
 				class="workspace-bottom-tool"
 			/>

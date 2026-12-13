@@ -34,6 +34,8 @@ export interface RemoteDesktopPeer {
 	resize(display: RemoteDesktopDisplay): void;
 	focus(): void;
 	setTouchMode(mode: RemoteTouchMode): void;
+	fitScreen(): void;
+	suspendAutoResize?(suspended: boolean): void;
 	sendText(text: string): void;
 	sendKey(key: RemoteDesktopKey, down: boolean): boolean;
 	close(): void;

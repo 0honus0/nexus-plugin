@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { computed, createApp, effectScope, ref } from 'vue';
-import { WorkspaceClient } from '../src/browser/workspace-client.ts';
+import { computed, createApp, effectScope, nextTick, ref } from 'vue';
+import { FileClient } from '../src/browser/file-client.ts';
 import { WorkspacePreviewFile } from '../src/browser/files/workspace-preview-file.ts';
+import { PreviewSession } from '../src/browser/preview-document.ts';
 import { previewFormat } from '../src/browser/preview-formats.ts';
 import { transferRoute } from '../src/browser/transfers/transfer-view.ts';
 import {
@@ -33,6 +34,165 @@ const session = randomUUID();
 const paths = Array.from({ length: 257 }, (_, i) => '/source/' + i);
 const targets = Array.from({ length: 33 }, () => ({ connectionId: randomUUID(), destination: '/target' }));
 
+const task = {
+	id: randomUUID(),
+	kind: 'copy',
+	state: 'queued',
+	label: 'a',
+	source: 'source',
+	destination: 'target',
+	sessionIds: [session],
+	paths,
+	destinationPath: '/',
+	bytes: 0,
+	totalBytes: null,
+	completedItems: 0,
+	totalItems: paths.length,
+	currentFile: '',
+	speed: 0,
+	fallback: false,
+	createdAt: 1,
+	updatedAt: 1,
+	retryable: false,
+};
+
+test('accepted moves consume only their own cut even when the target panel closes', async (t) => {
+	const signal = new AbortController().signal;
+	const source = randomUUID();
+	let onMessage;
+	let move;
+	const context = {
+		signal,
+		app: {
+			http: {
+				async json(path, schema, options) {
+					assert.equal(path, 'sessions/' + session + '/files/transfer');
+					assert.equal(JSON.parse(options.body).move, true);
+					move = { ...task, id: randomUUID(), kind: 'move', sessionIds: [source, session] };
+					return schema.parse(move);
+				},
+			},
+			ws: {
+				connect(_path, handlers) {
+					onMessage = handlers.onMessage;
+				},
+			},
+			log: { report: assert.fail },
+		},
+	};
+	const shared = new WorkspaceFilesState(
+		ref([{ id: source }, { id: session }]),
+		computed(() => []),
+	);
+	t.after(() => shared.dispose());
+	const transfers = new WorkspaceTransfers(context, signal, shared);
+	t.after(() => transfers.dispose());
+	const app = createApp({});
+	app.provide(workspaceFilesStateKey, shared);
+	app.provide(workspaceTransfersKey, transfers);
+	const files = { path: ref('/target'), entries: ref([]), mutating: ref(false) };
+	const scope = effectScope();
+	t.after(() => scope.stop());
+	const operations = app.runWithContext(() =>
+		scope.run(() =>
+			useFileOperations(
+				{
+					context,
+
+					get() {},
+				},
+				session,
+				signal,
+				files,
+			),
+		),
+	);
+	shared.copy(source, ['/first'], 'cut');
+	await operations.paste();
+	const first = move;
+	shared.copy(source, ['/next'], 'cut');
+	await operations.paste();
+	scope.stop();
+
+	const complete = (item) =>
+		onMessage(null, {
+			data: JSON.stringify({
+				type: 'changed',
+				tasks: [{ ...item, state: 'completed' }],
+				removed: [],
+				progress: [],
+				directorySessions: [],
+			}),
+		});
+
+	complete(first);
+	await nextTick();
+	assert.deepEqual(shared.clipboard.value.paths, ['/next']);
+	complete(move);
+	await nextTick();
+	assert.equal(shared.clipboard.value, undefined);
+});
+
+test('only a complete reconnect snapshot can retire local upload retry files', async (t) => {
+	const signal = new AbortController().signal;
+	let socket;
+	const context = {
+		signal,
+		app: {
+			http: {
+				async request() {
+					return new Response();
+				},
+			},
+			ws: {
+				connect(_path, handlers) {
+					socket = handlers;
+				},
+			},
+			log: { report: assert.fail },
+		},
+	};
+	const shared = new WorkspaceFilesState(
+		ref([]),
+		computed(() => []),
+	);
+	t.after(() => shared.dispose());
+	const transfers = new WorkspaceTransfers(context, signal, shared);
+	t.after(() => transfers.dispose());
+
+	const page = (tasks, more) => socket.onMessage(null, { data: JSON.stringify({ type: 'snapshot', tasks, more }) });
+
+	socket.onConnected();
+	transfers.upload(session, '/', [new File(['hello'], 'note.txt')]);
+	const failed = { ...transfers.tasks.value[0], state: 'failed' };
+	page([failed], false);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(transfers.canRetry(failed), true);
+	socket.onDisconnected();
+	socket.onConnected();
+	page([task], true);
+	assert.equal(transfers.canRetry(failed), true);
+	assert.deepEqual(
+		transfers.tasks.value.map(({ id }) => id),
+		[failed.id],
+	);
+	socket.onDisconnected();
+	socket.onConnected();
+	const other = { ...task, id: randomUUID() };
+	page([other], true);
+	page([failed], false);
+	assert.deepEqual(
+		transfers.tasks.value.map(({ id }) => id),
+		[other.id, failed.id],
+	);
+	assert.equal(transfers.canRetry(failed), true);
+	socket.onDisconnected();
+	socket.onConnected();
+	page([], false);
+	assert.equal(transfers.canRetry(failed), false);
+	assert.deepEqual(transfers.tasks.value, []);
+});
+
 test('all transfer methods preserve the selected paths and targets in the request', async (t) => {
 	const requests = [];
 	const signal = new AbortController().signal;
@@ -53,11 +213,11 @@ test('all transfer methods preserve the selected paths and targets in the reques
 			log: { report: assert.fail },
 		},
 	};
-	const transfers = new WorkspaceTransfers(context, signal, () => {});
-	t.after(() => transfers.dispose());
 	const app = createApp({});
 	const servers = computed(() => targets.map(({ connectionId }) => ({ id: connectionId, type: 'ssh' })));
 	const shared = scope.run(() => new WorkspaceFilesState(ref([]), servers));
+	const transfers = new WorkspaceTransfers(context, signal, shared);
+	t.after(() => transfers.dispose());
 	app.provide(workspaceFilesStateKey, shared);
 	app.provide(workspaceTransfersKey, transfers);
 	const files = { path: ref('/target'), entries: ref([]), mutating: ref(false) };
@@ -125,7 +285,7 @@ test('directory pages use canonical paths and entry offsets and stop on cancella
 			return schema.parse(pages.shift());
 		},
 	};
-	const client = new WorkspaceClient({ app: { http } }, signal);
+	const client = new FileClient({ app: { http } }, signal);
 	const directory = await client.directory(session, '.', signal);
 	assert.deepEqual(
 		directory.entries.map(({ name }) => name),
@@ -171,40 +331,19 @@ test('transfer events carry direct methods and omitted ZIP paths cannot trigger 
 			},
 		},
 	};
-	const transfers = new WorkspaceTransfers(
-		context,
-		signal,
-		() => {},
-		() => [{ id: session }],
+	const shared = new WorkspaceFilesState(
+		ref([{ id: session }]),
+		computed(() => []),
 	);
+	t.after(() => shared.dispose());
+	const transfers = new WorkspaceTransfers(context, signal, shared);
 	t.after(() => transfers.dispose());
-	const task = {
-		id: randomUUID(),
-		kind: 'copy',
-		state: 'queued',
-		label: 'a',
-		source: 'source',
-		destination: 'target',
-		sessionIds: [session],
-		paths,
-		destinationPath: '/',
-		bytes: 0,
-		totalBytes: null,
-		completedItems: 0,
-		totalItems: paths.length,
-		currentFile: '',
-		speed: 0,
-		fallback: false,
-		createdAt: 1,
-		updatedAt: 1,
-		retryable: false,
-	};
 	const tasks = Array.from({ length: 129 }, (_, i) => ({
 		...task,
 		id: randomUUID(),
 		method: i % 2 ? 'rsync' : 'scp',
 	}));
-	const snapshot = TransferEventSchema.parse({ type: 'snapshot', tasks });
+	const snapshot = TransferEventSchema.parse({ type: 'snapshot', more: false, tasks });
 
 	const receive = (event) => onMessage(null, { data: JSON.stringify(event) });
 
@@ -243,11 +382,16 @@ test('transfer events carry direct methods and omitted ZIP paths cannot trigger 
 		route.receivers.map(({ method }) => method),
 		['transferCenter.methods.scp', 'transferCenter.methods.sftp'],
 	);
-	const relay = TransferEventSchema.parse({ type: 'snapshot', tasks: [{ ...task, method: 'sftp', fallback: true }] });
+	const relay = TransferEventSchema.parse({
+		type: 'snapshot',
+		more: false,
+		tasks: [{ ...task, method: 'sftp', fallback: true }],
+	});
 	assert.equal(relay.tasks[0].method, 'sftp');
 	assert.equal(relay.tasks[0].fallback, true);
 	const failed = TransferEventSchema.parse({
 		type: 'snapshot',
+		more: false,
 		tasks: [
 			{
 				...task,
@@ -257,7 +401,7 @@ test('transfer events carry direct methods and omitted ZIP paths cannot trigger 
 			},
 		],
 	});
-	for (const language of ['zh-CN', 'en']) {
+	for (const language of ['zh', 'en']) {
 		const hint = transferIssueReason(failed.tasks[0], { ...i18n, language: ref(language) });
 		assert.match(hint, /unzip/);
 		assert.match(hint, /GNU tar/);
@@ -292,7 +436,7 @@ test('text previews accept 16 MiB and enforce both declared and streamed lengths
 	};
 	const file = new WorkspacePreviewFile(
 		client,
-		signal,
+		new PreviewSession(signal),
 		{},
 		session,
 		'server',
@@ -328,3 +472,49 @@ test('text previews accept 16 MiB and enforce both declared and streamed lengths
 	responses.push(new Response(null, { headers: { 'content-length': '0' } }));
 	assert.equal((await file.read(limit, signal)).byteLength, 0);
 });
+
+for (const update of ['canceled', 'removed']) {
+	test(`a remote ${update} update releases the local upload conflict and prevents resubmission`, async (t) => {
+		const signal = new AbortController().signal;
+		let socket;
+		let requests = 0;
+		const context = {
+			signal,
+			app: {
+				http: {
+					async request() {
+						requests++;
+						throw { code: 'WORKSPACE_FILE_EXISTS' };
+					},
+				},
+				ws: {
+					connect(_path, handlers) {
+						socket = handlers;
+					},
+				},
+				log: { report: assert.fail },
+			},
+		};
+		const transfers = new WorkspaceTransfers(context, signal, { sessions: ref([]) });
+		t.after(() => transfers.dispose());
+		socket.onConnected();
+		transfers.upload(session, '/', [new File(['hello'], 'note.txt')]);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(transfers.uploadConflicts.value.length, 1);
+		const task = transfers.tasks.value[0];
+		const data = JSON.stringify({
+			type: 'changed',
+			tasks: update === 'removed' ? [] : [{ ...task, state: 'canceled' }],
+			removed: update === 'removed' ? [task.id] : [],
+			progress: [],
+			directorySessions: [],
+		});
+		socket.onMessage(null, { data });
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(transfers.uploadConflicts.value.length, 0);
+		transfers.resolveUploadConflict(task.id, 'overwrite', false);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(requests, 1);
+		assert.equal(transfers.tasks.value[0]?.state, update === 'removed' ? undefined : 'canceled');
+	});
+}

@@ -21,8 +21,9 @@ pub(crate) struct Fixture {
     canceled: Cell<bool>,
     stopping: Cell<bool>,
     cancel_on_write: Cell<bool>,
+    dial_mode: Cell<&'static str>,
     stage_closes: Cell<u32>,
-    fail_stage_close: Cell<bool>,
+    stage_close_failures: Cell<u8>,
     links: RefCell<BTreeMap<String, String>>,
     archive_mode: Cell<&'static str>,
     archive_closes: Cell<u32>,
@@ -34,6 +35,8 @@ pub(crate) struct Fixture {
     relay_writes: Cell<u32>,
     rename_issue: Cell<Option<&'static str>>,
     renames: Cell<u32>,
+    lose_rename_reply: Cell<bool>,
+    lose_stage_mkdir_reply: Cell<bool>,
     pub(crate) page_size: Cell<usize>,
 }
 impl Host for Fixture {
@@ -76,7 +79,6 @@ impl Host for Fixture {
         let mut files = self.files.borrow_mut();
         let missing = || reply(404, json!({"code":"WORKSPACE_FILE_NOT_FOUND"}));
         let out = match method {
-            "get" => json!({"type":"ssh","credentialId":"example","name":"server"}),
             "dial" if args["hostKeyFingerprint"] != PIN => {
                 return Ok(reply(
                     409,
@@ -84,7 +86,24 @@ impl Host for Fixture {
                 ))
             }
             "dial" => {
-                json!({"handle":"priv","host":"example","fingerprint":PIN,"port":22,"username":"hidden"})
+                let route = match self.dial_mode.get() {
+                    "late" => {
+                        self.canceled.set(true);
+                        Value::Null
+                    }
+                    "jump" => json!({"kind":"jump","connectionIds":[CONNECTION]}),
+                    "invalid" => json!({"kind":"unknown"}),
+                    "missing" => return Ok(reply(404, json!({"code":"CONNECTIONS_NOT_FOUND"}))),
+                    "credential" => {
+                        return Ok(reply(
+                            409,
+                            json!({"code":"CONNECTIONS_CREDENTIAL_REQUIRED"}),
+                        ))
+                    }
+                    _ => Value::Null,
+                };
+                json!({"handle":"priv","connectionId":args["id"],"name":"server","route":route,
+                    "host":"example","fingerprint":PIN,"port":22,"username":"hidden"})
             }
             "ssh.close" => {
                 self.closed.set(self.closed.get() + 1);
@@ -169,6 +188,9 @@ impl Host for Fixture {
                 }
                 if v["method"] == "transfer.close" {
                     self.direct_job.take();
+                    if self.direct_mode.get() == "lost-handoff" {
+                        return Err(INTERNAL);
+                    }
                     if self.direct_mode.get() == "late" {
                         files.insert(stage.clone(), Some(vec![1]));
                     }
@@ -177,6 +199,8 @@ impl Host for Fixture {
                     self.polls.set(self.polls.get() + 1);
                     if self.direct_mode.get() == "unavailable" {
                         json!({"state":"unavailable"})
+                    } else if self.direct_mode.get() == "lost-ssh-reply" {
+                        return Ok(reply(503, json!({"code":"PLUGIN_DEPENDENCY_NOT_RUNNING"})));
                     } else if self.direct_mode.get() == "unknown" {
                         return Ok(reply(409, json!({"code":"WORKSPACE_TRANSFER_UNKNOWN"})));
                     } else if self.polls.get() == 1 {
@@ -261,6 +285,9 @@ impl Host for Fixture {
             }
             "sftp.mkdir" => {
                 files.insert(key, None);
+                if args["stage"] == true && self.lose_stage_mkdir_reply.replace(false) {
+                    return Ok(reply(503, json!({"code":"PLUGIN_DEPENDENCY_NOT_RUNNING"})));
+                }
                 json!({})
             }
             "sftp.rename" => {
@@ -290,6 +317,9 @@ impl Host for Fixture {
                     }
                     files.insert(to, file);
                 }
+                if self.lose_rename_reply.replace(false) {
+                    return Ok(reply(503, json!({"code":"PLUGIN_DEPENDENCY_NOT_RUNNING"})));
+                }
                 json!({})
             }
             "sftp.remove" | "sftp.stage.close" => {
@@ -300,7 +330,8 @@ impl Host for Fixture {
                         filename(path).starts_with(".nexus-copy-")
                             || filename(path).starts_with(".nexus-upload-")
                     );
-                    if self.fail_stage_close.replace(false) {
+                    if let Some(left) = self.stage_close_failures.get().checked_sub(1) {
+                        self.stage_close_failures.set(left);
                         return Err(INTERNAL);
                     }
                 }
@@ -351,6 +382,49 @@ pub(crate) fn open(h: &Fixture, s: &mut State) -> String {
         .as_str()
         .unwrap()
         .into()
+}
+
+#[test]
+fn dial_uses_the_authenticated_endpoint_and_releases_rejected_handles() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let direct = open(&h, &mut s);
+    h.dial_mode.set("jump");
+    let routed = open(&h, &mut s);
+    assert!(!s.sessions[&direct].routed && s.sessions[&routed].routed);
+    assert_ne!(s.sessions[&direct].identity, s.sessions[&routed].identity);
+    assert_eq!(s.sessions[&routed].name, "server");
+    assert!(s.stop(&h));
+
+    for (mode, expected, closed) in [
+        (
+            "missing",
+            Problem(409, "WORKSPACE_CONNECTION_REQUIRED"),
+            false,
+        ),
+        (
+            "credential",
+            Problem(409, "WORKSPACE_CREDENTIAL_REQUIRED"),
+            false,
+        ),
+        ("invalid", FAILED, true),
+        ("late", FAILED, true),
+    ] {
+        for failed_close in [false, true] {
+            let h = Fixture::default();
+            h.dial_mode.set(mode);
+            h.fail_close.set(failed_close);
+            let req = request(
+                "POST",
+                "/sessions",
+                json!({"connectionId":CONNECTION,"hostKeyFingerprint":PIN}),
+            );
+            assert_eq!(s.http(&h, req).unwrap_err(), expected);
+            assert!(s.sessions.is_empty());
+            assert_eq!(h.closed.get(), u32::from(closed));
+            assert_eq!(s.stop(&h), !(closed && failed_close));
+        }
+    }
 }
 
 #[test]
@@ -434,12 +508,7 @@ fn streamed_upload_range_edit_conflict_and_notification() {
     assert_eq!(files["priv/file"], Some(b"abcdef".to_vec()));
 }
 
-#[test]
-fn multipart_tree_and_one_use_zip_round_trip() {
-    let h = Fixture::default();
-    let mut s = State::default();
-    let id = open(&h, &mut s);
-    h.files.borrow_mut().insert("priv/root".into(), None);
+fn tree_upload(id: &str) -> Request {
     let dir = format!("/sessions/{id}/files");
     let manifest = json!({"entries":[{"kind":"directory","path":"dir"},{"kind":"file","path":"dir/测试.txt","size":4}]});
     let mut upload = request("POST", &format!("{dir}/upload-tree"), Value::Null);
@@ -450,6 +519,34 @@ fn multipart_tree_and_one_use_zip_round_trip() {
     );
     let body=format!("--boundary\r\nContent-Disposition: form-data; name=\"manifest\"\r\n\r\n{manifest}\r\n--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"file\"\r\nContent-Type: application/octet-stream\r\n\r\ndata\r\n--boundary--\r\n");
     upload.data = STANDARD.encode(body);
+    upload
+}
+
+#[test]
+fn lost_tree_stage_reply_cleans_only_the_owned_directory() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let id = open(&h, &mut s);
+    h.files.borrow_mut().insert("priv/root".into(), None);
+    h.lose_stage_mkdir_reply.set(true);
+
+    assert_eq!(s.http(&h, tree_upload(&id)), Err(UNKNOWN));
+    assert_eq!(s.tasks[0].view["state"], "unknown");
+    assert_eq!(h.stage_closes.get(), 1);
+    assert_eq!(h.renames.get(), 0);
+    assert_eq!(h.files.borrow().len(), 1);
+    assert!(h.files.borrow().contains_key("priv/root"));
+    assert!(s.stop(&h));
+}
+
+#[test]
+fn multipart_tree_and_one_use_zip_round_trip() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let id = open(&h, &mut s);
+    h.files.borrow_mut().insert("priv/root".into(), None);
+    let dir = format!("/sessions/{id}/files");
+    let upload = tree_upload(&id);
     assert_eq!(s.http(&h, upload).unwrap()["status"], 204);
     let ticket = s
         .http(
@@ -519,13 +616,54 @@ fn moves_across_servers_publish_all_files_before_removing_sources() {
 }
 
 #[test]
+fn upload_cleanup_retries_once_and_requires_confirmation_for_reuse() {
+    for retry_fails in [false, true] {
+        let h = Fixture::default();
+        let mut s = State::default();
+        let id = open(&h, &mut s);
+        let session = s.sessions[&id].clone();
+        let stage = format!("/.nexus-upload-{}", h.uuid().unwrap());
+        h.files
+            .borrow_mut()
+            .insert(format!("priv{stage}"), Some(vec![1]));
+        h.stage_close_failures.set(1);
+        s.cleanup_upload(&h, &session, stage);
+        assert_eq!(s.deferred.len(), 1);
+        h.stage_close_failures.set(u8::from(retry_fails));
+        s.tick(&h);
+        s.tick(&h);
+        assert_eq!(h.stage_closes.get(), 2);
+        assert_eq!(s.stop(&h), !retry_fails);
+        assert_eq!(h.files.borrow().is_empty(), !retry_fails);
+    }
+}
+
+#[test]
+fn upload_with_lost_publish_reply_is_not_retryable() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let id = open(&h, &mut s);
+    let mut put = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
+    put.query.insert("path".into(), "/file".into());
+    put.data = STANDARD.encode("uploaded");
+    h.lose_rename_reply.set(true);
+
+    assert_eq!(s.http(&h, put), Err(UNKNOWN));
+    assert_eq!(s.tasks[0].view["state"], "unknown");
+    assert_eq!(s.tasks[0].view["retryable"], false);
+    assert_eq!(h.renames.get(), 1);
+    assert_eq!(h.stage_closes.get(), 1);
+    assert_eq!(h.files.borrow()["priv/file"], Some(b"uploaded".to_vec()));
+}
+
+#[test]
 fn interrupted_upload_cleans_staging_on_tick() {
     let h = Fixture::default();
     let mut s = State::default();
     let id = open(&h, &mut s);
     let mut req = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
     req.query.insert("path".into(), "/file".into());
-    h.fail_stage_close.set(true);
+    h.stage_close_failures.set(1);
     req.upload = "interrupt".into();
     h.chunks.borrow_mut().push_back(b"partial".to_vec());
     assert_eq!(s.http(&h, req), Err(SIZE_MISMATCH));
@@ -679,6 +817,7 @@ fn direct_move_rejects_short_staging_source_changes_and_ambiguous_completion() {
         ("short", SIZE_MISMATCH),
         ("changed", SOURCE_CHANGED),
         ("unknown", UNKNOWN),
+        ("lost-ssh-reply", UNKNOWN),
     ] {
         let h = Fixture::default();
         h.direct_mode.set(mode);
@@ -693,7 +832,7 @@ fn direct_move_rejects_short_staging_source_changes_and_ambiguous_completion() {
         assert!(h.direct_job.borrow().is_none());
         assert!(h.files.borrow().contains_key("priv/file"));
         assert_eq!(h.files.borrow().len(), 2);
-        if mode == "unknown" {
+        if error == UNKNOWN {
             assert_eq!(t["state"], "unknown");
             assert_eq!(t["retryable"], false);
             assert_eq!(
@@ -728,6 +867,55 @@ fn cancel_handles_late_direct_completion_without_deleting_source_or_foreign_stag
             Some(vec![42])
         );
         assert_eq!(h.files.borrow().len(), 3);
+    }
+}
+
+#[test]
+fn lost_direct_handoff_blocks_reuse_without_replaying_close() {
+    let h = Fixture::default();
+    let mut state = State::default();
+    h.direct_mode.set("lost-handoff");
+    queue_move(&h, &mut state, "scp");
+    for _ in 0..3 {
+        state.advance(&h);
+    }
+    assert_eq!(state.tasks[0].view["state"], "unknown");
+    assert!(h.direct_job.borrow().is_none());
+    assert_eq!(h.renames.get(), 0);
+    assert_eq!(h.stage_closes.get(), 0);
+    assert!(h.files.borrow().contains_key("priv/file"));
+    assert!(!state.stop(&h));
+}
+
+#[test]
+fn canceled_copy_retries_only_stage_cleanup_and_blocks_reuse_if_unconfirmed() {
+    for method in ["sftp", "scp"] {
+        for failures in [1, 2] {
+            let h = Fixture::default();
+            let mut state = State::default();
+            h.direct_mode.set("late");
+            let id = queue_move(&h, &mut state, method);
+            let source = vec![9; stream::CHUNK as usize + 1];
+            h.files
+                .borrow_mut()
+                .insert("priv/file".into(), Some(source.clone()));
+            state.advance(&h);
+            h.stage_close_failures.set(failures);
+            let result = state.cancel(&h, "tester", &id, false);
+            let confirmed = failures == 1;
+            assert_eq!(result, if confirmed { Ok(()) } else { Err(UNKNOWN) });
+            assert_eq!(
+                state.tasks[0].view["state"],
+                if confirmed { "canceled" } else { "unknown" }
+            );
+            assert_eq!(h.stage_closes.get(), 2);
+            assert_eq!(h.relay_writes.get(), u32::from(method == "sftp"));
+            assert_eq!(h.renames.get(), 0);
+            assert!(h.direct_job.borrow().is_none());
+            assert_eq!(h.files.borrow()["priv/file"], Some(source));
+            assert_eq!(h.files.borrow().len(), if confirmed { 2 } else { 3 });
+            assert_eq!(state.stop(&h), confirmed);
+        }
     }
 }
 
@@ -818,10 +1006,11 @@ fn large_batches_share_paths_and_stream_all_task_pages() {
             .decode(frame["frames"][0]["data"].as_str().unwrap())
             .unwrap();
         let message: Value = serde_json::from_slice(&data).unwrap();
-        assert_eq!(
-            message["type"],
-            if pages == 0 { "snapshot" } else { "changed" }
-        );
+        assert_eq!(message["type"], "snapshot");
+        if pages == 0 {
+            // Updates to earlier pages arrive only after the last snapshot page.
+            s.notify(message["tasks"][0]["id"].as_str().unwrap());
+        }
         for task in message["tasks"].as_array().unwrap() {
             assert_eq!(task["pathCount"], 300);
             assert_eq!(task["totalItems"], 300);
@@ -829,9 +1018,22 @@ fn large_batches_share_paths_and_stream_all_task_pages() {
             ids.push(task["id"].clone());
         }
         pages += 1;
+        assert_eq!(message["more"], ids.len() < 325);
+        if message["more"] == false {
+            break;
+        }
     }
     assert!(pages > 1);
     assert_eq!(ids.len(), 325);
+    let update = s.ws(&h, event("poll")).unwrap();
+    let data = STANDARD
+        .decode(update["frames"][0]["data"].as_str().unwrap())
+        .unwrap();
+    let delta: Value = serde_json::from_slice(&data).unwrap();
+    assert_eq!(delta["type"], "changed");
+    assert_eq!(delta["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(delta["tasks"][0]["id"], ids[0]);
+    assert!(s.ws(&h, event("poll")).unwrap()["frames"].is_null());
     s.controls(&h, "tester", "POST", &["cancel"], &json!({"ids":ids}))
         .unwrap();
     assert!(s.tasks.iter().all(|t| t.view["state"] == "canceled"));

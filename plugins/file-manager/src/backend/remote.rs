@@ -30,6 +30,8 @@ fn issue(status: u16, body: &Value) -> Problem {
         "REMOTE_TOOLS_ARCHIVE_UNSAFE" => Problem(status, "REMOTE_TOOLS_ARCHIVE_UNSAFE"),
         "REMOTE_TOOLS_ARCHIVE_TOOL_MISSING" => Problem(status, "REMOTE_TOOLS_ARCHIVE_TOOL_MISSING"),
         "OPERATION_OUTCOME_UNKNOWN" => UNKNOWN,
+        // The adapter maps a lost SSH callback to this dependency error.
+        "PLUGIN_DEPENDENCY_NOT_RUNNING" => REMOTE_UNAVAILABLE,
         "REMOTE_TOOLS_ARCHIVE_FAILED" => Problem(status, "REMOTE_TOOLS_ARCHIVE_FAILED"),
         "WORKSPACE_FILE_EXISTS" => EXISTS,
         "WORKSPACE_PERMISSION_DENIED" => Problem(403, "WORKSPACE_PERMISSION_DENIED"),
@@ -44,10 +46,9 @@ fn issue(status: u16, body: &Value) -> Problem {
         "WORKSPACE_TRANSFER_METHOD_UNAVAILABLE" => METHOD_UNAVAILABLE,
         "WORKSPACE_CONFLICT" => CONFLICT,
         "WORKSPACE_INVALID_REQUEST" => INVALID_FILE,
-        "WORKSPACE_SESSION_DISCONNECTED"
-        | "SSH_SESSION_CLOSED"
-        | "SSH_CONNECTION_NOT_FOUND"
-        | "SSH_CONNECTION_CLOSED" => Problem(409, "WORKSPACE_SESSION_DISCONNECTED"),
+        "WORKSPACE_SESSION_DISCONNECTED" | "SSH_CONNECTION_CLOSED" => {
+            Problem(409, "WORKSPACE_SESSION_DISCONNECTED")
+        }
         _ if status == 404 => Problem(404, "WORKSPACE_FILE_NOT_FOUND"),
         _ if status == 403 => Problem(403, "WORKSPACE_PERMISSION_DENIED"),
         _ => FAILED,
@@ -72,16 +73,14 @@ pub enum Open {
     Trust(Value),
 }
 
-pub fn dial(host: &dyn Host, owner: &str, input: &Value) -> Result<Open, Problem> {
+pub fn dial(
+    host: &dyn Host,
+    owner: &str,
+    input: &Value,
+    cleanup_unconfirmed: &mut bool,
+) -> Result<Open, Problem> {
     let connection = text(&input["connectionId"])?;
     valid_id(connection)?;
-    let (status, config) = rpc(host, CONNECTIONS, "get", json!({"id":connection}))?;
-    if status != 200 || config["type"] != "ssh" {
-        return Err(CONNECTION);
-    }
-    if !config["credentialId"].is_string() {
-        return Err(Problem(409, "WORKSPACE_CREDENTIAL_REQUIRED"));
-    }
     let mut args = json!({"id":connection});
     for field in ["hostKeyFingerprint", "jumpHostFingerprints"] {
         if let Some(v) = input.get(field) {
@@ -91,6 +90,15 @@ pub fn dial(host: &dyn Host, owner: &str, input: &Value) -> Result<Open, Problem
     let id = host.uuid()?;
     let (status, res) = rpc(host, CONNECTIONS, "dial", args)?;
     if status != 200 {
+        match res["code"].as_str() {
+            Some("CONNECTIONS_NOT_FOUND" | "CONNECTIONS_SSH_ROUTE_UNSUPPORTED") => {
+                return Err(CONNECTION)
+            }
+            Some("CONNECTIONS_CREDENTIAL_REQUIRED") => {
+                return Err(Problem(409, "WORKSPACE_CREDENTIAL_REQUIRED"))
+            }
+            _ => {}
+        }
         if matches!(
             res["code"].as_str(),
             Some(
@@ -112,30 +120,62 @@ pub fn dial(host: &dyn Host, owner: &str, input: &Value) -> Result<Open, Problem
         }
         return Err(issue(status, &res));
     }
-    let route = if config["route"]["kind"] == "direct" {
-        Value::Null
-    } else {
-        config["route"].clone()
+    // A successful dial transfers ownership. Use metadata from that exact
+    // connection; a separate profile read can race a route or name change.
+    let Ok(handle) = text(&res["handle"]) else {
+        *cleanup_unconfirmed = true;
+        return Err(FAILED);
     };
-    let endpoint = json!([
-        res["host"].as_str().unwrap_or_default().to_lowercase(),
-        res["port"],
-        res["fingerprint"],
-        res["username"],
-        route
-    ]);
-    let identity = format!("{:x}", Sha256::digest(endpoint.to_string().as_bytes()));
+    let (Ok(name), Ok(identity), false) = (
+        text(&res["name"]),
+        server_identity(connection, &res),
+        host.cancelled(),
+    ) else {
+        *cleanup_unconfirmed |= !close_handle(host, handle);
+        return Err(FAILED);
+    };
     Ok(Open::Ready(Session {
         id,
         identity,
         owner: owner.into(),
-        name: config["name"].as_str().unwrap_or(connection).into(),
+        name: name.into(),
         connection: connection.into(),
-        handle: text(&res["handle"])?.into(),
-        routed: !route.is_null(),
+        handle: handle.into(),
+        routed: !res["route"].is_null(),
         socket: None,
         expires: now() + 10000,
     }))
+}
+
+fn server_identity(connection: &str, res: &Value) -> Result<String, Problem> {
+    if res["connectionId"] != connection
+        || !res["port"]
+            .as_u64()
+            .is_some_and(|port| (1..=65535).contains(&port))
+        || !res.get("route").is_some_and(|route| {
+            route.is_null() || matches!(route["kind"].as_str(), Some("jump" | "proxy"))
+        })
+    {
+        return Err(FAILED);
+    }
+    let endpoint = json!([
+        text(&res["host"])?.to_lowercase(),
+        res["port"],
+        text(&res["fingerprint"])?,
+        text(&res["username"])?,
+        res["route"]
+    ]);
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(endpoint.to_string().as_bytes())
+    ))
+}
+
+fn close_handle(host: &dyn Host, handle: &str) -> bool {
+    matches!(
+        rpc(host, REMOTE, "ssh.close", json!({"handle":handle})),
+        Ok((200, _))
+    )
 }
 
 impl Session {
@@ -154,7 +194,7 @@ impl Session {
         Ok(data)
     }
     pub fn close(&self, host: &dyn Host) -> bool {
-        self.call(host, "ssh.close", json!({})).is_ok()
+        close_handle(host, &self.handle)
     }
     pub fn attrs(&self, host: &dyn Host, p: &str) -> ResultValue {
         self.call(host, "sftp.stat", json!({"path":path(p)?}))
@@ -237,7 +277,9 @@ impl Session {
             json!({"path":src,"destination":dst,"overwrite":overwrite}),
         )
         .map(|_| ())
+        .map_err(dispatch_error)
     }
+
     pub fn remove(&self, host: &dyn Host, p: &str, recursive: bool) -> Result<(), Problem> {
         if matches!(filename(p), "" | "." | "..") {
             return Err(INVALID_FILE);

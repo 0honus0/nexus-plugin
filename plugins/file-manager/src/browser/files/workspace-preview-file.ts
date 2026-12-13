@@ -1,7 +1,7 @@
 import { markRaw } from 'vue';
 import type { FileEntry } from '../../shared/workspace-file-types';
 import type { FileManagerFile } from '../file-document-types.js';
-import type { WorkspaceClient } from '../workspace-client';
+import type { FileClient } from '../file-client';
 import type { WorkspaceTransfers } from '../transfers/workspace-transfers.js';
 
 /** Session-bound remote file operations used by document tabs. */
@@ -11,8 +11,8 @@ export class WorkspacePreviewFile implements FileManagerFile {
 	readonly size: number;
 
 	constructor(
-		private readonly client: WorkspaceClient,
-		private readonly lifetime: AbortSignal,
+		private readonly client: FileClient,
+		readonly source: FileManagerFile['source'],
 		private readonly transfers: Pick<WorkspaceTransfers, 'download'>,
 		readonly sessionId: string,
 		readonly serverLabel: string,
@@ -30,13 +30,13 @@ export class WorkspacePreviewFile implements FileManagerFile {
 	}
 
 	async resolvePath(path: string, signal: AbortSignal): Promise<FileManagerFile> {
-		const active = AbortSignal.any([this.lifetime, signal]);
+		const active = AbortSignal.any([this.source.signal, signal]);
 		const entry = await this.client.resolveFile(this.sessionId, path, active);
 		active.throwIfAborted();
 		if (entry.kind !== 'file') throw new Error('WORKSPACE_NOT_FILE');
 		return new WorkspacePreviewFile(
 			this.client,
-			this.lifetime,
+			this.source,
 			this.transfers,
 			this.sessionId,
 			this.serverLabel,
@@ -47,7 +47,7 @@ export class WorkspacePreviewFile implements FileManagerFile {
 
 	async read(maxBytes: number, signal: AbortSignal): Promise<ArrayBuffer> {
 		if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new RangeError('WORKSPACE_INVALID_REQUEST');
-		const active = AbortSignal.any([this.lifetime, signal]);
+		const active = AbortSignal.any([this.source.signal, signal]);
 		active.throwIfAborted();
 		const response = await this.client.binary(this.endpoint + new URLSearchParams({ path: this.path }), {
 			signal: active,
@@ -84,6 +84,8 @@ export class WorkspacePreviewFile implements FileManagerFile {
 	}
 
 	async save(body: Blob, expectedHash: string, signal: AbortSignal): Promise<void> {
+		const active = AbortSignal.any([this.source.signal, signal]);
+		active.throwIfAborted();
 		const query = new URLSearchParams({
 			path: this.path,
 			size: String(body.size),
@@ -94,12 +96,13 @@ export class WorkspacePreviewFile implements FileManagerFile {
 			method: 'PUT',
 			body,
 			headers: { 'content-type': 'application/octet-stream' },
-			signal: AbortSignal.any([this.lifetime, signal]),
+			signal: active,
 		});
+		active.throwIfAborted();
 	}
 
 	async download(signal: AbortSignal): Promise<void> {
-		const active = AbortSignal.any([this.lifetime, signal]);
+		const active = AbortSignal.any([this.source.signal, signal]);
 		active.throwIfAborted();
 		await this.transfers.download(this.sessionId, this.path, active);
 	}

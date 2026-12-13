@@ -6,49 +6,82 @@ import {
 	type Favorite,
 	type FavoriteInput,
 } from '../shared/file-preferences-types.js';
-import { WorkspaceClient } from './workspace-client.js';
+import { FileClient } from './file-client.js';
 
 export class FilePreferences {
 	readonly confirmDeletion = ref(true);
 	readonly favorites = shallowRef<Favorite[]>([]);
 	readonly busy = ref(false);
-	readonly loaded = ref(false);
-	readonly #client: WorkspaceClient;
-	#read: Promise<void> | undefined;
+	readonly deletionLoaded = ref(false);
+	readonly favoritesLoaded = ref(false);
+	readonly #client: FileClient;
+	#deletionRead?: Promise<void>;
+	#deletionWrite?: { value: boolean; done: Promise<void> };
+	#favoritesRead?: Promise<void>;
 
 	constructor(private readonly context: PluginContextApi) {
-		this.#client = new WorkspaceClient(context, context.signal);
+		this.#client = new FileClient(context, context.signal, 15_000);
 	}
 
-	refresh(): Promise<void> {
-		return (this.#read ??= this.#refresh());
+	refreshDeletion(): Promise<void> {
+		return (this.#deletionRead ??= this.#readDeletion());
 	}
 
-	async #refresh(): Promise<void> {
+	async #readDeletion(): Promise<void> {
 		try {
-			const [favorites, preferences] = await Promise.all([
-				this.#client.request('favorites', 'GET', undefined, FileFavoritesSchema),
-				this.#client.request('preferences', 'GET', undefined, FilePreferencesSchema),
-			]);
+			const preferences = await this.#client.request('preferences', 'GET', undefined, FilePreferencesSchema);
 			this.context.signal.throwIfAborted();
 			this.confirmDeletion.value = preferences.confirmDeletion;
-			this.favorites.value = favorites.items;
-			this.loaded.value = true;
+			this.deletionLoaded.value = true;
 		} catch (cause) {
 			this.#client.report(cause);
 		} finally {
-			this.#read = undefined;
+			this.#deletionRead = undefined;
 		}
 	}
 
-	async setConfirmDeletion(confirmDeletion: boolean): Promise<void> {
+	refreshFavorites(): Promise<void> {
+		return (this.#favoritesRead ??= this.#readFavorites());
+	}
+
+	async #readFavorites(): Promise<void> {
 		try {
-			await this.#read;
+			const favorites = await this.#client.request('favorites', 'GET', undefined, FileFavoritesSchema);
+			this.context.signal.throwIfAborted();
+			this.favorites.value = favorites.items;
+			this.favoritesLoaded.value = true;
+		} catch (cause) {
+			this.#client.report(cause);
+		} finally {
+			this.#favoritesRead = undefined;
+		}
+	}
+
+	setConfirmDeletion(confirmDeletion: boolean): Promise<void> {
+		// 多个窗口共享删除策略，按提交顺序落盘并合并连续的相同选择。
+		const previous = this.#deletionWrite;
+		if (previous?.value === confirmDeletion) return previous.done;
+		const done = this.#writeDeletion(confirmDeletion, previous?.done).finally(() => {
+			if (this.#deletionWrite?.done === done) this.#deletionWrite = undefined;
+		});
+		this.#deletionWrite = { value: confirmDeletion, done };
+		return done;
+	}
+
+	async #writeDeletion(confirmDeletion: boolean, previous?: Promise<void>): Promise<void> {
+		try {
+			await previous;
+			await this.#deletionRead;
+			if (this.context.signal.aborted) return;
 			const result = await this.#client.request('preferences', 'PUT', { confirmDeletion }, FilePreferencesSchema);
 			this.context.signal.throwIfAborted();
 			this.confirmDeletion.value = result.confirmDeletion;
 		} catch (cause) {
+			if (this.context.signal.aborted) return;
 			this.#client.report(cause);
+			// 写入结果不确定时先恢复确认，随后只读取服务端的实际配置。
+			this.confirmDeletion.value = true;
+			await this.refreshDeletion();
 		}
 	}
 
@@ -73,14 +106,14 @@ export class FilePreferences {
 		if (this.busy.value) return false;
 		this.busy.value = true;
 		try {
-			await this.#read;
+			await this.#favoritesRead;
 			const { items } = await this.#client.request(path, method, body, FileFavoritesSchema);
 			this.context.signal.throwIfAborted();
 			this.favorites.value = items;
 			return true;
 		} catch (cause) {
 			this.#client.report(cause);
-			await this.refresh();
+			await this.refreshFavorites();
 			return false;
 		} finally {
 			this.busy.value = false;

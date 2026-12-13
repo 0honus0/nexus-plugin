@@ -1,5 +1,5 @@
 export const toolMessages = {
-	'zh-CN': {
+	zh: {
 		favorites: '收藏路径',
 		searchFavorites: '搜索名称或路径',
 		savePath: '收藏当前路径',
@@ -42,7 +42,7 @@ export const toolMessages = {
 };
 
 export const toolErrors = {
-	'zh-CN': {
+	zh: {
 		WORKSPACE_DISPLAY_INVALID: '终端显示设置不正确，请检查字体和数值范围。',
 		WORKSPACE_CONFLICT: '内容已在其他位置修改，已读取最新版本，请检查后重新保存。',
 		WORKSPACE_STORAGE_FAILED: '无法保存工作区数据。',

@@ -1,7 +1,6 @@
 import type { PluginContextApi } from 'nexus-terminal/browser';
-import { FileSessionListSchema } from '../shared/file-session-types.js';
 import type { FileManagerWindow } from './file-manager-window.js';
-import { WorkspaceClient } from './workspace-client.js';
+import { FileClient } from './file-client.js';
 
 /** 每次页面恢复共享一次会话检查，各窗口只协调自己持有的会话。 */
 export class FileManagerResume {
@@ -25,10 +24,7 @@ export class FileManagerResume {
 		const signal = AbortSignal.any([this.context.signal, request.signal]);
 		let pending: Promise<ReadonlySet<string>> | undefined;
 
-		const readSessions = () =>
-			(pending ??= new WorkspaceClient(this.context, signal)
-				.request('sessions', 'GET', undefined, FileSessionListSchema)
-				.then(({ items }) => new Set(items.map(({ id }) => id))));
+		const readSessions = () => (pending ??= new FileClient(this.context, signal).liveSessions());
 
 		try {
 			const results = await Promise.allSettled(

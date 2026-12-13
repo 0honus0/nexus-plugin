@@ -1,31 +1,7 @@
 import { z } from 'zod';
 import { WorkspaceSessionPresentationSchema } from './workspace-layout-types';
 
-const fingerprint = z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/);
-
-const hostTrust = {
-	hostKeyFingerprint: fingerprint.optional(),
-	jumpHostFingerprints: z.record(z.uuid(), fingerprint).optional(),
-};
-
-export const SessionCreateSchema = z.strictObject({
-	connectionId: z.uuid(),
-	...hostTrust,
-});
-
-export const SessionReconnectSchema = z.strictObject({ manual: z.boolean(), ...hostTrust });
-
-export const JumpHostConfirmationSchema = z.object({
-	connectionId: z.uuid(),
-	host: z.string(),
-	port: z.number().int(),
-});
-
-export const HostConfirmationSchema = z.object({
-	fingerprint,
-	previousFingerprint: fingerprint.optional(),
-	jump: JumpHostConfirmationSchema.optional(),
-});
+import { HostConfirmationSchema } from '../../../../shared/browser/connections/ssh-host-trust.js';
 
 export const SessionSchema = z.object({
 	id: z.uuid(),
@@ -55,18 +31,6 @@ export const SessionHistoryPageSchema = z.strictObject({
 	truncated: z.boolean(),
 });
 
-export const TerminalInputSchema = z.discriminatedUnion('type', [
-	z.strictObject({ type: z.literal('input'), data: z.string().max(32768), generation: z.uint32() }),
-	z.strictObject({
-		type: z.literal('resize'),
-		cols: z.number().int().min(2).max(500),
-		rows: z.number().int().min(1).max(200),
-		generation: z.uint32(),
-	}),
-	z.strictObject({ type: z.literal('close') }),
-	z.strictObject({ type: z.literal('latency'), probe: z.uint32() }),
-]);
-
 /** Server text frames contain control messages; continuous output is UTF-8 binary. */
 export const TerminalControlSchema = z.discriminatedUnion('type', [
 	z.object({
@@ -95,11 +59,5 @@ export const SessionCreateResultSchema = z.strictObject({
 export const SessionReconnectResultSchema = z.strictObject({
 	result: z.discriminatedUnion('state', [z.strictObject({ state: z.literal('reconnected') }), confirmHost]),
 });
-
-export type SessionCreate = z.output<typeof SessionCreateSchema>;
-
-export type SessionReconnect = z.infer<typeof SessionReconnectSchema>;
-
-export type HostConfirmation = z.infer<typeof HostConfirmationSchema>;
 
 export const WorkspaceSessionsTopic = 'sessions';

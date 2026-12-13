@@ -42,8 +42,14 @@ struct Credential {
     transport: Vec<String>,
     flags: Flags,
     authenticator: Authenticator,
-    #[serde(flatten)]
-    details: Object,
+    attestation: Object,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extensions: Option<Extensions>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Extensions {
+    rk: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,9 +57,7 @@ struct Credential {
 struct Authenticator {
     #[serde(rename = "AAGUID")]
     aaguid: String,
-    #[serde(default)]
     sign_count: u32,
-    #[serde(default)]
     clone_warning: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     attachment: Option<String>,
@@ -171,11 +175,6 @@ impl Record {
         if let Some(alg) = response["publicKeyAlgorithm"].as_i64() {
             attestation.insert("publicKeyAlgorithm".into(), json!(alg));
         }
-        let mut details = Object::new();
-        details.insert("attestation".into(), Value::Object(attestation));
-        if let Some(rk) = input["clientExtensionResults"]["credProps"]["rk"].as_bool() {
-            details.insert("extensions".into(), json!({"rk":rk}));
-        }
         let credential = Credential {
             id: STANDARD.encode(&key.id.0),
             public_key: STANDARD.encode(&key.public_key_cose.0),
@@ -192,7 +191,10 @@ impl Record {
                 backup_eligible: key.backup_eligible.ok_or(FAILED)?,
                 backup_state: key.backup_state.ok_or(FAILED)?,
             },
-            details,
+            attestation,
+            extensions: input["clientExtensionResults"]["credProps"]["rk"]
+                .as_bool()
+                .map(|rk| Extensions { rk }),
         };
         Ok(Self {
             info,

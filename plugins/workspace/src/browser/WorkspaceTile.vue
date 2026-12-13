@@ -3,15 +3,14 @@
 	import { Pause, Terminal, Unplug } from '@lucide/vue';
 	import { UiActionCard } from 'nexus-terminal/browser/ui';
 	import type { PluginApplicationTileProps } from 'nexus-terminal/browser';
-	import { useI18n } from 'vue-i18n';
+
 	import { SessionListResponseSchema, WorkspaceSessionsTopic } from '../shared/workspace-types';
-	import { WorkspaceI18n } from './workspace-i18n';
+	import { useWorkspaceI18n } from './workspace-i18n';
 	import { summarizeWorkspaceSessions } from './workspace-tile-state';
 
 	const props = defineProps<PluginApplicationTileProps>();
-	const { locale } = useI18n({ useScope: 'global' });
-	const i18n = new WorkspaceI18n(locale);
-	onScopeDispose(i18n.dispose);
+
+	const i18n = useWorkspaceI18n();
 
 	const shape = computed(() => (props.size.rows === 1 ? 'wide' : props.size.columns === 1 ? 'tall' : 'large'));
 	const counts = shallowRef<ReturnType<typeof summarizeWorkspaceSessions>>();
@@ -49,10 +48,10 @@
 </script>
 
 <template>
-	<UiActionCard class="workspace-desktop-tile" :label="i18n.title.value" :title="i18n.title.value" @click="open">
+	<UiActionCard class="workspace-desktop-tile" :label="i18n.t('title')" @click="open">
 		<span class="workspace-tile" :data-shape="shape">
 			<span class="workspace-tile__heading">
-				<strong aria-hidden="true">{{ i18n.title.value }}</strong>
+				<strong aria-hidden="true">{{ i18n.t('title') }}</strong>
 				<span class="workspace-tile__summary">{{ summary }}</span>
 			</span>
 

@@ -249,17 +249,15 @@ impl State {
                     self.changed(&job.plan.source)
                 }
                 job.cleanup(host, &mut self.cleanup_unconfirmed)
-                    .map(|_| false)
             }
             Some(Job::Archive(job)) => {
                 return self.advance_archive(host, index, job, true).map(|_| ());
             }
-            None => Ok(false),
+            None => Ok(()),
         };
         self.downloads.retain(|_, d| d.task.as_deref() != Some(id));
         match result {
-            Ok(true) => self.finish(id, "completed", None),
-            Ok(false) => self.finish(id, if skip { "skipped" } else { "canceled" }, None),
+            Ok(()) => self.finish(id, if skip { "skipped" } else { "canceled" }, None),
             Err(e) => {
                 self.finish(id, "unknown", Some(&UNKNOWN));
                 return Err(e);
@@ -571,7 +569,9 @@ impl State {
             Job::Copy(job) => job,
         };
         let id = task.id().to_string();
-        let mut result = job.step(host, task);
+        let mut result = job
+            .connect(host, task, &mut self.cleanup_unconfirmed)
+            .and_then(|()| job.step(host, task));
         if let Ok(false) = result {
             let more = task.view["state"] != "connecting"
                 && !job.entry.as_ref().is_some_and(|f| f.direct.active());
@@ -617,13 +617,18 @@ impl Copy {
         if let Some(f) = &mut self.entry {
             result = f.direct.close(host, &self.plan.source).and_then(|copied| {
                 if f.staged || copied {
-                    f.stage_session(&self.plan.source, dst)
+                    // The session may be about to disconnect. Only retry its
+                    // idempotent stage close, never the direct handoff or a write.
+                    let owner = f.stage_session(&self.plan.source, dst);
+                    owner
                         .close_stage(host, &f.tmp)
+                        .or_else(|_| owner.close_stage(host, &f.tmp))
                         .map_err(|_| UNKNOWN)?;
                 }
                 Ok(())
             });
         }
+        *cleanup_unconfirmed |= result.is_err();
         if !self.plan.target.is_null() {
             // A failed disconnect blocks image reuse without changing the
             // known outcome of a transfer already published at the target.
@@ -632,10 +637,15 @@ impl Copy {
         result
     }
 
-    fn connect(&mut self, host: &dyn Host, t: &mut Task) -> Result<(), Problem> {
+    fn connect(
+        &mut self,
+        host: &dyn Host,
+        t: &mut Task,
+        cleanup_unconfirmed: &mut bool,
+    ) -> Result<(), Problem> {
         if self.plan.destination.is_none() {
             t.view["state"] = json!("connecting");
-            match dial(host, &t.owner, &self.plan.target)? {
+            match dial(host, &t.owner, &self.plan.target, cleanup_unconfirmed)? {
                 Open::Trust(mut trust) => {
                     trust.as_object_mut().unwrap().remove("state");
                     t.view["host"] = trust;
@@ -657,7 +667,6 @@ impl Copy {
     }
 
     fn step(&mut self, host: &dyn Host, t: &mut Task) -> Result<bool, Problem> {
-        self.connect(host, t)?;
         let dst = self.plan.destination.as_ref().ok_or(MISSING)?;
         let src = &self.plan.source;
         // Only measure top-level files. Discovering a folder leaves the total
@@ -754,9 +763,6 @@ impl Copy {
                             return Err(SOURCE_CHANGED);
                         }
                         false
-                    }
-                    Err(e) if e == INTERNAL || e.1 == "WORKSPACE_SESSION_DISCONNECTED" => {
-                        return Err(UNKNOWN)
                     }
                     Err(e) => return Err(e),
                 }
@@ -874,14 +880,7 @@ impl Copy {
                 dst.call(host, "sftp.chmod", json!({"path":f.tmp,"mode":mode&0o777}))?;
             }
             f.stage_session(src, dst)
-                .rename(host, &f.tmp, &f.to, self.plan.overwrite)
-                .map_err(|e| {
-                    if e == INTERNAL || e.1 == "WORKSPACE_SESSION_DISCONNECTED" {
-                        UNKNOWN
-                    } else {
-                        e
-                    }
-                })?;
+                .rename(host, &f.tmp, &f.to, self.plan.overwrite)?;
             f.staged = false;
             if self.plan.moving && !directory {
                 let copy = dst.attrs(host, &f.to).map_err(|_| UNKNOWN)?;

@@ -1,5 +1,18 @@
 export const fileMessages = {
-	'zh-CN': {
+	zh: {
+		details: '文件详情',
+		kinds: { file: '文件', directory: '目录', link: '符号链接', other: '其他' },
+		sync: '同步目录',
+		syncUnavailable: '终端未连接，无法同步目录',
+		hideHidden: '隐藏点文件',
+		sortBy: '按{name}排序',
+		more: '更多文件操作',
+		create: '新建或上传',
+		all: '全选',
+		actions: '操作',
+		empty: '目录为空',
+		review: '查看文件名与完整路径',
+		showMore: '显示更多（剩余 {count} 项）',
 		copy: '复制',
 		cut: '剪切',
 		paste: '粘贴',
@@ -62,6 +75,19 @@ export const fileMessages = {
 		'tar.bz2': 'tar.bz2',
 	},
 	en: {
+		details: 'File details',
+		kinds: { file: 'File', directory: 'Folder', link: 'Symbolic link', other: 'Other' },
+		sync: 'Sync directories',
+		syncUnavailable: 'Sync unavailable without a terminal',
+		hideHidden: 'Hide dotfiles',
+		sortBy: 'Sort by {name}',
+		more: 'More file actions',
+		create: 'Create or upload',
+		all: 'Select all',
+		actions: 'Actions',
+		empty: 'Empty folder',
+		review: 'Review names and full paths',
+		showMore: 'Show more ({count} left)',
 		copy: 'Copy',
 		cut: 'Cut',
 		paste: 'Paste',
@@ -109,7 +135,7 @@ export const fileMessages = {
 		overwriteHint:
 			'The destination contains existing files. Confirm to replace files and merge folders. Files and folders cannot replace each other.',
 		removeHint:
-			'Delete {count} selected items? Folder contents are removed recursively; symbolic links themselves are removed only.',
+			'Delete the selection ({count})? This includes all folder contents. Deleting a symbolic link preserves its target.',
 		mode: 'Permissions (octal)',
 		linkPermissionsHint:
 			'Permissions will change on the symbolic link target. Check the octal mode before applying.',
@@ -129,7 +155,7 @@ export const fileMessages = {
 };
 
 export const fileErrors = {
-	'zh-CN': {
+	zh: {
 		WORKSPACE_INVALID_REQUEST: '文件名、路径或传输信息无效。',
 		WORKSPACE_TRANSFER_LIMIT: '传输队列已满，请稍后重试。',
 		WORKSPACE_TRANSFER_UNKNOWN: '文件操作结果未确认，请先检查服务器上的目标文件。',

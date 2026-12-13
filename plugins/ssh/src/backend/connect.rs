@@ -13,7 +13,7 @@ const BAD_KEY: Problem = Problem(400, "SSH_PRIVATE_KEY_INVALID");
 const AUTH: Problem = Problem(502, "SSH_AUTHENTICATION_FAILED");
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Options {
     #[serde(default)]
     host: String,
@@ -29,8 +29,6 @@ struct Options {
     passphrase: String,
     #[serde(default)]
     host_key_fingerprint: String,
-    #[serde(default)]
-    previous_fingerprint: String,
     #[serde(default)]
     jump_handle: String,
     #[serde(default)]
@@ -234,7 +232,7 @@ impl Jobs {
 impl Provider {
     pub(super) fn connect(&mut self, host: &dyn Host, method: &str, input: Value) -> Response {
         if method == "ssh.connect" {
-            if cancelled(host) {
+            if host.cancelled() {
                 return Err(CANCELLED);
             }
             return self.start_connect(input);
@@ -244,7 +242,7 @@ impl Provider {
             return Err(INVALID);
         }
         let close = method == "ssh.connect.close";
-        if close || cancelled(host) {
+        if close || host.cancelled() {
             self.connecting.0.lock().map_err(|_| INTERNAL)?.remove(&job);
             return if close {
                 Ok((200, json!({})))
@@ -287,9 +285,6 @@ impl Provider {
             || o.password.len() > 65536
             || o.private_key.is_empty() == o.password.is_empty()
             || !o.jump_handle.is_empty() && o.proxy.is_some()
-            || !o.host_key_fingerprint.is_empty()
-                && !o.previous_fingerprint.is_empty()
-                && o.host_key_fingerprint != o.previous_fingerprint
         {
             return Err(INVALID);
         }
@@ -321,11 +316,7 @@ async fn establish(o: Options, jump: Option<Arc<Client>>) -> Result<Outcome, Pro
             .map_err(|_| BAD_KEY)??
     };
     let name = o.host.as_str();
-    let pin = if o.host_key_fingerprint.is_empty() {
-        &o.previous_fingerprint
-    } else {
-        &o.host_key_fingerprint
-    };
+    let pin = &o.host_key_fingerprint;
     let observed = Arc::new(OnceLock::new());
     let verifier = Verifier {
         pin: pin.clone(),

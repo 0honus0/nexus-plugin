@@ -6,7 +6,7 @@ mod wire;
 use ceremony::Ceremonies;
 use nexus_plugin::{export_plugin, Host, Problem, Request, INVALID, NOT_FOUND};
 use serde_json::{json, Map, Value};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, TryLockError};
 
 export_plugin!(
     "@nexus-terminal/passkey",
@@ -26,11 +26,13 @@ const UNAVAILABLE: Problem = Problem(400, "PASSKEY_UNAVAILABLE");
 static PENDING: LazyLock<Mutex<Ceremonies>> = LazyLock::new(Default::default);
 
 fn reset() -> bool {
-    let Ok(mut pending) = PENDING.lock() else {
-        return false;
+    let mut pending = match PENDING.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(err)) => err.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
     };
     *pending = Ceremonies::default();
-    true
+    !PENDING.is_poisoned()
 }
 
 fn dispatch(host: &dyn Host, method: &str, input: Value) -> ResultValue {

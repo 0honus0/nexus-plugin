@@ -15,12 +15,14 @@ export const messages = {
 		cancel: 'Cancel',
 		close: 'Close',
 		removeTitle: 'Remove passkey?',
+		removeDescription:
+			'This removes the registration from Nexus. The passkey stays on your device or in your password manager.',
 		empty: 'No passkeys registered',
 		emptyDescription: 'Add device biometrics or a password manager to sign in without a password.',
 		loading: 'Loading passkeys…',
 		loadFailed: 'Could not load passkeys',
 		retry: 'Retry',
-		secureOrigin: 'Open Nexus over HTTPS or localhost to use passkeys.',
+		secureOrigin: 'Use a supported browser and open Nexus on an HTTPS domain or localhost.',
 	},
 	zh: {
 		title: '通行密钥',
@@ -38,19 +40,20 @@ export const messages = {
 		cancel: '取消',
 		close: '关闭',
 		removeTitle: '移除通行密钥？',
+		removeDescription: '仅移除 Nexus 中的登记，设备或密码管理器内的通行密钥会保留。',
 		empty: '还没有登记通行密钥',
 		emptyDescription: '添加设备生物识别或密钥管理器后，可免密登录 Nexus。',
 		loading: '正在读取通行密钥…',
 		loadFailed: '无法读取通行密钥',
 		retry: '重试',
-		secureOrigin: '请通过 HTTPS 或 localhost 打开 Nexus 以使用通行密钥。',
+		secureOrigin: '请使用支持通行密钥的浏览器，通过 HTTPS 域名或 localhost 访问 Nexus。',
 	},
 };
 
 export const notices = {
 	en: {
 		PASSKEY_OPERATION_FAILED: 'The passkey operation failed.',
-		PASSKEY_UNAVAILABLE: 'Passkeys require a supported browser and HTTPS or localhost.',
+		PASSKEY_UNAVAILABLE: 'Passkeys require a supported browser and an HTTPS domain or localhost.',
 		PASSKEY_CANCELLED: 'The passkey request was cancelled or timed out.',
 		PASSKEY_CHALLENGE_EXPIRED: 'The passkey request expired. Try again.',
 		PASSKEY_LOGIN_FAILED: 'No matching passkey could be verified for this site.',
@@ -64,7 +67,7 @@ export const notices = {
 	},
 	zh: {
 		PASSKEY_OPERATION_FAILED: '通行密钥操作失败。',
-		PASSKEY_UNAVAILABLE: '通行密钥需要受支持的浏览器，并通过 HTTPS 或 localhost 使用。',
+		PASSKEY_UNAVAILABLE: '通行密钥需要受支持的浏览器，请通过 HTTPS 域名或 localhost 访问。',
 		PASSKEY_CANCELLED: '通行密钥请求已取消或超时。',
 		PASSKEY_CHALLENGE_EXPIRED: '通行密钥请求已过期，请重试。',
 		PASSKEY_LOGIN_FAILED: '无法验证此站点对应的通行密钥。',

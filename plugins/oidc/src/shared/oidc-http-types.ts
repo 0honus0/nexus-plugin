@@ -56,8 +56,6 @@ export const OidcConfigSchema = z.strictObject({
 	authMethod: OidcAuthMethodSchema,
 });
 
-export type OidcConfig = z.infer<typeof OidcConfigSchema>;
-
 export const OidcBindingInputSchema = OidcConfigSchema.omit({ subject: true }).extend({
 	issuer: OidcIssuerInputSchema,
 	clientSecret: z.string().max(4096).optional(),
@@ -70,12 +68,10 @@ export const OidcStatusSchema = z.strictObject({
 	callbackPath: z.literal(oidcCallbackPath),
 });
 
-export const OidcStartSchema = z.strictObject({ origin: OidcOriginSchema });
+export type OidcStatus = z.infer<typeof OidcStatusSchema>;
 
 export const OidcAuthorizationSchema = z.strictObject({ authorizationUrl: OidcHttpsUrlSchema });
 
 export const OidcBindingAuthorizationSchema = OidcAuthorizationSchema.extend({ transaction: z.uuid() });
 
 export const OidcFinishSchema = z.strictObject({ query: z.string().max(8192) });
-
-export const OidcBindingFinishSchema = OidcFinishSchema.extend({ transaction: z.uuid() });

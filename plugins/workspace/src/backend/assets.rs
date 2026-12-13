@@ -7,11 +7,10 @@ mod storage;
 use nexus_plugin::{Host, Problem, Request, NOT_FOUND};
 use serde_json::{json, Value};
 use storage::Document;
-use uuid::{Uuid, Variant};
 
 pub(crate) use layout::valid_scales;
 
-use crate::Reply;
+use crate::{valid_id, Reply};
 
 const BAD: Problem = Problem(400, "WORKSPACE_INVALID_REQUEST");
 const CONFLICT: Problem = Problem(409, "WORKSPACE_CONFLICT");
@@ -28,15 +27,6 @@ fn only(value: &Value, keys: &[&str]) -> bool {
 
 fn empty(value: &Value) -> bool {
     value.is_null() || value.as_object().is_some_and(|obj| obj.is_empty())
-}
-
-fn valid_id(id: &str) -> bool {
-    id.len() == 36
-        && Uuid::try_parse(id).is_ok_and(|v| {
-            v.is_nil()
-                || v.is_max()
-                || (v.get_variant() == Variant::RFC4122 && (1..=8).contains(&v.get_version_num()))
-        })
 }
 
 fn text(value: &Value, min: usize, max: usize) -> bool {

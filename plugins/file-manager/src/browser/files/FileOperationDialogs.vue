@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { computed, nextTick, useTemplateRef } from 'vue';
+	import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
 	import { Folder, FolderOpen } from '@lucide/vue';
 	import { UiButton, UiDialog, UiInput, UiField, UiSelect } from 'nexus-terminal/browser/ui';
 	import type { FileManagerI18n } from '../file-manager-i18n';
@@ -27,6 +27,14 @@
 		if (s.kind === 'permissions' && s.entries.some((entry) => entry.kind === 'link'))
 			return t('filesMenu.linkPermissionsHint');
 	});
+	const pageSize = 50;
+	const reviewLimit = ref(pageSize);
+	watch(
+		() => s.entries,
+		() => {
+			reviewLimit.value = pageSize;
+		},
+	);
 	const rows = ['owner', 'group', 'others'] as const,
 		columns = ['read', 'write', 'execute'] as const;
 	const mode = computed(() => parseInt(s.mode, 8) || 0);
@@ -61,8 +69,23 @@
 		:close-disabled="busy"
 		@update:open="!$event && operations.close()"
 	>
+		<template v-if="s.kind === 'remove'">
+			<bdi v-if="s.entries.length === 1" class="file-review-path">{{ s.entries[0].path }}</bdi>
+			<details v-else class="file-remove-review">
+				<summary>{{ t('filesMenu.review') }}</summary>
+				<ul>
+					<li v-for="entry in s.entries.slice(0, reviewLimit)" :key="entry.path">
+						<FileIcon :name="entry.name" :kind="entry.kind" />
+						<bdi class="file-review-path">{{ entry.path }}</bdi>
+					</li>
+				</ul>
+				<UiButton v-if="reviewLimit < s.entries.length" block @click="reviewLimit += pageSize">{{
+					t('filesMenu.showMore', { count: s.entries.length - reviewLimit })
+				}}</UiButton>
+			</details>
+		</template>
 		<form
-			v-if="s.kind !== 'remove'"
+			v-else
 			:id="'file-operation-' + sessionId"
 			class="workspace-file-dialog"
 			:data-operation="s.kind"
@@ -184,6 +207,40 @@
 	>
 </template>
 <style scoped>
+	.file-remove-review summary {
+		color: var(--ui-primary);
+		font-size: 14px;
+		font-weight: 500;
+		cursor: pointer;
+		padding-block: 12px;
+	}
+	.file-remove-review summary:focus-visible {
+		outline: 2px solid var(--ui-primary);
+		outline-offset: -2px;
+		border-radius: 9px;
+	}
+	.file-remove-review ul {
+		list-style: none;
+		padding: 0;
+		margin: 0 0 8px;
+	}
+	.file-remove-review li {
+		display: flex;
+		align-items: start;
+		gap: 8px;
+		padding-block: 8px;
+		border-block-start: 1px solid var(--ui-border);
+	}
+	.file-review-path {
+		display: block;
+		white-space: pre-wrap;
+		min-width: 0;
+		overflow-wrap: anywhere;
+		user-select: text;
+		font-size: 14px;
+		line-height: 20px;
+	}
+
 	.workspace-file-dialog {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
@@ -199,22 +256,31 @@
 	}
 	.workspace-permissions {
 		display: grid;
-		grid-template-columns: 1.4fr repeat(3, 1fr);
-		gap: 12px;
+		grid-template-columns: 1.3fr repeat(3, minmax(0, 1fr));
+		align-items: center;
+		gap: 4px;
 		text-align: center;
-		font-size: 12px;
+		font-size: 13px;
 	}
 	.workspace-permissions > span:nth-child(4n + 1) {
 		text-align: start;
 	}
+	.workspace-permissions label {
+		display: grid;
+		place-items: center;
+		min-block-size: 44px;
+		cursor: pointer;
+	}
 	.workspace-permissions input {
+		width: 16px;
+		height: 16px;
 		accent-color: var(--ui-primary);
 	}
-	.workspace-destination-field :deep(.ui-input) {
+	.workspace-destination-field :deep([data-ui='input']) {
 		padding-inline-end: 4px;
 	}
 	.workspace-destination-action {
-		--ui-button-height: 28px;
+		--ui-button-height: var(--ui-input-height, 36px);
 		--ui-button-radius: 7px;
 	}
 	.workspace-directory-picker {
@@ -225,7 +291,7 @@
 		border-radius: 12px;
 		background: color-mix(in srgb, var(--ui-text) 3%, var(--ui-surface));
 	}
-	.workspace-directory-picker .ui-button {
+	.workspace-directory-picker [data-ui='button'] {
 		--ui-button-padding-inline: 10px;
 		justify-content: flex-start;
 	}

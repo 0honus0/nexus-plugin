@@ -11,9 +11,10 @@ import {
 	WorkspaceSessionsTopic,
 	type SessionInfo,
 } from '../shared/workspace-types';
-import { acceptWorkspaceHost, type WorkspaceHostTrust } from './workspace-host-trust';
+import { acceptHost, type HostTrust } from '../../../../shared/browser/connections/ssh-host-trust.js';
 import { WorkspaceClient } from './workspace-client';
 import type { WorkspaceSessionPresentation } from '../shared/workspace-layout-types';
+import { credentialTarget } from '../../../../shared/browser/connections/credential-target.js';
 import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 
 /** View navigation never releases a session. Only close, suspend or view disposal changes ownership. */
@@ -21,6 +22,7 @@ export function useWorkspaceSessions(props: {
 	ctx: PluginContextApi;
 	view: PluginWindowApi;
 	hasPendingFiles?: (id?: string) => boolean;
+	prepareFileClose?: (id: string, attempt: AbortSignal) => boolean;
 	prepareSuspend?: (id: string) => WorkspaceSessionPresentation | undefined;
 }) {
 	const connections = shallowRef<ConnectionsClientApi>(),
@@ -34,7 +36,7 @@ export function useWorkspaceSessions(props: {
 		marking = ref<string>(),
 		closingWindow = ref(false),
 		host = shallowRef<HostConfirmation>();
-	let trust: WorkspaceHostTrust = {};
+	let trust: HostTrust = {};
 	const controller = new AbortController(),
 		signal = AbortSignal.any([controller.signal, props.view.signal, props.ctx.signal]);
 	const client = new WorkspaceClient(props.ctx, signal);
@@ -46,6 +48,42 @@ export function useWorkspaceSessions(props: {
 	const connectionsLoaded = computed(() => connections.value?.loaded.value ?? false);
 	const connectionsReadFailed = ref(false);
 	let connectionsSignal: AbortSignal | undefined;
+	const editing = shallowRef<{ id: string; target: string; signal: AbortSignal }>();
+	const tabLabels = shallowRef<string[]>([]);
+	const recent: string[] = [];
+	const numbers = new Map<string, { name: string; position: number; numbered: boolean }>();
+
+	function selectRecent() {
+		const available = new Set(
+			tabs.value.filter((tab) => tab.terminal === 'running' && tab.state !== 'disconnected').map((tab) => tab.id),
+		);
+		active.value = recent.find((id) => available.has(id)) ?? recent[0] ?? 'home';
+	}
+
+	watch(
+		tabs,
+		(items) => {
+			const names = new Map(items.map(({ id, name }) => [id, name]));
+			for (const [id, entry] of numbers) if (names.get(id) !== entry.name) numbers.delete(id);
+			for (let i = recent.length - 1; i >= 0; i--) if (!names.has(recent[i])) recent.splice(i, 1);
+			// Keep the suffix for the lifetime of a duplicate, even when it is the only tab left.
+			for (const { id, name } of items) {
+				if (numbers.has(id)) continue;
+				let position = 1;
+				for (const entry of numbers.values()) {
+					if (entry.name !== name) continue;
+					entry.numbered = true;
+					position = Math.max(position, entry.position + 1);
+				}
+				numbers.set(id, { name, position, numbered: position > 1 });
+			}
+			tabLabels.value = items.map(({ id, name }) => {
+				const entry = numbers.get(id)!;
+				return entry.numbered ? name + ' · ' + entry.position : name;
+			});
+		},
+		{ flush: 'sync' },
+	);
 	const confirmOpen = ref(false);
 	const suspendedClose = ref<SessionInfo>();
 	const removingSuspended = ref(false);
@@ -80,9 +118,18 @@ export function useWorkspaceSessions(props: {
 		},
 		{ flush: 'sync' },
 	);
-	watch(active, (id) => {
-		if (id !== foregroundId) foregroundId = undefined;
-	});
+	watch(
+		active,
+		(id) => {
+			if (id !== foregroundId) foregroundId = undefined;
+			if (id !== 'home') editing.value = undefined;
+			if (!tabIds.value.has(id)) return;
+			const previous = recent.indexOf(id);
+			if (previous !== -1) recent.splice(previous, 1);
+			recent.unshift(id);
+		},
+		{ flush: 'sync' },
+	);
 	const stopCloseCheck = props.view.onBeforeClose(async (event) => {
 		if (
 			suspending.value ||
@@ -144,6 +191,7 @@ export function useWorkspaceSessions(props: {
 		function forgetConnection() {
 			if (connections.value !== client) return;
 			connectionsSignal = undefined;
+			editing.value = undefined;
 			connectionsReadFailed.value = false;
 			connections.value = undefined;
 		}
@@ -188,6 +236,7 @@ export function useWorkspaceSessions(props: {
 			forgetCredentials();
 		});
 		credentials.value = client;
+		if (!client.loaded.value) void client.refresh(readSignal).catch(() => undefined);
 	});
 
 	function reconcileSessions(items: SessionInfo[]) {
@@ -203,7 +252,7 @@ export function useWorkspaceSessions(props: {
 				(tab.state === 'suspended' || tab.id === foregroundId);
 			return restoring && suspending.value !== tab.id ? [current] : [];
 		});
-		if (active.value !== 'home' && !tabIds.value.has(active.value)) active.value = tabs.value[0]?.id ?? 'home';
+		if (active.value !== 'home' && !tabIds.value.has(active.value)) selectRecent();
 	}
 
 	const stopState = props.ctx.app.state.subscribe(
@@ -240,46 +289,67 @@ export function useWorkspaceSessions(props: {
 	);
 	watch(savedConnections, (items) => {
 		if (selected.value && !items.some((c) => c.id === selected.value)) cancelConnect();
+		const editor = editing.value;
+		if (editor && (!items.some((c) => c.id === editor.target) || !items.some((c) => c.id === editor.id)))
+			editing.value = undefined;
 	});
 
+	const changingTabs = () =>
+		closingWindow.value || suspending.value || removingSuspended.value || suspendedClose.value;
+
+	function missingCredential(connection: Connection) {
+		const available = credentials.value;
+		return credentialTarget(
+			connection,
+			savedConnections.value,
+			available?.loaded.value ? available.items.value : undefined,
+		);
+	}
+
 	function start(id: string) {
-		if (connecting.value || closingWindow.value || suspending.value) return;
+		if (signal.aborted || connecting.value || changingTabs() || editing.value) return;
 		const connection = savedConnections.value.find((c) => c.id === id);
 		if (!connection) return;
-		if (!connection.credentialId) {
-			void editCredential(id);
-			return;
-		}
+		const missing = missingCredential(connection);
+		if (missing) return editCredential(missing, id);
 		selected.value = id;
 		trust = {};
 		void connect();
 	}
 
-	async function editCredential(connectionId: string) {
-		const connectionApi = connections.value;
-		const active = connectionsSignal;
-		if (!connectionApi || !active || active.aborted) return;
-		props.ctx.app.log.report({
-			level: 'warn',
-			code: 'WORKSPACE_CREDENTIAL_REQUIRED',
-			params: { connectionId },
-		});
-		try {
-			await connectionApi.openEditor(connectionId, active);
-		} catch (cause) {
-			if (!active.aborted) report(cause);
-		}
+	function editCredential(id: string, target: string) {
+		const owner = connectionsSignal;
+		if (!owner || owner.aborted || active.value !== 'home') return;
+		host.value = undefined;
+		trust = {};
+		editing.value = { id, target, signal: owner };
+	}
+
+	function finishEditor(saved?: Connection) {
+		const editor = editing.value;
+		editing.value = undefined;
+		if (
+			!editor ||
+			editor.signal.aborted ||
+			active.value !== 'home' ||
+			saved?.id !== editor.id ||
+			!saved.credentialId
+		)
+			return;
+		const connection = savedConnections.value.find((item) => item.id === editor.target);
+		if (!connection || missingCredential(connection) === editor.id) return;
+		start(editor.target);
 	}
 
 	function add(session: SessionInfo) {
-		if (closingWindow.value || suspending.value || removingSuspended.value || suspendedClose.value) return;
-		if (!tabs.value.some((s) => s.id === session.id)) tabs.value.push(session);
+		if (changingTabs()) return;
+		if (!tabs.value.some((s) => s.id === session.id)) tabs.value = [...tabs.value, session];
 		active.value = session.id;
 	}
 
 	async function connect() {
 		const connectionId = selected.value;
-		if (!connectionId || opening.value || closingWindow.value || suspending.value) return;
+		if (!connectionId || opening.value || changingTabs()) return;
 		const connection = savedConnections.value.find(({ id }) => id === connectionId);
 		const address = connection && { host: connection.host, port: connection.port };
 		const attempt = new AbortController();
@@ -311,8 +381,18 @@ export function useWorkspaceSessions(props: {
 			add(value.session);
 		} catch (cause) {
 			if (requestSignal.aborted) return;
-			if (cause instanceof PluginHttpError && cause.code === 'WORKSPACE_CREDENTIAL_REQUIRED')
-				await editCredential(connectionId);
+			if (
+				connection &&
+				cause instanceof PluginHttpError &&
+				[
+					'WORKSPACE_CREDENTIAL_REQUIRED',
+					'CONNECTIONS_CREDENTIAL_REQUIRED',
+					'CREDENTIALS_NOT_FOUND',
+					'CONNECTIONS_PROXY_CREDENTIAL_INVALID',
+					'CONNECTIONS_PROXY_AUTH_FAILED',
+				].includes(cause.code)
+			)
+				editCredential(missingCredential(connection) ?? connectionId, connectionId);
 			else report(cause);
 		} finally {
 			if (opening.value === attempt) opening.value = undefined;
@@ -320,6 +400,7 @@ export function useWorkspaceSessions(props: {
 	}
 
 	function cancelConnect() {
+		editing.value = undefined;
 		const attempt = opening.value;
 		opening.value = undefined;
 		selected.value = '';
@@ -330,7 +411,7 @@ export function useWorkspaceSessions(props: {
 
 	function confirmHost() {
 		if (!host.value || connecting.value) return;
-		trust = acceptWorkspaceHost(trust, host.value);
+		trust = acceptHost(trust, host.value);
 		void connect();
 	}
 
@@ -343,7 +424,7 @@ export function useWorkspaceSessions(props: {
 
 	function removeTabs(ids: Set<string>) {
 		tabs.value = tabs.value.filter((item) => !ids.has(item.id));
-		if (ids.has(active.value)) active.value = tabs.value[0]?.id ?? 'home';
+		if (ids.has(active.value)) selectRecent();
 	}
 
 	async function close(id: string) {
@@ -360,12 +441,15 @@ export function useWorkspaceSessions(props: {
 		try {
 			if (suspending.value || marking.value || closingWindow.value || connecting.value) return;
 			if (!tabs.value.some((item) => item.id === id)) return;
+			const attempt = new AbortController();
+			if (props.prepareFileClose?.(id, attempt.signal) === false) return;
 			suspending.value = id;
 			try {
 				await releaseTab(id);
 				if (!signal.aborted) removeTabs(new Set([id]));
 			} finally {
 				suspending.value = undefined;
+				attempt.abort();
 			}
 		} catch (cause) {
 			report(cause);
@@ -373,8 +457,7 @@ export function useWorkspaceSessions(props: {
 	}
 
 	function requestCloseSuspended(id: string) {
-		if (suspending.value || marking.value || closingWindow.value || removingSuspended.value || suspendedClose.value)
-			return;
+		if (changingTabs() || marking.value || connecting.value || host.value) return;
 		suspendedClose.value = suspended.value.find((session) => session.id === id);
 	}
 
@@ -477,6 +560,10 @@ export function useWorkspaceSessions(props: {
 	}
 
 	return {
+		editing,
+		finishEditor,
+		tabLabels,
+		selectRecent,
 		connections,
 		credentials,
 		connectionsLoaded,

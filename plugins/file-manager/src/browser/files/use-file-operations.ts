@@ -4,9 +4,9 @@ import { useWorkspaceTransfers } from '../transfers/workspace-transfers';
 import { computed, reactive, onScopeDispose, ref, shallowRef, watch } from 'vue';
 import type { FileManagerWindow } from '../file-manager-window.js';
 import type { FileEntry } from '../../shared/workspace-file-types';
-import { RemoteNameSchema, RemotePathSchema } from '../../shared/workspace-file-types';
+import { RemoteNameSchema } from '../../shared/workspace-file-types';
 import { SendFilesSchema, type SendFiles } from '../../shared/workspace-file-operation-types';
-import { WorkspaceClient } from '../workspace-client';
+import { FileClient } from '../file-client';
 import { useWorkspaceFilesState } from './workspace-files-state';
 import { useSendDirectory } from './use-send-directory';
 import { workspaceUuid } from '../workspace-uuid';
@@ -30,23 +30,9 @@ export function useFileOperations(
 	const { context: ctx } = manager;
 	onScopeDispose(() => lifetime.abort());
 	const shared = useWorkspaceFilesState(),
-		client = new WorkspaceClient(ctx, signal);
+		client = new FileClient(ctx, signal);
 	let browseRequest: AbortController | undefined;
 	const transfers = useWorkspaceTransfers();
-	const pendingCuts = new Map<string, string>();
-	watch(
-		() => transfers?.tasks.value,
-		(items) => {
-			for (const item of items ?? []) {
-				const generation = pendingCuts.get(item.id);
-				if (!generation) continue;
-				if (item.state === 'completed') {
-					shared.consumed(generation);
-					pendingCuts.delete(item.id);
-				} else if (['failed', 'canceled', 'unknown'].includes(item.state)) pendingCuts.delete(item.id);
-			}
-		},
-	);
 	const state = reactive({
 		kind: undefined as FileOperation | undefined,
 		entries: [] as FileEntry[],
@@ -232,12 +218,7 @@ export function useFileOperations(
 				clipboard.operation === 'cut',
 				overwrite,
 			);
-			if (transfers && task?.id) {
-				const current = transfers.tasks.value.find((item) => item.id === task.id);
-				if (current?.state === 'completed') shared.consumed(clipboard.generation);
-				else if (!current || !['failed', 'canceled', 'unknown'].includes(current.state))
-					pendingCuts.set(task.id, clipboard.generation);
-			} else shared.consumed(clipboard.generation);
+			if (clipboard.operation === 'cut') transfers?.trackCut(task, clipboard.generation);
 		});
 	}
 

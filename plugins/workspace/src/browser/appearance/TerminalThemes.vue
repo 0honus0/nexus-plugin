@@ -1,7 +1,7 @@
 <script setup lang="ts">
 	import { WorkspaceModuleError } from '../../../../../shared/browser/workspace/workspace-error.js';
 
-	import { computed, ref, watch, useId } from 'vue';
+	import { computed, getCurrentScope, ref, watch, useId } from 'vue';
 	import { Palette, Plus, Upload, Download, Pencil, Trash2, Check, Code, Search } from '@lucide/vue';
 	import { UiButton, UiInput, UiDialog, UiField, UiEmptyState, UiTabs } from 'nexus-terminal/browser/ui';
 	import {
@@ -18,6 +18,7 @@
 	const props = defineProps<{ i18n: WorkspaceI18n }>();
 	const { t } = props.i18n;
 	const catalog = useWorkspaceCatalog();
+	const scope = getCurrentScope()!;
 	const search = ref(''),
 		editing = ref(false),
 		name = ref('');
@@ -72,7 +73,10 @@
 	);
 	const active = computed(() => catalog.state.value.preferences.theme);
 
+	let editRevision = 0;
+
 	function edit(theme?: TerminalTheme) {
+		editRevision++;
 		editorMode.value = 'palette';
 		selected.value = theme?.version ? theme : undefined;
 		copying.value = !!theme && !theme.version;
@@ -85,14 +89,13 @@
 	async function save() {
 		if (!valid.value) return;
 		const current = selected.value;
-		if (
-			await catalog.save(
-				'themes',
-				{ name: name.value, colors: draftColors.value },
-				current?.version ? { id: current.id, version: current.version } : undefined,
-			)
-		)
-			editing.value = false;
+		const revision = editRevision;
+		const saved = await catalog.save(
+			'themes',
+			{ name: name.value, colors: draftColors.value },
+			current?.version ? { id: current.id, version: current.version } : undefined,
+		);
+		if (saved && scope.active && revision === editRevision) editing.value = false;
 	}
 
 	function exportTheme(theme: TerminalTheme) {
@@ -115,10 +118,12 @@
 		if (!file) return;
 		try {
 			if (file.size > 1024 * 1024) throw new WorkspaceModuleError('WORKSPACE_OPERATION_FAILED');
-			const entries = readTerminalThemeFile(await file.text());
+			const text = await file.text();
+			if (!scope.active) return;
+			const entries = readTerminalThemeFile(text);
 			for (const entry of entries) if (!(await catalog.save('themes', entry))) break;
 		} catch {
-			catalog.report({ code: 'WORKSPACE_THEME_INVALID' });
+			if (scope.active) catalog.report({ code: 'WORKSPACE_THEME_INVALID' });
 		}
 	}
 </script>

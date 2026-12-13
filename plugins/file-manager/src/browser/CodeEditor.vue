@@ -1,3 +1,27 @@
+<script lang="ts">
+	import { createSharedComposable } from '@vueuse/core';
+	import { onScopeDispose } from 'vue';
+	import type { Environment } from 'monaco-editor/editor/editor.api';
+	import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
+	import JsonWorker from 'monaco-editor/language/json/json.worker?worker';
+
+	// Monaco reads a page global. Share its binding across simultaneous editors.
+	const useEditorWorkers = createSharedComposable(() => {
+		const environment = globalThis as typeof globalThis & { MonacoEnvironment?: Environment };
+		const previous = environment.MonacoEnvironment;
+		const installed: Environment = {
+			...previous,
+
+			getWorker: (_, label) => (label === 'json' ? new JsonWorker() : new EditorWorker()),
+		};
+		environment.MonacoEnvironment = installed;
+		onScopeDispose(() => {
+			if (environment.MonacoEnvironment !== installed) return;
+			if (previous) environment.MonacoEnvironment = previous;
+			else delete environment.MonacoEnvironment;
+		});
+	});
+</script>
 <script setup lang="ts">
 	import 'monaco-editor/editor/browser/coreCommands';
 	import 'monaco-editor/features/codicon/register';
@@ -34,10 +58,8 @@
 	// The JSON worker factory loads editor contributions that must register before the first editor.
 	import 'monaco-editor/internal/common/workers';
 	import 'monaco-editor/language/json/monaco.contribution';
-	import { editor, type Environment } from 'monaco-editor/editor/editor.api';
-	import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
-	import JsonWorker from 'monaco-editor/language/json/json.worker?worker';
-	import { nextTick, onMounted, onScopeDispose, useTemplateRef, watch } from 'vue';
+	import { editor } from 'monaco-editor/editor/editor.api';
+	import { nextTick, onMounted, useTemplateRef, watch } from 'vue';
 	import { useEventListener, useMutationObserver, useResizeObserver } from '@vueuse/core';
 	import type { EditorSettings } from './editor-preferences.js';
 
@@ -60,8 +82,6 @@
 	let restore = true;
 	let pinch = false;
 
-	const environment = globalThis as typeof globalThis & { MonacoEnvironment?: Environment };
-
 	function editorTheme(): 'vs' | 'vs-dark' {
 		const { uiMode, uiThemeMode } = root.dataset;
 		return uiThemeMode === 'dark' || (uiThemeMode !== 'light' && uiMode === 'dark') ? 'vs-dark' : 'vs';
@@ -83,7 +103,9 @@
 		instance.updateOptions({
 			fontSize: ((wide ? props.settings.wideFontSize : props.settings.narrowFontSize) * props.scale) / 100,
 			fontFamily: props.settings.fontFamily || editor.EditorOptions.fontFamily.defaultValue,
-			minimap: { enabled: wide },
+			minimap: { enabled: wide, renderCharacters: false },
+			padding: { top: wide ? 12 : 8, bottom: 12 },
+			scrollbar: { verticalScrollbarSize: wide ? 10 : 6, horizontalScrollbarSize: 10 },
 			wordWrap: wide ? 'off' : 'on',
 		});
 		instance.layout({ width, height });
@@ -113,12 +135,8 @@
 		{ capture: true },
 	);
 
+	useEditorWorkers();
 	onMounted(() => {
-		environment.MonacoEnvironment = {
-			...environment.MonacoEnvironment,
-
-			getWorker: (_, label) => (label === 'json' ? new JsonWorker() : new EditorWorker()),
-		};
 		model = editor.createModel(props.modelValue, props.language === 'text' ? 'plaintext' : props.language);
 		instance = editor.create(host.value!, {
 			model,
@@ -131,6 +149,8 @@
 			lineNumbersMinChars: 2,
 			lineDecorationsWidth: 4,
 			showFoldingControls: 'always',
+			renderLineHighlight: 'all',
+			renderLineHighlightOnlyWhenFocus: true,
 			guides: { bracketPairs: 'active', highlightActiveIndentation: true },
 			stickyScroll: { enabled: true },
 			scrollBeyondLastLine: false,

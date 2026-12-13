@@ -3,10 +3,10 @@ import { transferMessages } from './transfers/transfer-messages.js';
 import { toolMessages, toolErrors } from './files/favorite-messages.js';
 
 export const fileBrowserMessages = {
-	'zh-CN': {
-		transferCenter: transferMessages['zh-CN'],
-		filesMenu: fileMessages['zh-CN'],
-		tools: toolMessages['zh-CN'],
+	zh: {
+		transferCenter: transferMessages.zh,
+		filesMenu: fileMessages.zh,
+		tools: toolMessages.zh,
 		workspaceTools: '工作区工具',
 		searchConnections: '搜索名称、地址或标签',
 		ungrouped: '未分组',
@@ -18,6 +18,7 @@ export const fileBrowserMessages = {
 		moveRegion: '移动{name}区域',
 		homeDirectory: '主目录',
 		searchFiles: '搜索当前目录及子目录',
+		fileSearchPlaceholder: '搜索文件',
 		clearSearch: '清除搜索',
 		closeSearch: '关闭搜索',
 		searchTruncated: '部分目录无法读取或已达到搜索上限，请缩小搜索范围。',
@@ -90,20 +91,22 @@ export const fileBrowserMessages = {
 		directory: '目录',
 		transfers: '传输任务',
 		cancelTransfer: '取消传输',
-		removeHint: '删除「{name}」？目录必须为空，符号链接仅删除链接本身。',
+
 		transfer: { failed: '失败', canceled: '已取消' },
 		stopTransfers: '停止正在进行的传输？',
 		stopTransfersHint: '关闭或挂起连接将取消相关文件传输。已经完成的文件会保留。',
 		continue: '继续',
 		title: '连接空间',
 		fileManagerDescription: '选择一条 SSH 连接，浏览和传输远程文件。',
-		fileManagerEmptyHint: '添加 SSH 连接后即可管理远程文件。',
+
 		description: '选择一个 SSH 连接，开始新的终端会话。',
 		connect: '新建连接',
 		addConnection: '添加连接',
 		manage: '连接管理',
 		emptyConnections: '还没有 SSH 连接',
+		fileManagerEmptyHint: '添加 SSH 连接后即可管理远程文件。',
 		emptyHint: '填写服务器地址与认证信息，保存后即可直接开始终端会话。',
+
 		noCredential: '未关联认证',
 		quickConnect: {
 			title: '添加 SSH 连接',
@@ -166,8 +169,8 @@ export const fileBrowserMessages = {
 		reconnecting: '正在重新连接',
 		closeSession: '关闭会话',
 		errors: {
-			...fileErrors['zh-CN'],
-			...toolErrors['zh-CN'],
+			...fileErrors.zh,
+			...toolErrors.zh,
 			WORKSPACE_PATH_COPY_FAILED: '无法复制路径。',
 			WORKSPACE_HOST_COPIED: '服务器地址已复制。',
 			WORKSPACE_HOST_COPY_FAILED: '无法复制服务器地址。',
@@ -236,6 +239,7 @@ export const fileBrowserMessages = {
 		moveRegion: 'Move {name} region',
 		homeDirectory: 'Home directory',
 		searchFiles: 'Search this folder and subfolders',
+		fileSearchPlaceholder: 'Find files',
 		clearSearch: 'Clear search',
 		closeSearch: 'Close search',
 		searchTruncated: 'Some folders were inaccessible or the search limit was reached. Narrow your search.',
@@ -308,20 +312,22 @@ export const fileBrowserMessages = {
 		directory: 'Directory',
 		transfers: 'Transfers',
 		cancelTransfer: 'Cancel transfer',
-		removeHint: 'Delete “{name}”? Directories must be empty. Symbolic links are unlinked, not followed.',
+
 		transfer: { failed: 'Failed', canceled: 'Canceled' },
 		stopTransfers: 'Stop active transfers?',
 		stopTransfersHint: 'Closing or suspending a connection cancels its transfers. Completed files are retained.',
 		continue: 'Continue',
 		title: 'Workspace',
 		fileManagerDescription: 'Choose an SSH connection to browse and transfer remote files.',
-		fileManagerEmptyHint: 'Add an SSH connection to manage remote files.',
+
 		description: 'Choose an SSH connection to start a terminal session.',
 		connect: 'New connection',
 		addConnection: 'Add connection',
 		manage: 'Connections',
 		emptyConnections: 'No SSH connections yet',
+		fileManagerEmptyHint: 'Add an SSH connection to manage remote files.',
 		emptyHint: 'Enter a server address and credential to start a terminal session right away.',
+
 		noCredential: 'No credential linked',
 		quickConnect: {
 			title: 'Add SSH connection',

@@ -4,6 +4,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use sha2::{Digest, Sha256};
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    fmt::Write as _,
     io::{self, BufReader, Cursor, Read, Write},
     sync::atomic::{AtomicBool, Ordering},
     sync::mpsc::{sync_channel, Receiver, SyncSender},
@@ -136,7 +137,7 @@ pub fn json_input(host: &dyn Host, req: &mut Request) -> Result<(), Problem> {
 
 // Switch transport before reaching the host ABI envelope size. Count encoded
 // bytes (including escapes) without constructing a second copy of the JSON.
-struct InlineBudget(usize);
+pub(super) struct InlineBudget(pub(super) usize);
 impl Write for InlineBudget {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0 = self
@@ -224,7 +225,7 @@ pub fn disposition(name: &str) -> String {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
             result.push(char::from(b));
         } else {
-            result.push_str(&format!("%{b:02X}"))
+            write!(result, "%{b:02X}").expect("writing to String is infallible");
         }
     }
     result

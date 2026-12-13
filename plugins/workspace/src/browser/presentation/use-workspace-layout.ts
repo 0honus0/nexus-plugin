@@ -48,7 +48,11 @@ export function useWorkspaceLayout(props: {
 				if (!pane || !(pane.id in resolved)) continue;
 				const minimum = resolved[pane.id as WorkspacePane];
 				const headerHeight = group.header.hidden ? 0 : Math.max(0, group.api.height - pane.api.height);
-				const minimumHeight = minimum.minimumHeight + headerHeight;
+				// With the system keyboard open, keep the bottom row of a single terminal in view.
+				const minimumHeight =
+					pane.id === 'terminal' && api.value.groups.length === 1 && viewport.height
+						? Math.min(minimum.minimumHeight + headerHeight, Math.max(64, viewport.height))
+						: minimum.minimumHeight + headerHeight;
 				if (group.minimumWidth !== minimum.minimumWidth || group.minimumHeight !== minimumHeight)
 					group.api.setConstraints({ ...minimum, minimumHeight });
 			}
@@ -133,6 +137,17 @@ export function useWorkspaceLayout(props: {
 		)
 			return;
 		try {
+			const saved = shared.values.get(currentProfile)?.value;
+			// A font gesture changes no panels. Reuse the validated dock until a layout event.
+			if (changedScale === 'terminal' && saved) {
+				const local = presentation[currentProfile];
+				if (local) presentation[currentProfile] = { ...local, scales: { ...scales } };
+				if (saved.scales?.terminal !== scales.terminal) {
+					const next = { ...saved, scales: { ...saved.scales, terminal: scales.terminal } };
+					shared.update(currentProfile, next, owner, false);
+				}
+				return;
+			}
 			const dock = api.value.toJSON();
 			const sizes = dockSizes(dock);
 			const gridResized = dock.grid.width !== lastGridBounds.width || dock.grid.height !== lastGridBounds.height;
@@ -148,15 +163,9 @@ export function useWorkspaceLayout(props: {
 				scales: { ...scales },
 			};
 			if (gridResized || layoutChanged) currentSizes = sizes;
-			const saved = shared.values.get(currentProfile)?.value;
-			const terminalChanged = changedScale === 'terminal' && saved?.scales?.terminal !== scales.terminal;
-			if (!layoutChanged && !terminalChanged) return;
-			const savedScales = terminalChanged ? { ...saved?.scales, terminal: scales.terminal } : saved?.scales;
-			const value = WorkspaceLayoutSchema.parse(
-				!layoutChanged && saved
-					? { ...saved, scales: savedScales }
-					: { version: 4, scales: savedScales, tools, locked: true, dock },
-			);
+			if (!layoutChanged && changedScale !== 'terminal') return;
+			const savedScales = changedScale === 'terminal' ? { terminal: scales.terminal } : saved?.scales;
+			const value = WorkspaceLayoutSchema.parse({ version: 4, scales: savedScales, tools, locked: true, dock });
 			if (layoutChanged) currentStructure = structure;
 			shared.update(currentProfile, value, owner, force || structureChanged);
 			appliedStructureRevision = shared.values.get(currentProfile)?.structureRevision;
@@ -260,17 +269,19 @@ export function useWorkspaceLayout(props: {
 				api.value.layout(dock.grid.width || viewport.width, dock.grid.height || viewport.height);
 				clearPanels();
 				api.value.fromJSON(local ? withDockSizes(dock, local.sizes) : dock);
-				// Earlier layouts could hide panes or combine them behind a tab bar.
+				// A workspace must have its primary pane and one visible pane per group.
 				if (
 					!api.value.getPanel(config.value.primary) ||
 					api.value.groups.some((group) => group.panels.length !== 1)
-				)
+				) {
 					defaults();
-				for (const panel of [...api.value.panels])
-					if (!config.value.regions.includes(panel.id as WorkspacePane)) panel.api.close();
-				for (const group of api.value.groups) group.header.hidden = locked.value;
-				for (const panel of api.value.panels) {
-					panelSubscriptions.set(panel.id, panel.api.onDidVisibilityChange(visible));
+				} else {
+					for (const panel of [...api.value.panels])
+						if (!config.value.regions.includes(panel.id as WorkspacePane)) panel.api.close();
+					for (const group of api.value.groups) group.header.hidden = locked.value;
+					for (const panel of api.value.panels) {
+						panelSubscriptions.set(panel.id, panel.api.onDidVisibilityChange(visible));
+					}
 				}
 			}
 		} catch (cause) {
@@ -330,9 +341,9 @@ export function useWorkspaceLayout(props: {
 		void restore();
 	}
 
-	function resize(width: number) {
+	function resize(width: number, height: number) {
 		if (width <= 0) return;
-		const next = resolveLayoutProfile(width);
+		const next = resolveLayoutProfile(width, height);
 		if (next !== profile.value) {
 			if (props.active) capture();
 			profile.value = next;

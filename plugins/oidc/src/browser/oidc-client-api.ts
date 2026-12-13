@@ -3,6 +3,7 @@ import {
 	PluginHttpError,
 	type AuthLoginActionApi,
 	type PluginContextApi,
+	type PluginHttpClientApi,
 	type PluginWindowApi,
 } from 'nexus-terminal/browser';
 import { z } from 'zod';
@@ -53,6 +54,12 @@ export async function withOidcDeadline<T>(
 	} finally {
 		clearTimeout(timer);
 	}
+}
+
+export function requestOidcConfiguration(http: PluginHttpClientApi, method: 'GET' | 'DELETE', signal: AbortSignal) {
+	return withOidcDeadline(signal, (active) =>
+		http.json('/configuration', OidcStatusSchema, { method, signal: active }),
+	);
 }
 
 function postLogin<Schema extends z.ZodType>(path: string, output: Schema, body: unknown, signal: AbortSignal) {
@@ -234,7 +241,7 @@ export async function resumeOidcSignIn({ baseURL, signal, onComplete }: AuthLogi
 	const path = loginBasePath(baseURL);
 	let failure: { cause: unknown } | undefined;
 	try {
-		await postLogin(path + 'finish', EmptySchema, callback, signal);
+		await postLogin(path + 'finish', EmptySchema, { ...callback, challengeId: state }, signal);
 	} catch (cause) {
 		failure = { cause };
 	}

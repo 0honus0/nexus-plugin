@@ -45,6 +45,7 @@ export class RdpDesktop implements NativeRemoteDesktopPeer {
 	private readonly canvas = document.createElement('canvas');
 	private session: RdpSession | null = null;
 	private closed = false;
+	private readonly listeners = new AbortController();
 	private started = false;
 	private textInputActive = false;
 	private latestDisplay: RemoteDesktopDisplay | null = null;
@@ -284,21 +285,10 @@ export class RdpDesktop implements NativeRemoteDesktopPeer {
 			? 'width:100%;height:100%;object-fit:fill'
 			: 'max-width:100%;max-height:100%;object-fit:contain';
 		this.element.append(this.canvas);
-		this.touchPointer = this.options.hasTouch ? document.createElement('i') : null;
+		this.touchPointer = this.options.hasTouch ? document.createElement('span') : null;
 		if (this.touchPointer) {
-			this.touchPointer.className = 'fas fa-arrow-pointer';
 			this.touchPointer.setAttribute('aria-hidden', 'true');
 			this.touchPointer.dataset.rdpTouchPointer = '';
-			Object.assign(this.touchPointer.style, {
-				position: 'absolute',
-				display: 'none',
-				pointerEvents: 'none',
-				zIndex: '2',
-				fontSize: '18px',
-				lineHeight: '1',
-				color: '#fff',
-				textShadow: '0 0 2px #000, 1px 1px 1px #000',
-			});
 			this.element.append(this.touchPointer);
 		}
 		this.keyboard = this.options.mobileInput ?? document.createElement('textarea');
@@ -342,8 +332,9 @@ export class RdpDesktop implements NativeRemoteDesktopPeer {
 				!this.fileClipboard.isUploading() &&
 				(!this.fileClipboard.hasFiles() || text !== this.lastClipboardText),
 		});
-		this.keyboard.addEventListener('keydown', this.key);
-		this.keyboard.addEventListener('keyup', this.key);
+		const { signal } = this.listeners;
+		this.keyboard.addEventListener('keydown', this.key, { signal });
+		this.keyboard.addEventListener('keyup', this.key, { signal });
 		this.detachTextInput = attachMobileInput(
 			this.keyboard,
 			(text) => {
@@ -353,15 +344,15 @@ export class RdpDesktop implements NativeRemoteDesktopPeer {
 			() => !this.closed && !!this.session && !this.textInputActive,
 			false,
 		);
-		this.keyboard.addEventListener('paste', this.paste);
-		this.keyboard.addEventListener('blur', this.release);
-		this.canvas.addEventListener('mousedown', this.mouse);
-		this.canvas.addEventListener('mouseup', this.mouse);
-		this.canvas.addEventListener('mousemove', this.mouse);
-		this.canvas.addEventListener('wheel', this.wheel, { passive: false });
-		this.canvas.addEventListener('contextmenu', this.context);
-		window.addEventListener('mouseup', this.releaseButton);
-		window.addEventListener('blur', this.release);
+		this.keyboard.addEventListener('paste', this.paste, { signal });
+		this.keyboard.addEventListener('blur', this.release, { signal });
+		this.canvas.addEventListener('mousedown', this.mouse, { signal });
+		this.canvas.addEventListener('mouseup', this.mouse, { signal });
+		this.canvas.addEventListener('mousemove', this.mouse, { signal });
+		this.canvas.addEventListener('wheel', this.wheel, { passive: false, signal });
+		this.canvas.addEventListener('contextmenu', this.context, { signal });
+		window.addEventListener('mouseup', this.releaseButton, { signal });
+		window.addEventListener('blur', this.release, { signal });
 	}
 
 	private apply(create: () => ReturnType<typeof Backend.DeviceEvent.keyPressed>[]): boolean {
@@ -567,7 +558,6 @@ export class RdpDesktop implements NativeRemoteDesktopPeer {
 				}
 				this.resize(this.latestDisplay ?? display);
 				this.options.onState('connected');
-				this.focus();
 			}
 			const termination = await connected.run();
 			termination.free();
@@ -613,6 +603,10 @@ export class RdpDesktop implements NativeRemoteDesktopPeer {
 		});
 	}
 
+	fitScreen(): void {
+		this.touch?.fit();
+	}
+
 	setTouchMode(mode: RemoteTouchMode): void {
 		this.touchMode = mode;
 		this.touch?.setMode(mode);
@@ -642,18 +636,8 @@ export class RdpDesktop implements NativeRemoteDesktopPeer {
 		}
 		this.textClipboard.close();
 		this.touch?.close();
-		this.keyboard.removeEventListener('keydown', this.key);
-		this.keyboard.removeEventListener('keyup', this.key);
+		this.listeners.abort();
 		this.detachTextInput();
-		this.keyboard.removeEventListener('paste', this.paste);
-		this.keyboard.removeEventListener('blur', this.release);
-		this.canvas.removeEventListener('mousedown', this.mouse);
-		this.canvas.removeEventListener('mouseup', this.mouse);
-		this.canvas.removeEventListener('mousemove', this.mouse);
-		this.canvas.removeEventListener('wheel', this.wheel);
-		this.canvas.removeEventListener('contextmenu', this.context);
-		window.removeEventListener('blur', this.release);
-		window.removeEventListener('mouseup', this.releaseButton);
 		try {
 			this.session?.shutdown();
 		} finally {

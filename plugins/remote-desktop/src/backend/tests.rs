@@ -30,7 +30,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         Self {
-            conn: json!({"id":ID,"type":"vnc","host":"127.0.0.1","port":5900,"credentialId":null,"updatedAt":1}),
+            conn: json!({"id":ID,"type":"vnc","host":"127.0.0.1","port":5900,"domain":"","credentialId":null,"updatedAt":1}),
             login: json!({"type":"password","username":"domain\\owner","password":"fixture"}),
             pins: RefCell::new(HashMap::new()),
             cancelled: Cell::new(None),
@@ -178,6 +178,32 @@ fn expect(c: &mut impl Read, bytes: &[u8]) {
     let mut got = vec![0; bytes.len()];
     c.read_exact(&mut got).unwrap();
     assert_eq!(got, bytes);
+}
+
+#[test]
+fn connection_requires_explicit_domain_and_nullable_credential() {
+    let f = Fixture::new();
+    assert!(connection(&f, ID).is_some());
+    for field in ["domain", "credentialId"] {
+        let mut f = Fixture::new();
+        f.conn.as_object_mut().unwrap().remove(field);
+        assert!(connection(&f, ID).is_none(), "{field}");
+    }
+}
+
+#[test]
+fn cancelled_open_does_not_publish_a_grant_or_start_a_bridge() {
+    let mut s = Service::new(None, &TEST_WORKERS).unwrap();
+    let f = Fixture::new();
+    f.cancelled.set(Some(0));
+    assert_eq!(s.handle(&f, request("native")), Err(UNAVAILABLE));
+    assert!(s.grants.is_empty());
+
+    f.cancelled.set(None);
+    let result = issue(&mut s, &f, request("native"));
+    f.cancelled.set(Some(0));
+    assert_eq!(s.socket(&f, open(&result))["close"], 1008);
+    assert!(s.grants.is_empty() && s.peers.is_empty());
 }
 
 #[test]

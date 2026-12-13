@@ -1,6 +1,6 @@
 import { ref } from 'vue';
 import type { Terminal } from '@xterm/xterm';
-type Point = { x: number; y: number };
+import type { InputPoint as Point } from '../input/input-gesture-api';
 
 /** Uses public xterm buffer cells, including wide characters; never reaches into renderer internals. */
 export class TerminalSelection {
@@ -110,9 +110,20 @@ export class TerminalSelection {
 		this.sync();
 	}
 
-	anchor(handle: 'start' | 'end') {
+	dragOrigin(handle: 'start' | 'end') {
 		this.#capture();
-		return handle === 'start' ? this.#base?.end : this.#base?.start;
+		const t = this.getTerminal();
+		const rect = t?.element?.querySelector('.xterm-screen')?.getBoundingClientRect();
+		if (!this.#base || !t || !rect) return;
+		// Anchor the drag to the selected cell, not to the user's contact below it.
+		const index = handle === 'start' ? this.#base.start : this.#base.end - 1;
+		return {
+			anchor: handle === 'start' ? this.#base.end : this.#base.start,
+			point: {
+				x: rect.left + (((index % t.cols) + 0.5) * rect.width) / t.cols,
+				y: rect.top + ((Math.floor(index / t.cols) - t.buffer.active.viewportY + 0.5) * rect.height) / t.rows,
+			},
+		};
 	}
 
 	all() {

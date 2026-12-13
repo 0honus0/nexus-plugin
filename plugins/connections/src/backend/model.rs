@@ -61,27 +61,48 @@ pub struct Profile {
     pub kind: Kind,
     pub host: String,
     pub port: u16,
+    // The key is required even when its value is null.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     pub credential_id: Option<String>,
-    #[serde(default)]
     pub username: String,
-    #[serde(default)]
     pub domain: String,
-    #[serde(default)]
     pub notes: String,
-    #[serde(default)]
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<Route>,
 }
 
 impl Profile {
-    pub fn parse(input: Value) -> Result<Self, Problem> {
-        if !input.is_object() || input.get("route").is_some_and(Value::is_null) {
+    pub fn parse(mut input: Value) -> Result<Self, Problem> {
+        let fields = input.as_object_mut().ok_or(BAD)?;
+        if fields.get("route").is_some_and(Value::is_null) {
             return Err(BAD);
         }
+        // Defaults apply to submitted drafts only, never to stored records.
+        fields.entry("credentialId").or_insert(Value::Null);
+        for key in ["username", "domain", "notes"] {
+            fields
+                .entry(key)
+                .or_insert_with(|| Value::String(String::new()));
+        }
+        fields
+            .entry("tags")
+            .or_insert_with(|| Value::Array(Vec::new()));
         let mut p: Self = serde_json::from_value(input).map_err(|_| BAD)?;
         for field in [&mut p.name, &mut p.host, &mut p.username, &mut p.domain] {
             *field = field.trim().to_owned();
+        }
+        // Desktop tests, TLS names and clients all consume the host separately from the port.
+        if p.kind != Kind::Ssh && p.host.contains(['[', ']']) {
+            let ip = p
+                .host
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .ok_or(BAD)?;
+            p.host = ip
+                .parse::<std::net::Ipv6Addr>()
+                .map_err(|_| BAD)?
+                .to_string();
         }
         if p.name.is_empty()
             || !within(&p.name, 120)

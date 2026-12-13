@@ -54,7 +54,12 @@ try {
 	const fixture = JSON.parse(line);
 	const origin = await host.start();
 	browser = await chromium.launch();
-	const page = await browser.newPage({ baseURL: origin, locale: 'en-US', viewport: { width: 1440, height: 900 } });
+	const page = await browser.newPage({
+		baseURL: origin,
+		hasTouch: true,
+		locale: 'en-US',
+		viewport: { width: 1440, height: 900 },
+	});
 	page.setDefaultTimeout(15_000);
 	const errors = [];
 	page.on('pageerror', (error) => errors.push(error.message));
@@ -75,7 +80,7 @@ try {
 		version: workspace.versions[0].package.version,
 	});
 	assert.deepEqual(plan.blockers, []);
-	const operation = await request(market + '/manager/install', { plan });
+	const operation = await request(market + '/manager/install', { target: plan.target, revision: plan.revision });
 	await expect
 		.poll(
 			async () => {
@@ -99,41 +104,411 @@ try {
 		},
 	});
 
+	await request(plugin('connections') + '/connections', {
+		connection: { type: 'ssh', name: 'Without key', host: fixture.host, port: fixture.port, credentialId: null },
+	});
+
 	async function open(title) {
 		await page.goto('/');
 		await page.locator('.desktop-cover:not([aria-busy="true"])').filter({ hasText: title }).first().click();
 		await page.getByText('Local Fixture', { exact: true }).first().click();
 	}
 
-	await open('Remote Terminal');
-	await expect(page.locator('.fingerprint-rows code')).toHaveAttribute('aria-label', fixture.fingerprint);
-	await page.getByRole('button', { name: 'Trust and connect' }).click();
-	await expect(page.locator('.xterm-rows')).toContainText('fixture$');
-	await page.locator('.xterm-screen').click();
-	await page.keyboard.type('EchoTest123');
-	await expect(page.locator('.xterm-rows')).toContainText('EchoTest123');
-	console.log('Terminal output and input echo verified');
+	const edit = page.getByRole('dialog', { name: 'Edit connection' });
+	const picker = page.getByRole('dialog', { name: 'Choose a credential' });
 
-	const editor = page.locator('.monaco-editor .view-lines');
+	async function terminalInput() {
+		await open('Remote Terminal');
+		await expect(page.locator('.fingerprint-rows code')).toHaveAttribute('aria-label', fixture.fingerprint);
+		await page.getByRole('button', { name: 'Trust and connect' }).click();
+		await expect(page.locator('.xterm-rows')).toContainText('fixture$');
+		await page.locator('.xterm-screen').click();
+		await page.keyboard.type('EchoTest123');
+		await expect(page.locator('.xterm-rows')).toContainText('EchoTest123');
+		console.log('Terminal output and input echo verified');
 
-	async function openFile(text) {
-		await open('File Manager');
-		await page.getByText('readme.txt', { exact: true }).first().dblclick();
-		await expect(editor).toContainText(text, { timeout: 15_000 });
+		// Exercise the actual xterm provider without opening an external site.
+		const link = base + '/test';
+		artifacts.set('/test', 'local terminal link');
+		await page.keyboard.type(' ' + link + ' ');
+		const row = page.locator('.xterm-rows > div').filter({ hasText: link }).first();
+		await expect(row).toBeVisible();
+		const point = await row.evaluate((el) => {
+			const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+			let node;
+			while ((node = walker.nextNode())) {
+				const index = node.data.indexOf('http://');
+				if (index < 0) continue;
+				const range = document.createRange();
+				range.setStart(node, index + 2);
+				range.setEnd(node, index + 3);
+				const box = range.getBoundingClientRect();
+				return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+			}
+		});
+		assert.ok(point);
+		const opened = [];
+		page.context().on('page', (tab) => opened.push(tab));
+		for (const pointer of [page.mouse, page.touchscreen]) {
+			const destination = page.context().waitForEvent('page', { timeout: 5000 });
+			await (pointer === page.mouse
+				? page.mouse.click(point.x, point.y)
+				: page.touchscreen.tap(point.x, point.y));
+			const tab = await destination;
+			await expect(tab).toHaveURL(link);
+			await expect(tab.locator('body')).toContainText('local terminal link');
+			await tab.close();
+		}
+		await page.touchscreen.tap(point.x - 110, point.y);
+		console.log('Terminal mouse and touch links verified');
+
+		await page.keyboard.press('Control+f');
+		const query = page.locator('.workspace-terminal-search input');
+		const textarea = page.locator('.workspace-terminal .xterm-helper-textarea');
+		await expect(query).toBeFocused();
+		await expect(textarea).toBeDisabled();
+		await query.fill('EchoTest');
+		await page.locator('.xterm-screen').click();
+		await page.keyboard.type('OnlyInSearch');
+		await expect(query).toHaveValue('EchoTestOnlyInSearch');
+		await query.press('Escape');
+		await expect(textarea).toBeFocused();
+		await page.keyboard.type('BackInShell');
+		await expect(page.locator('.xterm-rows')).toContainText('BackInShell');
+		await expect(page.locator('.xterm-rows')).not.toContainText('OnlyInSearch');
+		assert.equal(opened.length, 2);
+		console.log('Terminal search isolates input until explicitly closed');
+
+		// The loopback PTY echoes the escape sequence into xterm. Dismiss the
+		// request without granting clipboard permissions to this context.
+		await page.keyboard.insertText('\x1b]52;c;TmV4dXM=\x07');
+		await page.getByRole('button', { name: 'Review copy request' }).click();
+		const copyRequest = page.getByRole('dialog', { name: 'Copy remote text to your clipboard?' });
+		await expect(copyRequest.locator('.workspace-copy-source')).toContainText('Local Fixture');
+		await expect(copyRequest.locator('.workspace-copy-preview')).toHaveText('Nexus');
+		await copyRequest.getByRole('button', { name: 'Cancel', exact: true }).last().click();
+		await expect(copyRequest).toHaveCount(0);
+		await expect(page.locator('.workspace-copy-request')).toHaveCount(0);
+		console.log('OSC 52 source, preview and cancellation verified');
 	}
 
-	await openFile('Nexus');
-	await editor.click();
-	await page.keyboard.press('Control+a');
-	await page.keyboard.type('Nexus Playground');
-	const saved = page.waitForResponse(
-		(response) => response.request().method() !== 'GET' && new URL(response.url()).pathname.endsWith('/file'),
-	);
-	await page.keyboard.press('Control+s');
-	assert.equal((await saved).status(), 204);
-	await openFile('Nexus Playground');
+	async function terminalSessions() {
+		// A single desktop window owns independent terminals. The fixture echoes bytes
+		// verbatim, so the rendered rows are an end-to-end check of the active PTY.
+		const region = page.getByRole('region', { name: 'Remote Terminal', exact: true });
+		const current = region.locator('.workspace-tab-panel[data-state="active"]');
+		const tabs = region.getByRole('tab');
+		const newTab = region.getByRole('button', { name: 'New session', exact: true });
+		await newTab.click();
+		await page.getByText('Without key', { exact: true }).filter({ visible: true }).click();
+		await expect(edit).toBeVisible();
+		await expect(page.locator('.application-window:visible')).toHaveCount(1);
+		await edit.getByRole('button', { name: 'Find or create a credential' }).click();
+		await expect(picker).toBeVisible();
+		await picker.getByRole('button', { name: 'Cancel', exact: true }).click();
+		await expect(picker).toHaveCount(0);
+		await expect(edit.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Without key');
+		await edit.getByRole('button', { name: 'Cancel', exact: true }).click();
+		await expect(edit).toHaveCount(0);
+		await expect(page.getByText('Without key', { exact: true })).toBeVisible();
+		await expect(region.locator('.workspace-tab-panel')).toHaveCount(1);
+		console.log('Missing credential opens a single editor; cancel returns to the source');
+
+		for (const mark of ['SecondTab', 'ThirdTab']) {
+			if (mark === 'ThirdTab') await newTab.click();
+			await page.getByText('Local Fixture', { exact: true }).filter({ visible: true }).last().click();
+			await expect(current.locator('.xterm-rows')).toContainText('fixture$');
+			await current.locator('.xterm-screen').click();
+			await page.keyboard.type(mark);
+			await expect(current.locator('.xterm-rows')).toContainText(mark);
+			await expect(current.locator('.xterm-rows')).not.toContainText('BackInShell');
+		}
+		await expect(tabs).toHaveCount(3);
+		const labels = await tabs.allInnerTexts();
+		assert.equal(new Set(labels).size, 3);
+		for (const [index, text] of [
+			[0, 'BackInShell'],
+			[2, 'ThirdTab'],
+			[1, 'SecondTab'],
+		]) {
+			await tabs.nth(index).click();
+			await expect(current.locator('.xterm-rows')).toContainText(text);
+		}
+		await region.getByRole('button', { name: 'Close tab ' + labels[1], exact: true }).click();
+		await expect(tabs).toHaveCount(2);
+		await expect(tabs.nth(1)).toHaveText(labels[2]);
+		await expect(current.locator('.xterm-rows')).toContainText('ThirdTab');
+		await region.getByRole('button', { name: 'Minimize', exact: true }).click();
+		await expect(region).toBeHidden();
+		await page.getByRole('button', { name: 'Remote Terminal', exact: true }).first().click();
+		await expect(current.locator('.xterm-rows')).toContainText('ThirdTab');
+		await region.getByRole('button', { name: 'Close application', exact: true }).click();
+		await expect(region).toHaveCount(0);
+		console.log('Three same-name sessions, independent input, recent tab selection and minimize/restore verified');
+	}
+
+	async function fileEditing() {
+		const editor = page.locator('.monaco-editor .view-lines');
+
+		async function openFile(text) {
+			await open('File Manager');
+			await page.getByText('readme.txt', { exact: true }).first().dblclick();
+			await expect(editor).toContainText(text, { timeout: 15_000 });
+		}
+
+		await page.locator('.desktop-cover').filter({ hasText: 'File Manager' }).first().click();
+		await page.getByText('Without key', { exact: true }).first().click();
+		await expect(edit).toBeVisible();
+		await expect(page.locator('.application-window:visible')).toHaveCount(1);
+		await edit.getByRole('button', { name: 'Cancel', exact: true }).click();
+		await expect(edit).toHaveCount(0);
+		await expect(page.locator('.file-manager-app')).toBeVisible();
+		await page.getByText('Without key', { exact: true }).first().click();
+		await edit.getByRole('button', { name: 'Find or create a credential' }).click();
+		await picker.getByRole('button', { name: /Fixture/ }).click();
+		await edit.getByRole('button', { name: 'Save', exact: true }).click();
+		await expect(edit).toHaveCount(0);
+		const trust = page.getByRole('button', { name: 'Trust and connect', exact: true });
+		const readme = page.getByText('readme.txt', { exact: true }).first();
+		await expect(trust.or(readme).first()).toBeVisible();
+		if (await trust.isVisible()) {
+			await expect(page.locator('.fingerprint-rows code')).toHaveAttribute('aria-label', fixture.fingerprint);
+			await trust.click();
+		}
+		await expect(readme).toBeVisible();
+		await expect(page.locator('.application-window:visible')).toHaveCount(1);
+		console.log('Credential selection, save and automatic SFTP continuation verified');
+		await openFile('Nexus');
+		await expect(page.locator('.file-preview__save')).toBeDisabled();
+		await expect(page.locator('.file-preview__encoding')).toBeVisible();
+		await expect(
+			page.locator('.file-preview__file-action').and(page.getByRole('button', { name: 'Download' })),
+		).toBeVisible();
+		await editor.click();
+		await page.keyboard.press('Control+a');
+		await page.keyboard.type('Nexus Playground');
+		await expect(page.locator('.file-preview__save')).toBeEnabled();
+		// Closing the source must focus the dirty preview and keep its SFTP session alive.
+		const sourceWindow = page.locator('.application-window').filter({ has: page.locator('.file-manager-app') });
+		const preview = page.locator('.application-window').filter({ has: editor });
+		await sourceWindow.getByRole('button', { name: 'Close application', exact: true }).press('Enter');
+		await expect(preview).toHaveClass(/is-focused/);
+		await expect(sourceWindow).toBeVisible();
+		await editor.click();
+		const saved = page.waitForResponse(
+			(response) => response.request().method() !== 'GET' && new URL(response.url()).pathname.endsWith('/file'),
+		);
+		await page.keyboard.press('Control+s');
+		assert.equal((await saved).status(), 204);
+		await openFile('Nexus Playground');
+		console.log('SFTP list, preview, edit, save and reopen verified');
+	}
+
+	async function mobileTerminal() {
+		// Keep mobile independent of the desktop's windows and local layout.
+		await page.request
+			.patch(plugin('settings') + '/preferences', { data: { theme: 'dark', locale: 'en', motionEffects: false } })
+			.then((r) => assert.ok(r.ok()));
+		const mobile = await browser.newPage({
+			baseURL: origin,
+			locale: 'en-US',
+			hasTouch: true,
+			isMobile: true,
+			viewport: { width: 390, height: 844 },
+			storageState: await page.context().storageState(),
+		});
+		mobile.setDefaultTimeout(10_000);
+		mobile.on('pageerror', (e) => errors.push(e.message));
+		const fileCalls = [];
+		const sent = [];
+		mobile.on('request', (r) => {
+			const path = decodeURIComponent(new URL(r.url()).pathname);
+			if (path.includes('/file-manager/sessions/')) fileCalls.push(path.split('/').at(-1));
+		});
+		mobile.on('websocket', (socket) => {
+			if (!new URL(socket.url()).pathname.endsWith('/terminal')) return;
+			socket.on('framesent', ({ payload }) => {
+				if (typeof payload !== 'string') return;
+				const frame = JSON.parse(payload);
+				if (frame.type === 'input') sent.push(frame.data);
+			});
+		});
+		await mobile.goto('/');
+		await expect(mobile.locator('html')).toHaveAttribute('data-ui-mode', 'dark');
+		await expect(mobile.locator('.dock-region')).toBeAttached();
+		await mobile.getByRole('button', { name: 'Remote Terminal', exact: true }).first().tap();
+		await mobile.getByText('Local Fixture', { exact: true }).first().tap();
+		const screen = mobile.locator('.xterm-screen:visible');
+		const output = mobile.locator('.xterm-rows:visible');
+		await expect(output).toContainText('fixture$');
+		const title = mobile.locator('.application-window__titlebar:visible');
+		const tools = mobile.locator('.workspace-navigation:visible');
+		const fileButton = tools.getByRole('button', { name: 'Files', exact: true });
+		for (const width of [320, 390, 639, 640, 699, 700, 390]) {
+			await mobile.setViewportSize({ width, height: width >= 640 ? 390 : 780 });
+			await expect(title.getByRole('button', { name: 'Minimize', exact: true })).toBeVisible();
+			await expect(title.getByRole('button', { name: 'Close application', exact: true })).toBeVisible();
+			if (width < 640) {
+				await expect(title.getByRole('button', { name: 'Maximize', exact: true })).toHaveCount(0);
+				await expect(title.getByRole('button', { name: 'New session' })).toBeVisible();
+				await expect(fileButton).toBeVisible();
+				await expect(tools.getByRole('button', { name: 'New session' })).toHaveCount(0);
+				assert.ok(await title.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+			}
+		}
+		assert.deepEqual(fileCalls, []);
+		const touch = await mobile.context().newCDPSession(mobile);
+		const bounds = await screen.boundingBox();
+		assert.ok(bounds);
+		const x = bounds.x + bounds.width / 2,
+			y = bounds.y + bounds.height / 2;
+		for (const [type, offset] of [
+			['touchStart', 0],
+			['touchMove', -16],
+			['touchMove', -80],
+			['touchEnd', 0],
+		]) {
+			await touch.send('Input.dispatchTouchEvent', {
+				type,
+				touchPoints: type === 'touchEnd' ? [] : [{ x, y: y + offset }],
+			});
+		}
+		const input = mobile.locator('.xterm-helper-textarea:visible');
+		await expect(input).not.toBeFocused();
+
+		const fontSize = () => output.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+
+		const initialSize = await fontSize();
+		// Consecutive wheel events must not keep cancelling the pending fit.
+		const sizes = await screen.evaluate(async (el) => {
+			const rendered = [];
+			for (const deltaY of [-72, -72, 72, 72]) {
+				el.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY, bubbles: true, cancelable: true }));
+				await new Promise(requestAnimationFrame);
+				rendered.push(parseFloat(getComputedStyle(el.querySelector('.xterm-rows')).fontSize));
+			}
+			return rendered;
+		});
+		assert.deepEqual(sizes, [initialSize + 1, initialSize + 2, initialSize + 1, initialSize]);
+
+		async function pinch(start, end) {
+			for (const distance of [start, (start + end) / 2, end, 0]) {
+				await touch.send('Input.dispatchTouchEvent', {
+					type: !distance ? 'touchEnd' : distance === start ? 'touchStart' : 'touchMove',
+					touchPoints: distance
+						? [
+								{ x: x - distance, y, id: 0 },
+								{ x: x + distance, y, id: 1 },
+							]
+						: [],
+				});
+			}
+		}
+
+		await pinch(48, 72);
+		await expect.poll(fontSize).toBeGreaterThan(initialSize);
+		await expect(input).not.toBeFocused();
+		await screen.tap();
+		await expect(input).toBeFocused();
+		await pinch(72, 48);
+		await touch.detach();
+		await expect.poll(fontSize).toBe(initialSize);
+		await expect(input).toBeFocused();
+		await mobile.keyboard.type('Touch123');
+		await expect(output).toContainText('Touch123');
+		assert.ok(sent.join('').includes('Touch123'));
+
+		// With resizes-content the system keyboard shrinks both viewports.
+		// It must neither open nor collapse the user's two-row keyboard.
+		const keyboard = tools.getByRole('button', { name: 'Keyboard', exact: true });
+		const keys = mobile.locator('.workspace-keyboard:visible');
+		const fn = keys.locator('[data-key="fn"]');
+		await mobile.setViewportSize({ width: 390, height: 461 });
+		await expect(keyboard).toBeVisible();
+		await expect(keys).toHaveCount(0);
+		await keyboard.tap();
+		await expect(input).toBeFocused();
+		await expect(keys.getByRole('button', { name: 'Home', exact: true })).toBeVisible();
+		await expect(keys.locator('.workspace-keyboard-row')).toHaveCount(2);
+		const height = await keys.evaluate((el) => el.offsetHeight);
+		await fn.tap();
+		for (const h of [780, 461]) {
+			await mobile.setViewportSize({ width: 390, height: h });
+			await expect(keyboard).toBeVisible();
+			await expect(keys.locator('[data-key="f12"]')).toBeVisible();
+			assert.equal(await keys.evaluate((el) => el.offsetHeight), height);
+		}
+		await fn.tap();
+		await keys.getByRole('button', { name: 'Tab', exact: true }).tap();
+		await expect.poll(() => sent.join('').split('\t').length).toBe(2);
+		await keyboard.tap();
+		await expect(keys).toHaveCount(0);
+		await mobile.setViewportSize({ width: 390, height: 780 });
+		await expect(keys).toHaveCount(0);
+		await tools.getByRole('button', { name: 'Find in terminal' }).tap();
+		const search = mobile.locator('.workspace-terminal-search input');
+		await expect(search).toBeFocused();
+		await search.fill('NotForTheShell');
+		await expect(input).toBeDisabled();
+		await mobile.getByRole('button', { name: 'Close terminal search' }).tap();
+		await expect(search).toBeHidden();
+		await fileButton.tap();
+		const files = mobile.getByRole('dialog', { name: 'Files', exact: true });
+		await expect(files.getByText('readme.txt', { exact: true })).toBeVisible();
+		assert.ok(fileCalls.includes('directory'));
+		const loads = fileCalls.filter((k) => k === 'directory').length;
+		await files.getByRole('button', { name: 'Select files', exact: true }).tap();
+		for (const name of ['目录', 'readme.txt']) await files.getByRole('button', { name, exact: true }).tap();
+		const selected = files.locator('.workspace-file-selection');
+		await expect(selected.getByRole('status')).toHaveText('2 selected');
+		await selected.getByRole('button', { name: 'Delete', exact: true }).tap();
+		const review = mobile.locator('.file-remove-review');
+		await review.locator('summary').tap();
+		await expect(review.locator('li')).toHaveCount(2);
+		for (const name of ['/目录', '/readme.txt'])
+			await expect(review.getByText(name, { exact: true })).toBeVisible();
+		await mobile
+			.getByRole('dialog')
+			.filter({ has: review })
+			.getByRole('button', { name: 'Cancel', exact: true })
+			.tap();
+		await expect(review).toHaveCount(0);
+		await expect(selected.getByRole('status')).toHaveText('2 selected');
+		await selected.getByRole('button', { name: 'Finish selecting files' }).tap();
+		await expect(selected).toHaveCount(0);
+		console.log('Mobile multi-select, delete review and cancellation verified');
+		await files.getByRole('button', { name: 'Close', exact: true }).first().tap();
+		await expect(files).toHaveCount(0);
+		await fileButton.tap();
+		await expect(files.getByText('readme.txt', { exact: true })).toBeVisible();
+		await files.getByRole('button', { name: 'Close', exact: true }).first().tap();
+		await title.getByRole('button', { name: 'Minimize', exact: true }).tap();
+		await mobile.getByRole('button', { name: 'Remote Terminal', exact: true }).first().tap();
+		await expect(output).toContainText('Touch123');
+		assert.equal(fileCalls.filter((k) => k === 'directory').length, loads);
+		assert.ok(!sent.join('').includes('NotForTheShell'));
+		const tab = title.getByRole('tab', { name: 'Local Fixture' });
+		await tab.click({ button: 'right' });
+		await mobile.getByText('Mark for suspend', { exact: true }).click();
+		await tab.click({ button: 'right' });
+		await expect(mobile.getByText('Unmark suspend', { exact: true })).toBeVisible();
+		await mobile.keyboard.press('Escape');
+		await title.getByRole('button', { name: 'Close tab Local Fixture', exact: true }).tap();
+		await mobile.getByRole('button', { name: 'Resume · Local Fixture', exact: true }).tap();
+		await expect(output).toContainText('Touch123');
+		await screen.tap();
+		await mobile.keyboard.type('Resumed');
+		await expect(output).toContainText('Resumed');
+		console.log('Mobile auxiliary key, input focus and suspend/resume with retained output verified');
+		await mobile.close();
+		console.log('Mobile dark mode, title controls, swipe, input, search, lazy SFTP and task restore verified');
+	}
+
+	await terminalInput();
+	await terminalSessions();
+	await fileEditing();
+	await mobileTerminal();
 	assert.deepEqual(errors, []);
-	console.log('SFTP list, preview, edit, save and reopen verified');
 } finally {
 	peer?.kill();
 	repository.close();

@@ -45,6 +45,7 @@ struct Fixture {
     next: Cell<u32>,
     attempts: RefCell<Vec<Value>>,
     cancelled: Cell<bool>,
+    cancel_after_checks: Cell<Option<usize>>,
     cancel_at: Cell<Option<(&'static str, usize)>>,
     waiting: Cell<usize>,
     polls: Cell<usize>,
@@ -88,7 +89,16 @@ impl Host for Fixture {
     }
     fn invoke(&self, method: &CStr, request: Value) -> Result<Value, Problem> {
         match method.to_bytes() {
-            b"request.cancelled" => Ok(json!({"cancelled":self.cancelled.get()})),
+            b"request.cancelled" => {
+                if let Some(remaining) = self.cancel_after_checks.get() {
+                    if remaining == 0 {
+                        self.cancelled.set(true);
+                    } else {
+                        self.cancel_after_checks.set(Some(remaining - 1));
+                    }
+                }
+                Ok(json!({"cancelled":self.cancelled.get()}))
+            }
             b"storage.delete" => {
                 self.data
                     .borrow_mut()
@@ -270,6 +280,31 @@ impl Fixture {
     }
     fn last(&self) -> Value {
         self.attempts.borrow().last().unwrap().clone()
+    }
+}
+
+#[test]
+fn defaults_apply_to_submitted_profiles_only() {
+    let f = Fixture::default();
+    let id = f.create(json!({"type":"ssh","host":"server.test","name":"server","port":22}));
+    let saved = rpc(&f, "get", json!({"id":id})).unwrap().1;
+    assert!(saved.get("route").is_none());
+    for (field, default) in [
+        ("credentialId", Value::Null),
+        ("username", json!("")),
+        ("domain", json!("")),
+        ("notes", json!("")),
+        ("tags", json!([])),
+    ] {
+        let mut incomplete = saved.clone();
+        assert_eq!(
+            incomplete.as_object_mut().unwrap().remove(field),
+            Some(default)
+        );
+        assert!(
+            serde_json::from_value::<Connection>(incomplete).is_err(),
+            "{field}"
+        );
     }
 }
 
@@ -528,6 +563,55 @@ fn desktop_connection_uses_only_loopback_fixture() {
 }
 
 #[test]
+fn desktop_ipv6_test_and_saved_address_match() {
+    let f = Fixture::default();
+    for protocol in ["rdp", "vnc"] {
+        // Address normalization must also be tested on hosts without an IPv6 loopback.
+        let socket = TcpListener::bind("[::1]:0").ok();
+        let port = socket
+            .as_ref()
+            .map_or(5900, |s| s.local_addr().unwrap().port());
+        let draft = json!({"name":"local","host":"[::1]","type":protocol,"port":port});
+        let id = f.create(draft.clone());
+        let saved = rpc(&f, "get", json!({"id":id})).unwrap().1;
+        assert_eq!(saved["host"], "::1");
+        if socket.is_some() {
+            assert_eq!(f.test(json!({"connection":draft}))["ok"], true);
+            std::net::TcpStream::connect((saved["host"].as_str().unwrap(), port)).unwrap();
+        }
+        let mut invalid = draft;
+        for host in ["[localhost]", "[::1]:5900", "[::1", "::1]"] {
+            invalid["host"] = json!(host);
+            assert!(matches!(Profile::parse(invalid.clone()), Err(BAD)));
+        }
+    }
+}
+
+#[test]
+fn desktop_cancellation_stops_at_lookup_and_connect_boundaries() {
+    for checks in 0..=2 {
+        let f = Fixture::default();
+        f.cancel_after_checks.set(Some(checks));
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let result = f.test(
+            json!({"connection":{"name":"local","host":"127.0.0.1","type":"vnc","port":port}}),
+        );
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["issue"]["code"], "CONNECTIONS_OPERATION_CANCELLED");
+        if checks < 2 {
+            assert_eq!(
+                socket.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        } else {
+            socket.accept().unwrap();
+        }
+    }
+}
+
+#[test]
 fn large_catalog_stream_is_an_immutable_public_snapshot() {
     let f = Fixture::default();
     let mut db = Database::default();
@@ -705,6 +789,21 @@ fn cancelling_a_handshake_closes_the_current_owner_only() {
     f.cancelled.set(true);
     let (_, problem) = rpc(&f, "dial", json!({"id":id})).unwrap();
     assert_eq!(problem["code"], "SSH_OPERATION_CANCELLED");
+    assert!(f.attempts.borrow().is_empty());
+}
+
+#[test]
+fn missing_target_credential_stops_before_opening_a_jump() {
+    let f = Fixture::default();
+    let jump = f.create(conn("jump.test"));
+    let mut target = conn("server.test");
+    target["route"] = json!({"kind":"jump","connectionIds":[jump]});
+    target["credentialId"] = Value::Null;
+    let id = f.create(target);
+    let (status, issue) = rpc(&f, "dial", json!({"id":id})).unwrap();
+    assert_eq!(status, 409);
+    assert_eq!(issue["code"], "CONNECTIONS_CREDENTIAL_REQUIRED");
+    assert_eq!(issue["stage"], "target");
     assert!(f.attempts.borrow().is_empty());
 }
 

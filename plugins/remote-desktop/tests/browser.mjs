@@ -9,7 +9,7 @@ import { createSecureContext, TLSSocket } from 'node:tls';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 import manifest from '../package.json' with { type: 'json' };
 
 // Use only the freshly packaged catalog and local protocol fixtures. No external desktops.
@@ -212,7 +212,7 @@ try {
 		version: manifest.version,
 	});
 	assert.deepEqual(plan.blockers, []);
-	const op = await request(m + '/manager/install', { plan });
+	const op = await request(m + '/manager/install', { target: plan.target, revision: plan.revision });
 	for (let i = 0; i < 120; i++) {
 		const record = await request(m + '/manager/operations/' + op.id);
 		if (record.state === 'succeeded') break;
@@ -233,6 +233,15 @@ try {
 			host: '127.0.0.1',
 			port: fullSession ? 33389 : rdp.address().port,
 			credentialId: login.id,
+		},
+	});
+	await request(plugin('connections') + '/connections', {
+		connection: {
+			type: 'rdp',
+			name: 'Missing login',
+			host: '127.0.0.1',
+			port: rdp.address().port,
+			credentialId: null,
 		},
 	});
 	assert.deepEqual(await request(plugin('remote-desktop') + '/modes'), { guacamole: true });
@@ -259,7 +268,23 @@ try {
 	await page.reload();
 	await page.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().click();
 	await page.getByRole('button', { name: 'Native', exact: true }).click();
-	await page.locator('[data-protocol=rdp]').first().click();
+	await page.setViewportSize({ width: 320, height: 740 });
+	const missing = page.locator('[data-protocol=rdp]').filter({ hasText: 'Missing login' });
+	await missing.click();
+	const edit = page.getByRole('dialog', { name: 'Edit connection' });
+	await expect(edit).toBeVisible();
+	await expect(page.locator('.application-window:visible')).toHaveCount(1);
+	await edit.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(edit).toHaveCount(0);
+	await expect(missing).toBeVisible();
+	await page.locator('[data-protocol=rdp]').filter({ hasText: 'Local RDP' }).click();
+	const trust = page.getByRole('button', { name: 'Trust once', exact: true });
+	await expect(trust).toBeVisible();
+	const certificate = page.getByRole('dialog').filter({ has: trust });
+	await expect.poll(() => certificate.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+	await expect(trust).toBeInViewport();
+	console.log('Compact credential repair cancellation and certificate actions verified');
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.getByRole('button', { name: 'Trust once' }).click();
 	if (fullSession) {
 		const screen = page.locator('.remote-desktop-viewport:not([data-setup]) canvas').first();

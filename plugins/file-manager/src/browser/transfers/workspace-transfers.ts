@@ -9,7 +9,8 @@ import {
 	type TransferTask,
 } from '../../shared/workspace-transfer-types';
 import { describeWorkspaceError } from '../../../../../shared/browser/workspace/workspace-error.js';
-import { WorkspaceClient } from '../workspace-client';
+import type { WorkspaceFilesState } from '../files/workspace-files-state';
+import { FileClient } from '../file-client';
 import { workspaceUuid } from '../workspace-uuid';
 import { groupTransferTasks } from './transfer-presentation';
 import { ArchiveDownloadTicketSchema, FolderUploadConflictsSchema } from '../../shared/workspace-transfer-http-types';
@@ -52,7 +53,7 @@ export class WorkspaceTransfers {
 	);
 	readonly #lifetime = new AbortController();
 	readonly #signal: AbortSignal;
-	readonly #client: WorkspaceClient;
+	readonly #client: FileClient;
 	readonly #uploads = new PQueue({ concurrency: 3 });
 	readonly #retryFiles = new Map<string, { file: File; directory: string }>();
 	readonly #uploadOutcomes = new Map<string, UploadOutcome>();
@@ -63,25 +64,26 @@ export class WorkspaceTransfers {
 	readonly #prompts = shallowRef<UploadConflict[]>([]);
 	readonly uploadConflicts = computed(() => this.#prompts.value);
 	readonly #log: PluginContextApi['app']['log'];
-	readonly #directoriesChanged: (sessionIds?: readonly string[]) => void;
+	readonly #pendingCuts = new Map<string, string>();
+	#snapshot: TransferTask[] = [];
 	#hasSnapshot = false;
 	#needsDirectorySync = false;
 
 	constructor(
 		ctx: PluginContextApi,
 		viewSignal: AbortSignal,
-		directoriesChanged: (sessionIds?: readonly string[]) => void,
-		private readonly sessions: () => readonly FileSessionInfo[] = () => [],
+		private readonly files: WorkspaceFilesState,
 	) {
 		this.#signal = AbortSignal.any([ctx.signal, viewSignal, this.#lifetime.signal]);
 		this.#signal.throwIfAborted();
-		this.#client = new WorkspaceClient(ctx, this.#signal);
+		this.#client = new FileClient(ctx, this.#signal);
 		this.#log = ctx.app.log;
-		this.#directoriesChanged = directoriesChanged;
 		this.#signal.addEventListener(
 			'abort',
 			() => {
 				this.connected.value = false;
+				this.#snapshot = [];
+				this.#pendingCuts.clear();
 				this.#retryFiles.clear();
 				this.#uploadOutcomes.clear();
 				this.#uploadTreePaths.clear();
@@ -91,7 +93,7 @@ export class WorkspaceTransfers {
 				if (pending.length && !ctx.signal.aborted)
 					void this.#cancelBackend(
 						pending.map(({ id }) => id),
-						new WorkspaceClient(ctx, ctx.signal),
+						new FileClient(ctx, ctx.signal),
 					).catch(() => {});
 				// Let each queued upload observe its signal and settle. PQueue.clear() drops its abort listener.
 			},
@@ -106,6 +108,7 @@ export class WorkspaceTransfers {
 			},
 
 			onDisconnected: () => {
+				this.#snapshot = [];
 				this.connected.value = false;
 				this.#needsDirectorySync = true;
 				for (const [id, outcome] of this.#uploadOutcomes) this.#settleUpload(id, outcome);
@@ -118,6 +121,8 @@ export class WorkspaceTransfers {
 	readonly dispose = () => this.#lifetime.abort();
 
 	#forget(id: string): void {
+		this.#controllers.get(id)?.abort();
+		this.#pendingCuts.delete(id);
 		this.#retryFiles.delete(id);
 		this.#uploadOutcomes.delete(id);
 		this.#uploadTreePaths.delete(id);
@@ -135,11 +140,24 @@ export class WorkspaceTransfers {
 		this.open.value = true;
 	}
 
+	trackCut(task: TransferTask, generation: string) {
+		if (this.#signal.aborted || this.files.clipboard.value?.generation !== generation) return;
+		// A short move can finish over the socket before HTTP confirms acceptance.
+		const current = this.tasks.value.find((item) => item.id === task.id) ?? task;
+		if (current.state === 'completed') this.files.consumed(generation);
+		else if (!isTransferFinished(current.state)) this.#pendingCuts.set(task.id, generation);
+	}
+
 	#receive(data: string): void {
 		if (this.#signal.aborted) return;
 		try {
 			const value = TransferEventSchema.parse(JSON.parse(data));
 			if (value.type === 'snapshot') {
+				// Keep the previous history and local retry files until all pages arrive.
+				for (const task of value.tasks) this.#snapshot.push(task);
+				if (value.more) return;
+				value.tasks = this.#snapshot;
+				this.#snapshot = [];
 				const incoming = new Set(value.tasks.map((task) => task.id));
 				for (const id of this.#backendIds) if (!incoming.has(id)) this.#forget(id);
 				const local = this.tasks.value.filter(
@@ -148,7 +166,7 @@ export class WorkspaceTransfers {
 				this.#backendIds.clear();
 				for (const task of value.tasks) this.#backendIds.add(task.id);
 				this.tasks.value = [...value.tasks, ...local];
-				if (this.#hasSnapshot || this.#needsDirectorySync) this.#directoriesChanged();
+				if (this.#hasSnapshot || this.#needsDirectorySync) this.files.changed();
 				this.#hasSnapshot = true;
 				this.#needsDirectorySync = false;
 			} else {
@@ -178,11 +196,16 @@ export class WorkspaceTransfers {
 					}
 					this.tasks.value = [...current.values()];
 				}
-				if (value.directorySessions.length) this.#directoriesChanged(value.directorySessions);
+				if (value.directorySessions.length) this.files.changed(value.directorySessions);
 			}
 			for (const task of value.tasks) {
 				if (!isTransferFinished(task.state)) continue;
+				// Another window may have canceled an upload while this one awaits a conflict decision.
+				this.#controllers.get(task.id)?.abort();
 				this.#uploadOutcomes.delete(task.id);
+				const generation = this.#pendingCuts.get(task.id);
+				this.#pendingCuts.delete(task.id);
+				if (generation && task.state === 'completed') this.files.consumed(generation);
 				if (this.#completedIds.has(task.id)) continue;
 				this.#completedIds.add(task.id);
 				if (['completed', 'skipped', 'unknown'].includes(task.state)) this.#retryFiles.delete(task.id);
@@ -194,7 +217,7 @@ export class WorkspaceTransfers {
 						userVisible:
 							value.type === 'changed' &&
 							(task.kind === 'compress' || task.kind === 'extract') &&
-							this.sessions().some(({ id }) => task.sessionIds.includes(id)),
+							this.files.sessions.value.some(({ id }) => task.sessionIds.includes(id)),
 					});
 			}
 		} catch (cause) {
@@ -203,7 +226,7 @@ export class WorkspaceTransfers {
 	}
 
 	#sessionIdentity(id: string) {
-		const session = this.sessions().find((item) => item.id === id);
+		const session = this.files.sessions.value.find((item) => item.id === id);
 		return session && { connectionId: session.connectionId, serverIdentity: session.serverIdentity };
 	}
 
@@ -299,7 +322,7 @@ export class WorkspaceTransfers {
 		}
 		if (!this.connected.value && (state === 'completed' || state === 'unknown')) {
 			this.#needsDirectorySync = true;
-			this.#directoriesChanged(task.sessionIds);
+			this.files.changed(task.sessionIds);
 		}
 		if (error) this.#client.report(error);
 	}
@@ -524,7 +547,7 @@ export class WorkspaceTransfers {
 			sessions.find(({ id }) => id === original) ??
 			sessions.find((session) => sameFileSessionIdentity(sessionIdentity, session));
 
-		const current = find(this.sessions());
+		const current = find(this.files.sessions.value);
 		if (current) return current.id;
 		const { items } = await this.#client.request('sessions', 'GET', undefined, FileSessionListSchema);
 		const replacement = find(items);

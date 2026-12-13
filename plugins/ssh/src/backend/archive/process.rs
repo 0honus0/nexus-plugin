@@ -86,7 +86,7 @@ impl Transport {
     async fn close(&mut self) {
         match self {
             Self::Ssh(session) => {
-                let _ = session.close().await;
+                let _ = timeout(Duration::from_secs(1), session.close()).await;
             }
             #[cfg(test)]
             Self::Local(_) => {}
@@ -296,6 +296,21 @@ impl<'a> Process<'a> {
     }
 
     async fn finish(&mut self) -> Result<()> {
+        // Only bound the final acknowledgement. Compression and extraction
+        // can take arbitrarily long before the stage is ready.
+        let wait = if self.progress.release.is_cancelled()
+            && !self.progress.ready.load(Ordering::Acquire)
+        {
+            Duration::from_secs(2)
+        } else {
+            crate::CHANNEL_WAIT
+        };
+        timeout(wait, self.wait_for_exit())
+            .await
+            .unwrap_or(Err(UNKNOWN))
+    }
+
+    async fn wait_for_exit(&mut self) -> Result<()> {
         self.io.eof().await;
         while self.status.is_none() {
             match self.io.wait().await {
@@ -359,13 +374,7 @@ pub(super) async fn run(
     }
     // Closing stdin releases the private stage. A lost channel alone never
     // confirms cleanup or authorizes another extraction.
-    let cleanup = if result.is_err() && progress.release.is_cancelled() {
-        timeout(Duration::from_secs(2), process.finish())
-            .await
-            .unwrap_or(Err(UNKNOWN))
-    } else {
-        process.finish().await
-    };
+    let cleanup = process.finish().await;
     process.io.close().await;
     cleanup?;
     if progress.release.is_cancelled() {
@@ -410,4 +419,26 @@ async fn cancellation_between_password_prompts() {
     .unwrap();
     assert_eq!(result, Err(UNKNOWN));
     process.finish().await.unwrap();
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn released_archive_cannot_wait_forever_for_exit_confirmation() {
+    let temp = tempfile::tempdir().unwrap();
+    let progress = Progress {
+        stage: String::new(),
+        bytes: Default::default(),
+        ready: true.into(),
+        release: Default::default(),
+    };
+    progress.release.cancel();
+    let transport = Endpoint::Local(temp.path().to_owned())
+        .open("exec sleep 60".to_owned(), false)
+        .await
+        .unwrap();
+    let mut process = Process::new(transport, &progress);
+    assert_eq!(
+        timeout(crate::CHANNEL_WAIT * 2, process.finish()).await,
+        Ok(Err(UNKNOWN))
+    );
 }

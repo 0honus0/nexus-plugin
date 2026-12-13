@@ -1,3 +1,5 @@
+import { shallowRef, type Ref } from 'vue';
+import type { PluginWindowApi } from 'nexus-terminal/browser';
 import type { FileManagerFile } from './file-document-types.js';
 import type { editor } from 'monaco-editor/editor/editor.api';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -70,4 +72,55 @@ export class PreviewDocument {
 export function isDirty(document: Pick<PreviewDocument, 'text'>) {
 	const text = document.text;
 	return !!text && (text.draft !== text.original || text.lineEnding !== text.originalLineEnding);
+}
+
+/** One file session may have documents in several independent preview windows. */
+export class PreviewSession {
+	readonly #documents = new Map<PreviewDocument, { view: PluginWindowApi; active: Ref<string | undefined> }>();
+	readonly #readOnly = shallowRef(false);
+
+	constructor(readonly signal: AbortSignal) {
+		signal.throwIfAborted();
+		signal.addEventListener(
+			'abort',
+			() => {
+				this.#readOnly.value = true;
+				this.#documents.clear();
+			},
+			{ once: true },
+		);
+	}
+
+	get readOnly(): boolean {
+		return this.#readOnly.value;
+	}
+
+	track(document: PreviewDocument, view: PluginWindowApi, active: Ref<string | undefined>): () => void {
+		if (!this.signal.aborted) this.#documents.set(document, { view, active });
+		return () => this.#documents.delete(document);
+	}
+
+	canClose(): boolean {
+		for (const [document, { view, active }] of this.#documents) {
+			if (!view.signal.aborted && (document.saving || isDirty(document))) {
+				active.value = document.id;
+				view.focus();
+				return false;
+			}
+		}
+		return !this.readOnly;
+	}
+
+	/** Prevent new edits until the source has closed or its close was vetoed. */
+	pause(attempt: AbortSignal): void {
+		if (attempt.aborted || this.signal.aborted) return;
+		this.#readOnly.value = true;
+		attempt.addEventListener(
+			'abort',
+			() => {
+				this.#readOnly.value = this.signal.aborted;
+			},
+			{ once: true, signal: this.signal },
+		);
+	}
 }

@@ -3,7 +3,7 @@ import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import type { FileSessionInfo } from '../../shared/file-session-types';
 import { RemotePathSchema, type RemoteDirectory } from '../../shared/workspace-file-types';
 import type { FileManagerWindow } from '../file-manager-window';
-import { WorkspaceClient } from '../workspace-client';
+import { FileClient } from '../file-client';
 import { workspaceUuid } from '../workspace-uuid';
 
 export function useSendDirectory(
@@ -12,7 +12,7 @@ export function useSendDirectory(
 	signal: AbortSignal,
 ) {
 	const owner = workspaceUuid();
-	const client = new WorkspaceClient(manager.context, signal);
+	const client = new FileClient(manager.context, signal);
 	const target = shallowRef<{ connectionId: string; path: string }>();
 	const listing = shallowRef<RemoteDirectory>();
 	const waiting = ref(false);

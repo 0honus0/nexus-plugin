@@ -1,6 +1,7 @@
 <script setup lang="ts">
-	import { useWindowSize } from '@vueuse/core';
-	import { Terminal, Home, Pause, Play, ArrowDownUp } from '@lucide/vue';
+	import { keyboardOpenKey, type NavigationItem } from './presentation/presentation-types';
+	import { useEventListener } from '@vueuse/core';
+	import { Pause, Play, ArrowDownUp, History } from '@lucide/vue';
 	import { UiButton, UiDialog, UiField, UiInput } from 'nexus-terminal/browser/ui';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
@@ -19,7 +20,7 @@
 		useTemplateRef,
 		watch,
 	} from 'vue';
-	import { LayoutProfiles } from '../shared/layout-types.js';
+
 	import { workspaceSessionTabsKey } from './workspace-session-tabs-key';
 	import WorkspaceHome from '../../../../shared/browser/connections/ConnectionDirectory.vue';
 	import WorkspaceHostTrust from '../../../../shared/browser/connections/SshHostTrust.vue';
@@ -44,8 +45,7 @@
 	const { component: WorkspaceSessionTabs, preload: preloadTabs } = inject(workspaceSessionTabsKey)!;
 	const fileWindow = shallowRef<FileManagerWindowApi>();
 	provide(workspaceFileWindowKey, fileWindow);
-	const { width: viewportWidth } = useWindowSize();
-	const narrowTransfers = computed(() => viewportWidth.value < LayoutProfiles.wide.minWidth);
+	const compact = computed(() => props.view.state.value.compact);
 	const suspendedOpen = ref(false);
 	const TransferIcon = defineComponent(
 		() => () =>
@@ -64,6 +64,10 @@
 	);
 
 	const {
+		editing,
+		finishEditor,
+		tabLabels,
+		selectRecent,
 		connections,
 		credentials,
 		connectionsLoaded,
@@ -101,6 +105,8 @@
 
 		hasPendingFiles: (id) => fileWindow.value?.hasPendingOperations(id) ?? false,
 
+		prepareFileClose: (id, attempt) => fileWindow.value?.prepareClose(id, attempt) ?? true,
+
 		prepareSuspend: layouts.prepareSuspend,
 	});
 
@@ -116,20 +122,6 @@
 				},
 				{ once: true },
 			);
-		}),
-	);
-
-	onScopeDispose(
-		props.view.registerActions({
-			items: computed(() => [
-				...(!markedSessions.value.length ? [] : [{ id: 'suspended', label: t('sessions'), icon: Pause }]),
-				{ id: 'transfers', label: t('transfers'), icon: TransferIcon },
-			]),
-
-			onSelect(id) {
-				if (id === 'suspended') suspendedOpen.value = true;
-				else fileWindow.value?.toggleTransfers();
-			},
 		}),
 	);
 
@@ -193,7 +185,7 @@
 
 	function prepareSession(): void {
 		const width = root.value?.clientWidth;
-		if (width) void layouts.load(resolveLayoutProfile(width));
+		if (width) void layouts.load(resolveLayoutProfile(width, window.innerHeight));
 		preloadSessionTabs();
 	}
 
@@ -228,60 +220,102 @@
 	);
 
 	const attachment = ref<Record<string, AttachmentStatus>>({});
-	watch([fileWindow, tabIds], ([files, ids], [previousFiles, previousIds]) => {
-		for (const id of previousIds) if (!ids.has(id)) void previousFiles?.closeSession(id);
-		for (const id of Object.keys(attachment.value)) {
-			if (!ids.has(id)) delete attachment.value[id];
+	watch(
+		tabIds,
+		(ids, previous) => {
+			for (const id of previous) {
+				if (ids.has(id)) continue;
+				void fileWindow.value?.closeSession(id);
+				delete attachment.value[id];
+			}
+		},
+		{ flush: 'sync' },
+	);
+
+	function suspendAction(tab: SessionInfo) {
+		return {
+			id: 'suspend',
+			label: t(tab.markedForSuspend ? 'unmarkSuspend' : 'suspend'),
+			icon: tab.markedForSuspend ? Play : Pause,
+			disabled:
+				!!suspending.value ||
+				!!marking.value ||
+				closingWindow.value ||
+				tab.state !== 'attached' ||
+				!tab.attachmentId ||
+				attachment.value[tab.id] !== 'connected' ||
+				tab.terminal !== 'running',
+		};
+	}
+
+	const windowTools = computed<NavigationItem[]>(() => {
+		const items: NavigationItem[] = [];
+		if (fileWindow.value)
+			items.push({
+				id: 'transfers',
+				label: t('transfers'),
+				icon: TransferIcon,
+				active: fileWindow.value.transfersOpen.value,
+
+				run: () => fileWindow.value?.toggleTransfers(),
+			});
+		if (markedSessions.value.length)
+			items.push({
+				id: 'suspended',
+				label: t('sessions'),
+				icon: History,
+
+				run() {
+					suspendedOpen.value = true;
+				},
+			});
+		return items;
+	});
+	const keyboardOpen = ref(false);
+	let layoutWidth = window.innerWidth;
+	let layoutHeight = window.innerHeight;
+
+	function updateKeyboard() {
+		const viewport = window.visualViewport;
+		// Chrome's resizes-content also shrinks innerHeight. Keep the height
+		// before text input, discarding it on rotation or a change of width.
+		const typing =
+			navigator.maxTouchPoints > 0 &&
+			document.activeElement?.matches('input, textarea, [contenteditable="true"]');
+		if (layoutWidth !== window.innerWidth || !typing || window.innerHeight > layoutHeight) {
+			layoutWidth = window.innerWidth;
+			layoutHeight = window.innerHeight;
 		}
-		if (!files) return;
-		for (const { id, connectionId } of tabs.value) {
-			if (files !== previousFiles || !previousIds.has(id)) files.openSession(id, connectionId);
-		}
-	});
-	let lastSessionId = '';
-	watch(active, (id) => {
-		if (id !== 'home') lastSessionId = id;
-	});
-	const tabLabels = computed(() => {
-		const counts = new Map<string, number>();
-		for (const { connectionId } of tabs.value) counts.set(connectionId, (counts.get(connectionId) ?? 0) + 1);
-		const positions = new Map<string, number>();
-		return tabs.value.map(({ name, connectionId }) => {
-			if (counts.get(connectionId) === 1) return name;
-			const position = (positions.get(connectionId) ?? 0) + 1;
-			positions.set(connectionId, position);
-			return name + ' · ' + position;
-		});
-	});
+		const visible = viewport ? viewport.height * viewport.scale : window.innerHeight;
+		keyboardOpen.value = layoutHeight - visible > 96;
+	}
+
+	useEventListener(window.visualViewport, 'resize', updateKeyboard);
+	useEventListener(window, ['resize', 'focusin'], updateKeyboard);
+	updateKeyboard();
+	provide(keyboardOpenKey, keyboardOpen);
+	onScopeDispose(
+		props.view.registerActions({
+			items: () => windowTools.value,
+
+			onSelect(id) {
+				windowTools.value.find((item) => item.id === id)?.run?.();
+			},
+		}),
+	);
+
 	const windowTabs = computed(() => [
 		...tabs.value.map((tab, index) => {
 			const { key, tone, busy } = sessionTabStatus(tab, attachment.value[tab.id], suspending.value === tab.id);
 			return {
 				id: tab.id,
 				label: tabLabels.value[index],
-				icon: Terminal,
 				closable: true,
 				status: { tone, busy, label: t('sessionStatus.' + key) },
-				menu: [
-					{
-						id: 'suspend',
-						label: t(tab.markedForSuspend ? 'unmarkSuspend' : 'suspend'),
-						icon: tab.markedForSuspend ? Play : Pause,
-						disabled:
-							!!suspending.value ||
-							!!marking.value ||
-							closingWindow.value ||
-							tab.state !== 'attached' ||
-							!tab.attachmentId ||
-							attachment.value[tab.id] !== 'connected' ||
-							tab.terminal !== 'running',
-					},
-				],
+				menu: [suspendAction(tab)],
 			};
 		}),
-		...(active.value === 'home'
-			? [{ id: 'home', label: t('connection'), icon: Home, closable: tabs.value.length > 0 }]
-			: []),
+		...(active.value === 'home' ? [{ id: 'home', label: t('connection'), closable: tabs.value.length > 0 }] : []),
 	]);
 	onScopeDispose(
 		props.view.registerTabs({
@@ -296,10 +330,7 @@
 
 			onClose: (id) => {
 				if (id === 'home') {
-					const fallback = tabs.value.some((tab) => tab.id === lastSessionId)
-						? lastSessionId
-						: tabs.value.at(-1)?.id;
-					if (fallback) active.value = fallback;
+					selectRecent();
 					return;
 				}
 				return close(id);
@@ -325,8 +356,8 @@
 			:connections-read-failed="connectionsReadFailed"
 			:connections-starting="!ctx.signal.aborted && ctx.self.backend?.runtime === 'starting'"
 			:offline="!ctx.app.lifecycle.state.value.online"
-			:selected="selected"
-			:connecting="connecting"
+			:selected="editing?.target ?? selected"
+			:connecting="!!editing || connecting"
 			:i18n="i18n"
 			@connect="start"
 			@cancel="cancelConnect"
@@ -362,7 +393,16 @@
 		</div>
 	</section>
 
-	<component v-if="fileWindow" :is="fileWindow.transferCenter" :narrow="narrowTransfers" />
+	<component
+		v-if="connections && editing"
+		:is="connections.editor"
+		:key="editing.id"
+		:connection-id="editing.id"
+		:view="view"
+		:signal="editing.signal"
+		@finish="finishEditor"
+	/>
+	<component v-if="fileWindow" :is="fileWindow.transferCenter" :narrow="compact" />
 	<WorkspaceConnectionDialog
 		v-model:open="createOpen"
 		:connections="connections"

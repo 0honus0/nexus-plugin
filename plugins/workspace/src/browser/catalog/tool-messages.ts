@@ -1,12 +1,5 @@
 export const toolMessages = {
-	'zh-CN': {
-		favorites: '收藏路径',
-		searchFavorites: '搜索名称或路径',
-		savePath: '收藏当前路径',
-		manageFavorites: '管理收藏路径',
-		noFavorites: '还没有收藏路径',
-		editFavorite: '编辑收藏',
-		favoriteTerminal: '终端切换到{name}',
+	zh: {
 		name: '名称',
 		save: '保存',
 		edit: '编辑',
@@ -29,7 +22,6 @@ export const toolMessages = {
 		jsonEditor: 'JSON 配色',
 		noResults: '没有匹配的结果',
 		commands: '快捷指令',
-		commandHint: '整理常用命令，带着参数一键执行。',
 		compactMode: '紧凑显示',
 		showCommand: '显示命令',
 		showName: '显示名称',
@@ -86,13 +78,6 @@ export const toolMessages = {
 		},
 	},
 	en: {
-		favorites: 'Favorite paths',
-		searchFavorites: 'Search names or paths',
-		savePath: 'Save current path',
-		manageFavorites: 'Manage favorite paths',
-		noFavorites: 'No favorite paths yet',
-		editFavorite: 'Edit favorite',
-		favoriteTerminal: 'Change terminal directory to {name}',
 		name: 'Name',
 		save: 'Save',
 		edit: 'Edit',
@@ -115,7 +100,6 @@ export const toolMessages = {
 		jsonEditor: 'Color JSON',
 		noResults: 'No matching results',
 		commands: 'Quick commands',
-		commandHint: 'Organize reusable commands and run them with parameters.',
 		compactMode: 'Compact rows',
 		showCommand: 'Show commands',
 		showName: 'Show names',
@@ -174,7 +158,7 @@ export const toolMessages = {
 };
 
 export const toolErrors = {
-	'zh-CN': {
+	zh: {
 		WORKSPACE_DISPLAY_INVALID: '终端显示设置不正确，请检查字体和数值范围。',
 		WORKSPACE_CONFLICT: '内容已在其他位置修改，已读取最新版本，请检查后重新保存。',
 		WORKSPACE_STORAGE_FAILED: '无法保存工作区数据。',

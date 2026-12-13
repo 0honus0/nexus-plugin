@@ -1,5 +1,5 @@
 export const displayMessages = {
-	'zh-CN': {
+	zh: {
 		title: '显示',
 		typography: '字体与字号',
 		fontFamily: '终端字体',

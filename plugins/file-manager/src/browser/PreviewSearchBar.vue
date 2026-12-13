@@ -3,7 +3,8 @@
 	import { computed, onMounted, ref } from 'vue';
 	import { useI18n } from 'vue-i18n';
 	import { UiButton, UiInput } from 'nexus-terminal/browser/ui';
-	import { language, messages } from './messages.js';
+	import { localized } from '../../../../shared/browser/i18n/messages.js';
+	import { messages } from './messages.js';
 
 	const props = defineProps<{
 		query: string;
@@ -15,8 +16,8 @@
 	}>();
 	const emit = defineEmits<{ 'update:query': [query: string]; navigate: [direction: 1 | -1]; close: [] }>();
 	const { locale } = useI18n({ useScope: 'global' });
-	const copy = computed(() => messages[language(locale.value)]);
-	const bar = ref<HTMLElement>();
+	const copy = computed(() => localized(messages, locale.value));
+	const field = ref<InstanceType<typeof UiInput>>();
 	const status = computed(() => {
 		if (props.busy || props.failed || !props.query.trim()) return '';
 		if (!props.count) return copy.value.search.noResults;
@@ -24,7 +25,7 @@
 	});
 
 	function focus() {
-		bar.value?.querySelector('input')?.focus({ preventScroll: true });
+		field.value?.focus({ preventScroll: true });
 	}
 
 	function onKeydown(event: KeyboardEvent) {
@@ -44,8 +45,9 @@
 </script>
 
 <template>
-	<div ref="bar" class="preview-search" role="search" :aria-label="copy.find" @keydown="onKeydown">
+	<div class="preview-search" role="search" :aria-label="copy.find" @keydown="onKeydown">
 		<UiInput
+			ref="field"
 			:model-value="query"
 			density="compact"
 			:aria-label="copy.find"
@@ -60,7 +62,7 @@
 				class="preview-search__status"
 				role="status"
 				:aria-label="busy ? copy.search.busy : failed ? copy.search.failed : undefined"
-				:title="failed ? copy.search.failed : status || undefined"
+				:data-ui-tooltip="failed ? copy.search.failed : status || undefined"
 			>
 				<CircleAlert v-if="failed && !busy" :size="14" aria-hidden="true" />
 				<template v-else>{{ status }}</template>

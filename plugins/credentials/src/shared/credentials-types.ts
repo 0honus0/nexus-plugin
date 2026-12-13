@@ -1,12 +1,11 @@
 import { z } from 'zod';
+import { privateKeyMaxBytes } from '../../../../shared/browser/credentials/private-key.js';
 
-export const privateKeyLimit = 64 * 1024;
-
-const key = z
+const PrivateKeySchema = z
 	.string()
 	.min(1)
-	.max(privateKeyLimit)
-	.refine((v) => new TextEncoder().encode(v).length <= privateKeyLimit);
+	.max(privateKeyMaxBytes)
+	.refine((value) => new TextEncoder().encode(value).length <= privateKeyMaxBytes);
 
 const common = {
 	name: z.string().trim().min(1).max(120),
@@ -16,7 +15,7 @@ const common = {
 export const PasswordSecretSchema = z.strictObject({ password: z.string().min(1).max(16384) });
 
 export const PrivateKeySecretSchema = z.strictObject({
-	privateKey: key,
+	privateKey: PrivateKeySchema,
 	passphrase: z.string().max(1024).optional(),
 });
 
@@ -40,7 +39,7 @@ export const CredentialPatchSchema = z
 		username: common.username.optional(),
 		type: z.enum(['password', 'privateKey']).optional(),
 		password: PasswordSecretSchema.shape.password.optional(),
-		privateKey: key.optional(),
+		privateKey: PrivateKeySchema.optional(),
 		passphrase: PrivateKeySecretSchema.shape.passphrase.nullable(),
 	})
 	.refine((v) => Object.keys(v).length > 0);
@@ -66,8 +65,3 @@ export type Credential = z.infer<typeof CredentialSchema>;
 export type CredentialInput = z.infer<typeof CredentialInputSchema>;
 
 export type CredentialPatch = z.infer<typeof CredentialPatchSchema>;
-
-export type CredentialsSnapshot = z.infer<typeof CredentialsSnapshotSchema>;
-
-/** Backend only: never return from an HTTP handler, WS message, diagnostic or frontend service. */
-export type CredentialMaterial = CredentialInput;

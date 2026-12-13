@@ -1,12 +1,11 @@
 import { onMounted, onScopeDispose, ref, watch, type Ref } from 'vue';
 import { useClipboard, useEventListener, useResizeObserver, useDocumentVisibility } from '@vueuse/core';
 import { useInputScale } from '../../../../../shared/browser/composables/use-input-scale.mjs';
-import { useInputGestures } from '../input/input-gesture-api.js';
-import type { Terminal } from '@xterm/xterm';
+import { consume, useInputGestures, type InputPoint as Point } from '../input/input-gesture-api.js';
+import type { IDisposable, Terminal } from '@xterm/xterm';
 import { defaultTerminalFontSize } from '../../shared/workspace-terminal-types';
 import { TerminalSelection } from './terminal-selection';
 import { isTerminalFindShortcut } from './terminal-search';
-type Point = { x: number; y: number };
 
 export function useTerminalInteractions(options: {
 	root: Ref<HTMLElement | undefined>;
@@ -19,6 +18,9 @@ export function useTerminalInteractions(options: {
 	resize(): void;
 	onPaste?(): void;
 	onFind(): void;
+	onLinkTap?(point: Point): boolean;
+	canOpenHistory(): boolean;
+	onHistory(): void;
 	report(code: string): void;
 }) {
 	const size = ref(options.fontSize?.() ?? defaultTerminalFontSize),
@@ -28,10 +30,13 @@ export function useTerminalInteractions(options: {
 	const { copy: writeClipboard } = useClipboard({ legacy: true });
 	let keyboard: { readOnly: boolean; mode: string | null } | undefined;
 	let generation = 0,
-		touchUntil = 0,
+		pullHistory = false,
+		lastWheel = -Infinity,
 		remainder = 0,
 		frame = 0;
-	let drag: { pointer: number; anchor: number; element: HTMLElement; point: Point } | undefined;
+	let drag:
+		| { pointer: number; anchor: number; element: HTMLElement; offset: Point; point: Point; startY: number }
+		| undefined;
 	let extending: Point | undefined;
 
 	const remoteMouse = () => options.terminal()?.modes.mouseTrackingMode !== 'none';
@@ -50,6 +55,7 @@ export function useTerminalInteractions(options: {
 		const t = options.terminal(),
 			textarea = t?.textarea;
 		if (textarea && keyboard) {
+			if (!focus) t?.blur();
 			textarea.readOnly = keyboard.readOnly;
 			if (keyboard.mode === null) textarea.removeAttribute('inputmode');
 			else textarea.setAttribute('inputmode', keyboard.mode);
@@ -58,9 +64,16 @@ export function useTerminalInteractions(options: {
 		if (focus && options.active() && options.canInput()) t?.focus();
 	}
 
-	function close(clear = true) {
+	function resetSelection() {
+		generation++;
+		stopExtending();
 		menu.value = false;
-		if (clear) selection.clear();
+		selection.clear();
+	}
+
+	function close() {
+		cancelGesture();
+		resetSelection();
 		restoreKeyboard();
 	}
 
@@ -73,7 +86,7 @@ export function useTerminalInteractions(options: {
 	async function copy() {
 		const text = options.terminal()?.getSelection();
 		if (!text) return;
-		const revision = generation;
+		const revision = ++generation;
 		try {
 			// Preserve permission failures instead of treating a failed legacy copy as success.
 			if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
@@ -85,8 +98,8 @@ export function useTerminalInteractions(options: {
 	}
 
 	async function paste() {
-		if (!options.canInput()) return;
-		const revision = generation;
+		if (!options.active() || !options.canInput()) return;
+		const revision = ++generation;
 		try {
 			const value = await navigator.clipboard.readText();
 			if (revision !== generation || !options.active() || !options.canInput()) return;
@@ -107,8 +120,8 @@ export function useTerminalInteractions(options: {
 		enabled: options.active,
 
 		onChange(size) {
-			selection.clear();
-			menu.value = false;
+			if (menu.value || drag) close();
+			else selection.clear();
 			options.onFontSizeChange?.(size);
 			options.resize();
 		},
@@ -145,34 +158,42 @@ export function useTerminalInteractions(options: {
 			t = options.terminal();
 		if (!point || !t || !options.active()) return;
 		const box = t.element?.querySelector('.xterm-screen')?.getBoundingClientRect();
-		if (box && t.buffer.active.type === 'normal') {
-			const lines = point.y < box.top + 12 ? -1 : point.y > box.bottom - 12 ? 1 : 0;
-			if (lines) {
-				t.scrollLines(lines);
-				selection.extend(point, drag?.anchor);
-			}
-		}
+		const buffer = t.buffer.active;
+		if (!box || buffer.type !== 'normal') return;
+		const lines = point.y < box.top + 12 ? -1 : point.y > box.bottom - 12 ? 1 : 0;
+		if (!lines || (lines < 0 ? buffer.viewportY === 0 : buffer.viewportY === buffer.baseY)) return;
+		t.scrollLines(lines);
+		selection.extend(point, drag?.anchor);
 		frame = requestAnimationFrame(edgeScroll);
 	}
 
-	const gestures = useInputGestures({
+	function canPullHistory() {
+		const terminal = options.terminal();
+		return (
+			options.canOpenHistory() &&
+			!remoteMouse() &&
+			terminal?.buffer.active.type === 'normal' &&
+			!terminal.hasSelection()
+		);
+	}
+
+	const cancelGesture = useInputGestures({
 		target: options.root,
 		enabled: options.active,
 
 		onStart() {
-			touchUntil = Date.now() + 1500;
-			close();
+			pullHistory = canPullHistory() && !drag && !menu.value;
+			resetSelection();
 			remainder = 0;
 			if (document.activeElement !== options.terminal()?.textarea) suppressKeyboard();
 		},
 
-		onTap() {
-			close();
-			restoreKeyboard(true);
-		},
-
-		onPan(point, delta) {
-			scroll(point, -delta.y);
+		onPan(point, deltaY, deltaX) {
+			// Once the gesture starts scrolling it can never become a history pull,
+			// even if momentum or a reversal takes the viewport back to the top.
+			if (pullHistory && deltaY > Math.abs(deltaX) && canPullHistory()) return;
+			pullHistory = false;
+			scroll(point, -deltaY);
 		},
 
 		onHold(point) {
@@ -185,124 +206,238 @@ export function useTerminalInteractions(options: {
 		onHoldMove(point) {
 			extending = point;
 			selection.extend(point);
+			edgeScroll();
 		},
 
 		onPinchStart() {
-			extending = undefined;
-			cancelAnimationFrame(frame);
-			close();
-			suppressKeyboard();
+			resetSelection();
+			if (document.activeElement !== options.terminal()?.textarea) suppressKeyboard();
 			scale.beginPinch();
 		},
 
 		onPinch: scale.pinch,
 
-		onEnd(kind, _point, canceled) {
-			touchUntil = Date.now() + 800;
-			extending = undefined;
-			cancelAnimationFrame(frame);
-			if (!canceled && kind === 'hold') {
+		onCancel: close,
+
+		onEnd(kind, delta, elapsed, end) {
+			if (kind === 'hold') {
+				stopExtending();
 				selection.sync();
 				showMenu();
-			} else if (kind !== 'press' || canceled) close();
+				return;
+			}
+			const linked = kind === 'press' && !remoteMouse() && options.onLinkTap?.(end);
+			restoreKeyboard(kind === 'press' && !linked);
+			if (
+				kind === 'pan' &&
+				pullHistory &&
+				elapsed < 400 &&
+				delta.y > 32 &&
+				delta.y > Math.abs(delta.x) &&
+				canPullHistory()
+			)
+				options.onHistory();
 		},
 	});
 
-	function endDrag(event?: PointerEvent) {
-		const current = drag;
-		if (!current || (event && current.pointer !== event.pointerId)) return;
-		drag = undefined;
+	function stopExtending() {
+		extending = undefined;
 		cancelAnimationFrame(frame);
+		const current = drag;
+		if (!current) return;
+		drag = undefined;
 		if (current.element.hasPointerCapture(current.pointer)) current.element.releasePointerCapture(current.pointer);
-		if (event?.type === 'pointerup') showMenu();
 	}
 
 	function startHandle(handle: 'start' | 'end', event: PointerEvent) {
-		const anchor = selection.anchor(handle);
-		if (anchor === undefined) return;
+		if (drag || !options.active()) return;
+		const start = selection.dragOrigin(handle);
+		if (!start) return;
 		event.preventDefault();
 		event.stopPropagation();
+		generation++;
 		suppressKeyboard();
 		menu.value = false;
 		const element = event.currentTarget as HTMLElement;
 		drag = {
 			pointer: event.pointerId,
-			anchor,
+			anchor: start.anchor,
 			element,
-			point: { x: event.clientX, y: event.clientY },
+			point: start.point,
+			startY: start.point.y,
+			offset: { x: start.point.x - event.clientX, y: start.point.y - event.clientY },
 		};
 		element.setPointerCapture(event.pointerId);
-		edgeScroll();
+	}
+
+	function moveHandle(event: PointerEvent) {
+		if (drag?.pointer !== event.pointerId) return;
+		const x = event.clientX + drag.offset.x;
+		const targetY = event.clientY + drag.offset.y;
+		const y = Math.abs(targetY - drag.startY) < 4 ? drag.startY : targetY;
+		if (drag.point.x === x && drag.point.y === y) return;
+		const movedVertically = drag.point.y !== y;
+		drag.point = { x, y };
+		selection.extend(drag.point, drag.anchor);
+		if (movedVertically) {
+			if (y === drag.startY) cancelAnimationFrame(frame);
+			else edgeScroll();
+		}
 	}
 
 	useEventListener(
 		window,
 		'pointermove',
 		(event) => {
-			if (drag?.pointer === event.pointerId) {
-				event.preventDefault();
-				drag.point = { x: event.clientX, y: event.clientY };
-				selection.extend(drag.point, drag.anchor);
-			}
+			if (drag?.pointer !== event.pointerId) return;
+			event.preventDefault();
+			moveHandle(event);
 		},
 		{ passive: false },
 	);
-	useEventListener(window, ['pointerup', 'pointercancel'], endDrag);
+	useEventListener(window, ['pointerup', 'pointercancel', 'lostpointercapture'], (event) => {
+		if (drag?.pointer !== event.pointerId) return;
+		if (event.type !== 'pointerup') return close();
+		moveHandle(event);
+		stopExtending();
+		showMenu();
+	});
 	useEventListener(document, 'pointerdown', (event) => {
-		if (event.target instanceof Node && options.frame.value?.contains(event.target)) return;
+		if (!options.active() || (event.target instanceof Node && options.frame.value?.contains(event.target))) return;
 		close();
 	});
+	// xterm emits protocol replies and user input through the same onData channel.
+	// Gate the DOM sources before they reach xterm so background replies still work.
+	const capture = { capture: true, passive: false };
+	useEventListener(
+		options.root,
+		[
+			'keydown',
+			'keypress',
+			'keyup',
+			'beforeinput',
+			'input',
+			'compositionstart',
+			'compositionupdate',
+			'compositionend',
+			'paste',
+			'mousemove',
+			'wheel',
+			'mousedown',
+			'contextmenu',
+		],
+		(event) => {
+			if (options.active()) return;
+			// Let xterm end an existing composition with an empty value, including IME commits delayed until blur.
+			const textarea = options.terminal()?.textarea;
+			if (textarea && (event.type === 'compositionend' || event.type === 'input')) textarea.value = '';
+			if (event.type !== 'compositionend') consume(event);
+		},
+		capture,
+	);
+	// Android's non-composing 229 key carries no text. Consume the committed
+	// InputEvent once instead of letting deferred textarea diffs overlap.
+	let virtualKey = false;
+	useEventListener(
+		options.root,
+		['compositionstart', 'keyup', 'blur'],
+		() => {
+			virtualKey = false;
+		},
+		capture,
+	);
+	useEventListener(
+		options.root,
+		'input',
+		(event) => {
+			const t = options.terminal();
+			if (!virtualKey || !t || event.target !== t.textarea || !(event instanceof InputEvent) || event.isComposing)
+				return;
+			virtualKey = false;
+			const data =
+				event.inputType === 'deleteContentBackward'
+					? '\x7f'
+					: event.inputType === 'insertLineBreak'
+						? '\r'
+						: event.inputType === 'insertText'
+							? event.data
+							: null;
+			if (!data) return;
+			consume(event);
+			if (options.active() && options.canInput()) t.input(data, true);
+		},
+		capture,
+	);
 	useEventListener(
 		options.root,
 		'mousedown',
 		(event) => {
-			if (event.button === 2 && (!remoteMouse() || event.shiftKey)) {
-				event.preventDefault();
-				event.stopImmediatePropagation();
-			}
+			if (event.button === 2 && (!remoteMouse() || event.shiftKey)) consume(event);
 		},
-		{ capture: true },
+		capture,
 	);
-	useEventListener(options.root, 'contextmenu', (event) => {
-		if (!options.active()) return;
-		event.preventDefault();
-		if (Date.now() < touchUntil) return;
-		if (remoteMouse() && !event.shiftKey) return;
-		if (options.terminal()?.hasSelection()) void copy();
-		else void paste();
-	});
+	useEventListener(
+		options.root,
+		'contextmenu',
+		(event) => {
+			event.preventDefault();
+			if (remoteMouse() && !event.shiftKey) return;
+			event.stopImmediatePropagation();
+			if (options.terminal()?.hasSelection()) void copy();
+			else void paste();
+		},
+		capture,
+	);
+	useEventListener(
+		options.root,
+		'wheel',
+		(event) => {
+			const fresh = event.timeStamp - lastWheel > 220;
+			lastWheel = event.timeStamp;
+			if (!fresh || event.ctrlKey || event.metaKey || event.deltaY >= 0 || !canPullHistory()) return;
+			consume(event);
+			options.onHistory();
+		},
+		capture,
+	);
 
-	function reset() {
-		generation++;
-		gestures.cancel();
-		endDrag();
-		extending = undefined;
-		cancelAnimationFrame(frame);
-		close();
+	function syncInput() {
+		const t = options.terminal();
+		if (!t?.textarea) return;
+		const enabled = options.active() && options.canInput();
+		if (!enabled) {
+			virtualKey = false;
+			close();
+			t.blur();
+			t.textarea.value = '';
+		}
+		t.textarea.disabled = !enabled;
 	}
 
-	watch(options.active, (active) => {
-		if (!active) {
-			reset();
-			options.terminal()?.blur();
-		}
-	});
+	watch([options.active, options.canInput], syncInput, { flush: 'sync' });
 	watch(useDocumentVisibility(), (state) => {
-		if (state !== 'visible') reset();
+		if (state !== 'visible') close();
 	});
-	useEventListener(window, 'blur', reset);
+	useEventListener(window, 'blur', close);
 	useResizeObserver(options.frame, () => selection.sync());
+	const subscriptions: IDisposable[] = [];
 	onMounted(() => {
 		const t = options.terminal();
 		if (!t) return;
-		const changes = t.onSelectionChange(() => {
-			selected.value = t.hasSelection();
-			selection.sync();
-		});
-		const scrolling = t.onScroll(selection.sync);
+		syncInput();
+		subscriptions.push(
+			t.onSelectionChange(() => {
+				selected.value = t.hasSelection();
+				selection.sync();
+			}),
+			t.onScroll(selection.sync),
+		);
 		t.attachCustomKeyEventHandler((event) => {
-			if (event.type !== 'keydown' || event.altKey) return true;
-			if (options.active() && isTerminalFindShortcut(event)) {
+			if (event.defaultPrevented) return false;
+			if (event.type !== 'keydown' || event.altKey || event.isComposing) return true;
+			virtualKey = event.keyCode === 229 && event.key === 'Unidentified';
+			if (virtualKey) return false;
+			if (isTerminalFindShortcut(event)) {
 				event.preventDefault();
 				options.onFind();
 				return false;
@@ -321,15 +456,10 @@ export function useTerminalInteractions(options: {
 			}
 			return true;
 		});
-		disposers.push(
-			() => changes.dispose(),
-			() => scrolling.dispose(),
-		);
 	});
-	const disposers: (() => void)[] = [];
 	onScopeDispose(() => {
-		reset();
-		disposers.forEach((dispose) => dispose());
+		close();
+		for (const subscription of subscriptions) subscription.dispose();
 	});
 	return {
 		size,
@@ -342,6 +472,7 @@ export function useTerminalInteractions(options: {
 		startHandle,
 
 		selectAll() {
+			generation++;
 			selection.all();
 			showMenu();
 		},

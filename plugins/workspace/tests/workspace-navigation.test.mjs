@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { effectScope, ref } from 'vue';
+import { useWorkspaceSessions } from '../src/browser/use-workspace-sessions.ts';
+
+function setup(t, connections = [], credentials = []) {
+	const scope = effectScope();
+	t.after(() => scope.stop());
+	const view = new AbortController();
+	const catalog = ref({ connections });
+	const json = t.mock.fn(async () => ({
+		result: { state: 'created', session: { id: 'new', name: 'new', state: 'attached', terminal: 'running' } },
+	}));
+	let handlers;
+	const ctx = {
+		signal: new AbortController().signal,
+
+		use(_names, run) {
+			run({
+				onDispose() {},
+
+				signal: view.signal,
+				plugin: {
+					connections: { catalog, loaded: ref(true) },
+					credentials: { items: ref(credentials), loaded: ref(true) },
+				},
+			});
+			return () => {};
+		},
+
+		app: {
+			lifecycle: { state: ref({ foreground: true }) },
+			state: {
+				subscribe(_topic, _schema, listeners) {
+					handlers = listeners;
+					return () => {};
+				},
+			},
+			http: { json },
+			log: { report: assert.fail },
+		},
+	};
+	const source = scope.run(() =>
+		useWorkspaceSessions({
+			ctx,
+			view: {
+				signal: view.signal,
+
+				onBeforeClose: () => () => {},
+			},
+		}),
+	);
+	return { source, handlers, catalog, json, view };
+}
+
+test('duplicate numbering survives release and suspension follows the most recent live terminal', async (t) => {
+	const { source, handlers } = setup(t);
+	const tabs = ['a', 'b', 'c', 'd'].map((id) => ({ id, name: 'same', state: 'attached', terminal: 'running' }));
+	for (const tab of tabs) source.add(tab);
+	for (const id of ['a', 'c', 'b']) source.active.value = id;
+	await source.close('b');
+	assert.equal(source.active.value, 'c');
+	assert.deepEqual(source.tabLabels.value, ['same · 1', 'same · 3', 'same · 4']);
+	handlers.updated({ items: [tabs[0], { ...tabs[2], state: 'suspended' }, tabs[3]] });
+	assert.equal(source.active.value, 'a');
+	handlers.updated({ items: [tabs[3]] });
+	assert.deepEqual(source.tabLabels.value, ['same · 4']);
+	source.active.value = 'home';
+	source.selectRecent();
+	assert.equal(source.active.value, 'd');
+});
+
+test('a closed terminal does not take priority over the next available session', async (t) => {
+	const { source } = setup(t);
+	source.add({ id: 'a', name: 'ssh', terminal: 'running', state: 'attached' });
+	source.add({ id: 'b', name: 'ssh', terminal: 'closed', state: 'attached' });
+	source.add({ id: 'c', name: 'ssh', terminal: 'running', state: 'attached' });
+	await source.close('c');
+	assert.equal(source.active.value, 'a');
+});
+
+test('editing a missing jump credential retries only the target, once after a save', (t) => {
+	const base = { type: 'ssh', tags: [] };
+	const { source, catalog, json } = setup(
+		t,
+		[
+			{ ...base, id: 'jump' },
+			{ ...base, id: 'target', credentialId: 'cred', route: { kind: 'jump', connectionIds: ['jump'] } },
+		],
+		[{ id: 'cred', type: 'password' }],
+	);
+	source.start('target');
+	assert.equal(source.editing.value.id, 'jump');
+	source.finishEditor();
+	assert.equal(source.editing.value, undefined);
+	assert.equal(json.mock.callCount(), 0);
+	source.start('target');
+	const saved = { ...base, id: 'jump', credentialId: 'cred' };
+	catalog.value.connections[0] = saved;
+	source.finishEditor(saved);
+	source.finishEditor(saved);
+	assert.equal(json.mock.callCount(), 1);
+	assert.equal(JSON.parse(json.mock.calls[0].arguments[2].body).connectionId, 'target');
+});
+
+test('proxy with an invalid credential edits the target and disposal cancels the request', (t) => {
+	const profile = {
+		type: 'ssh',
+		id: 'target',
+		credentialId: 'cred',
+		tags: [],
+		route: { kind: 'proxy', credentialId: 'cred' },
+	};
+	const { source, json, view } = setup(t, [profile], [{ id: 'cred', type: 'privateKey' }]);
+	source.start('target');
+	assert.equal(source.editing.value.id, 'target');
+	const pending = source.editing.value.signal;
+	view.abort();
+	assert.equal(pending.aborted, true);
+	source.finishEditor(profile);
+	assert.equal(json.mock.callCount(), 0);
+});
+
+test('wide docks require enough space for both the terminal and side panes', async () => {
+	const { resolveLayoutProfile } = await import('../src/browser/layout-profile.ts');
+	for (const width of [320, 390, 639, 640, 699]) assert.equal(resolveLayoutProfile(width, 800), 'compact');
+	assert.equal(resolveLayoutProfile(700, 800), 'wide');
+	assert.equal(resolveLayoutProfile(844, 390), 'compact');
+	assert.equal(resolveLayoutProfile(1280, 800), 'wide');
+});
+
+test('a file panel opens its owner only on first reveal and survives reactivation', async (t) => {
+	const { createServer } = await import('vite');
+	const { default: vue } = await import('@vitejs/plugin-vue');
+	const { resolve } = await import('node:path');
+	const { createRenderer, shallowRef, ssrContextKey, nextTick, reactive } = await import('vue');
+	const server = await createServer({
+		root: resolve(import.meta.dirname, '..'),
+		configFile: false,
+		plugins: [vue()],
+		server: { middlewareMode: true, watch: null, hmr: false, ws: false },
+		optimizeDeps: { noDiscovery: true },
+	});
+	t.after(() => server.close());
+	const { default: Pane } = await server.ssrLoadModule('/src/browser/WorkspaceFilePane.vue');
+	const { workspaceFileWindowKey } = await server.ssrLoadModule('/src/browser/workspace-file-window.ts');
+	const { panePresentationKey } = await server.ssrLoadModule('/src/browser/presentation/pane-presentation.ts');
+	const owner = shallowRef({ openSession: t.mock.fn() });
+	const props = reactive({
+		ctx: { signal: new AbortController().signal },
+		active: false,
+		session: { id: 'tab', connectionId: 'ssh' },
+	});
+	const app = createRenderer({
+		createComment: () => ({}),
+
+		insert() {},
+
+		remove() {},
+	}).createApp({
+		setup() {
+			Pane.setup(props, { expose() {} });
+			return () => null;
+		},
+	});
+	app.provide(ssrContextKey, {});
+	app.provide(workspaceFileWindowKey, owner);
+	app.provide(panePresentationKey, {});
+	app.mount({});
+	t.after(() => app.unmount());
+	props.active = true;
+	props.active = false;
+	await nextTick();
+	assert.equal(owner.value.openSession.mock.callCount(), 0);
+	props.active = true;
+	await nextTick();
+	assert.deepEqual(owner.value.openSession.mock.calls[0].arguments, ['tab', 'ssh']);
+	props.active = false;
+	await nextTick();
+	props.active = true;
+	await nextTick();
+	assert.equal(owner.value.openSession.mock.callCount(), 1);
+	props.active = false;
+	owner.value = { openSession: t.mock.fn() };
+	await nextTick();
+	assert.equal(owner.value.openSession.mock.callCount(), 0);
+	props.active = true;
+	await nextTick();
+	assert.equal(owner.value.openSession.mock.callCount(), 1);
+});

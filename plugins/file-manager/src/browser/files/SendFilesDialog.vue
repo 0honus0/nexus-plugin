@@ -1,6 +1,16 @@
 <script setup lang="ts">
 	import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue';
-	import { Check, ChevronLeft, Folder, FolderOpen, LoaderCircle, Pencil, SendHorizontal, Server } from '@lucide/vue';
+	import {
+		ArrowUp,
+		Check,
+		ChevronLeft,
+		Folder,
+		FolderOpen,
+		LoaderCircle,
+		Pencil,
+		SendHorizontal,
+		Server,
+	} from '@lucide/vue';
 	import {
 		UiBadge,
 		UiButton,
@@ -162,7 +172,7 @@
 				<span class="workspace-send-title-icon"><SendHorizontal :size="17" aria-hidden="true" /></span>
 				<span class="workspace-send-heading">
 					<span :id="titleId">{{ title }}</span>
-					<bdi :id="sourceId" class="workspace-send-source" :title="source">{{ source }}</bdi>
+					<bdi :id="sourceId" class="workspace-send-source" :data-ui-tooltip="source">{{ source }}</bdi>
 				</span>
 			</span>
 		</template>
@@ -218,7 +228,10 @@
 											</UiBadge>
 											<div class="workspace-send-assignment-text">
 												<bdi class="workspace-send-assignment-name">{{ target.name }}</bdi>
-												<bdi class="workspace-send-path-value" :title="pathFor(target.id)">
+												<bdi
+													class="workspace-send-path-value"
+													:data-ui-tooltip="pathFor(target.id)"
+												>
 													<span
 														v-for="(part, index) in pathFor(target.id).split(
 															/(?<=[^/][/])/u,
@@ -317,8 +330,15 @@
 								<h3>{{ browseTarget.name }}</h3>
 							</header>
 							<div class="workspace-send-address">
-								<Folder :size="15" aria-hidden="true" />
-								<bdi :id="destinationId" :title="location">{{ location }}</bdi>
+								<UiButton
+									appearance="ghost"
+									icon-only
+									:aria-label="t('filesMenu.parentFolder')"
+									:disabled="reading || !parent"
+									@click="parent && directory.browse(parent)"
+									><ArrowUp :size="16"
+								/></UiButton>
+								<bdi :id="destinationId" :data-ui-tooltip="location">{{ location }}</bdi>
 								<UiButton
 									class="workspace-send-pick"
 									appearance="soft"
@@ -338,7 +358,6 @@
 									ref="directoryList"
 									:path="location"
 									:entries="listing?.entries ?? []"
-									:parent="parent"
 									:empty="!!listing"
 									:busy="reading"
 									:i18n="i18n"
@@ -401,7 +420,7 @@
 </template>
 
 <style>
-	.ui-dialog.workspace-send-dialog {
+	[data-ui='dialog'].workspace-send-dialog {
 		--ui-dialog-width: 812px;
 		--ui-dialog-padding: 18px;
 		--send-panel-padding: 11px;
@@ -462,17 +481,17 @@
 		grid-template-rows: auto minmax(0, 1fr);
 		gap: 8px;
 	}
-	.workspace-send-tabs :deep(.ui-tabs__list) {
+	.workspace-send-tabs :deep([data-ui-part='tabs-list']) {
 		border: 1px solid var(--send-panel-border);
 	}
-	.workspace-send-tabs :deep(.ui-tabs__trigger) {
+	.workspace-send-tabs :deep([data-ui-part='tabs-trigger']) {
 		min-block-size: 33px;
 		padding-block: 4px;
 	}
-	.workspace-send-tabs :deep(.ui-tabs__panels) {
+	.workspace-send-tabs :deep([data-ui-part='tabs-panels']) {
 		min-block-size: 0;
 	}
-	.workspace-send-tabs :deep(.ui-tabs__panel) {
+	.workspace-send-tabs :deep([data-ui-part='tabs-panel']) {
 		display: flex;
 		min-block-size: 0;
 		overflow: hidden;
@@ -666,14 +685,15 @@
 		.workspace-send-tabs {
 			grid-template-rows: minmax(0, 1fr);
 		}
-		.workspace-send-tabs :deep(.ui-tabs__list) {
+		.workspace-send-tabs :deep([data-ui-part='tabs-list']) {
 			display: none;
 		}
-		.workspace-send-tabs :deep(.ui-tabs__panels) {
+		.workspace-send-tabs :deep([data-ui-part='tabs-panels']) {
 			grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
 			gap: 9px;
 		}
-		.workspace-send-tabs :deep(.ui-tabs__panels[data-stable] > .ui-tabs__panel[data-state]) {
+		.workspace-send-tabs
+			:deep([data-ui-part='tabs-panels'][data-stable] > [data-ui-part='tabs-panel'][data-state]) {
 			grid-area: auto;
 			visibility: visible;
 			pointer-events: auto;

@@ -1,3 +1,5 @@
+import { localized } from '../../../../shared/browser/i18n/messages.js';
+
 export const messages = {
 	en: {
 		title: 'File Manager',
@@ -206,10 +208,6 @@ export const messages = {
 	},
 };
 
-export function language(locale?: string) {
-	return locale?.startsWith('zh') ? 'zh' : 'en';
-}
-
 export function fileManagerTitle(locale?: string) {
-	return messages[language(locale)].title;
+	return localized(messages, locale).title;
 }

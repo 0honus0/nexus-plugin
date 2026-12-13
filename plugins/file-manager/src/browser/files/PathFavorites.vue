@@ -67,7 +67,7 @@
 
 	function select(id: string) {
 		if (id === 'save') edit();
-		else if (id === 'manage') open.value = true;
+		else if (id === 'manage') manage();
 		else {
 			const favorite = favorites.value.find((item) => 'favorite:' + item.id === id);
 			if (favorite) void visit(favorite);
@@ -94,13 +94,17 @@
 		if (!input.success || saving.value) return;
 		saving.value = true;
 		try {
-			if (!catalog.loaded.value) await catalog.refresh();
-			if (!catalog.loaded.value || !editing.value) return;
+			if (!catalog.favoritesLoaded.value) await catalog.refreshFavorites();
+			if (!catalog.favoritesLoaded.value || !editing.value) return;
 			const item = selected.value ?? favorites.value.find((favorite) => favorite.path === input.data.path);
 			if (await catalog.save(input.data, item)) editing.value = false;
 		} finally {
 			saving.value = false;
 		}
+	}
+
+	function manage() {
+		if (props.enabled) open.value = true;
 	}
 </script>
 <template>
@@ -117,8 +121,8 @@
 		/></UiButton>
 	</UiDropdownMenu>
 	<UiDialog :open="open" :title="t('tools.favorites')" :close-label="t('close')" @update:open="open = $event">
-		<div class="workspace-library">
-			<div class="workspace-library-toolbar">
+		<div class="file-favorites">
+			<div class="file-favorites-toolbar">
 				<UiInput
 					v-model="search"
 					:placeholder="t('tools.searchFavorites')"
@@ -134,10 +138,10 @@
 				]"
 				@update:model-value="sort = $event === 'recent' ? 'recent' : 'name'"
 			/>
-			<div class="workspace-library-list">
-				<article v-for="item in items" :key="item.id" class="workspace-library-row">
-					<button class="workspace-library-main" :data-ui-tooltip="item.path" @click="visit(item)">
-						<span class="workspace-library-symbol"><FolderHeart :size="20" /></span
+			<div class="file-favorites-list">
+				<article v-for="item in items" :key="item.id" class="file-favorites-row">
+					<button class="file-favorites-main" :data-ui-tooltip="item.path" @click="visit(item)">
+						<span><FolderHeart :size="20" /></span
 						><span
 							><strong>{{ item.name }}</strong
 							><code>{{ item.path }}</code></span
@@ -170,7 +174,7 @@
 					/></UiButton>
 				</article>
 				<UiEmptyState
-					v-if="!items.length && catalog.loaded.value"
+					v-if="!items.length && catalog.favoritesLoaded.value"
 					:icon="FolderOpen"
 					:title="t('tools.noFavorites')"
 				/>
@@ -184,7 +188,7 @@
 		:close-disabled="saving"
 		@update:open="!saving && (editing = $event)"
 	>
-		<div class="workspace-editor-form">
+		<div class="file-favorite-form">
 			<UiField :label="t('tools.name')" v-slot="field"
 				><UiInput v-model="name" :id="field.id" :disabled="saving" /></UiField
 			><UiField :label="t('path')" v-slot="field"
@@ -199,3 +203,86 @@
 		>
 	</UiDialog>
 </template>
+
+<style scoped>
+	.file-favorites {
+		display: flex;
+		flex-direction: column;
+		gap: 16px;
+		min-height: 200px;
+	}
+	.file-favorites-toolbar {
+		display: flex;
+		gap: 8px;
+		align-items: center;
+	}
+	.file-favorites-toolbar > :deep([data-ui='input']) {
+		flex: 1;
+		min-width: 0;
+	}
+	.file-favorites-list {
+		min-height: 0;
+		overflow: auto;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+	.file-favorites-row {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		border-bottom: 1px solid var(--ui-border);
+		padding-block: 4px;
+	}
+	.file-favorites-main {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+		flex: 1;
+		padding: 4px;
+		border: 0;
+		background: none;
+		color: inherit;
+		cursor: pointer;
+		text-align: left;
+	}
+	.file-favorites-main:focus-visible {
+		outline: 2px solid var(--ui-primary);
+		outline-offset: -2px;
+		border-radius: 9px;
+	}
+	.file-favorites-main > span:last-child {
+		min-width: 0;
+	}
+	.file-favorites-main strong,
+	.file-favorites-main code {
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.file-favorites-main strong {
+		font-size: 14px;
+		font-weight: 500;
+	}
+	.file-favorites-main code {
+		margin-top: 4px;
+		font-size: 13px;
+		color: var(--ui-muted);
+	}
+	.file-favorite-form {
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+	}
+	@media (max-width: 379px) {
+		.file-favorites-toolbar {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.file-favorites-main > span:first-child {
+			display: none;
+		}
+	}
+</style>

@@ -1,4 +1,7 @@
+import type { PreviewSession } from './preview-document.js';
+
 export interface FileManagerFile {
+	readonly source: Pick<PreviewSession, 'signal' | 'readOnly' | 'track'>;
 	readonly name: string;
 	readonly path: string;
 	readonly sessionId: string;

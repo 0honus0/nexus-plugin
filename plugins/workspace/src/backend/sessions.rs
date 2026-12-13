@@ -83,12 +83,14 @@ pub struct Session {
     pub send_snapshot: bool,
     pub output: History,
     pub partial: Vec<u8>,
+    pub cleanup_unconfirmed: bool,
     pub directory: Directory,
 }
 
 pub struct Registry {
     pub items: HashMap<String, Session>,
     pub dirty: bool,
+    cleanup_unconfirmed: bool,
 }
 
 impl Default for Registry {
@@ -96,6 +98,7 @@ impl Default for Registry {
         Self {
             items: HashMap::new(),
             dirty: true,
+            cleanup_unconfirmed: false,
         }
     }
 }
@@ -106,11 +109,6 @@ pub fn call(host: &dyn Host, plugin: &str, method: &str, input: Value) -> Value 
         json!({"pluginId":plugin,"method":method,"input":input}),
     )
     .unwrap_or_else(|_| json!({"status":503}))
-}
-
-pub fn cancelled(host: &dyn Host) -> bool {
-    host.invoke(c"request.cancelled", json!({}))
-        .map_or(true, |v| v["cancelled"] != false)
 }
 
 pub fn string(v: &Value) -> &str {
@@ -187,13 +185,15 @@ fn dial_failure(reply: &Value) -> Reply {
 // Cancellation, rejected metadata and late results all release it.
 struct PendingHandle<'a> {
     host: &'a dyn Host,
+    cleanup_unconfirmed: &'a mut bool,
     handle: String,
 }
 
 impl Drop for PendingHandle<'_> {
     fn drop(&mut self) {
         if !self.handle.is_empty() {
-            call(self.host, SSH, "ssh.close", json!({"handle":self.handle}));
+            *self.cleanup_unconfirmed |=
+                call(self.host, SSH, "ssh.close", json!({"handle":self.handle}))["status"] != 200;
         }
     }
 }
@@ -342,7 +342,7 @@ impl Session {
         {
             return Err(DISCONNECTED);
         }
-        if cancelled(pending.host) {
+        if pending.host.cancelled() {
             return Err(DISCONNECTED);
         }
         self.handle = std::mem::take(&mut pending.handle);
@@ -365,14 +365,14 @@ impl Session {
         }
     }
 
-    pub fn close(&mut self, host: &dyn Host) -> bool {
-        let mut closed = self.close_status(host);
+    pub fn close(&mut self, host: &dyn Host) {
+        self.close_status(host);
         if !self.handle.is_empty() {
-            closed &= call(host, SSH, "ssh.close", json!({"handle":self.handle}))["status"] == 200;
+            self.cleanup_unconfirmed |=
+                call(host, SSH, "ssh.close", json!({"handle":self.handle}))["status"] != 200;
             self.handle.clear();
             self.shell.clear();
         }
-        closed
     }
 
     pub fn suspend(&mut self, host: &dyn Host) {
@@ -427,6 +427,7 @@ impl Registry {
                     s.suspend(host);
                 } else {
                     s.close(host);
+                    self.cleanup_unconfirmed |= s.cleanup_unconfirmed;
                     return false;
                 }
             } else if s.info.terminal == Terminal::Running {
@@ -437,17 +438,18 @@ impl Registry {
     }
 
     pub fn stop(&mut self, host: &dyn Host) -> bool {
-        let mut closed = true;
         for (_, mut session) in self.items.drain() {
-            closed &= session.close(host);
+            session.close(host);
+            self.cleanup_unconfirmed |= session.cleanup_unconfirmed;
         }
         self.dirty = true;
-        closed
+        !self.cleanup_unconfirmed
     }
 
     pub fn remove(&mut self, host: &dyn Host, id: &str) {
         if let Some(mut s) = self.items.remove(id) {
             s.close(host);
+            self.cleanup_unconfirmed |= s.cleanup_unconfirmed;
             self.dirty = true;
         }
     }
@@ -489,13 +491,14 @@ impl Registry {
         let reply = &input["reply"];
         let pending = PendingHandle {
             host,
+            cleanup_unconfirmed: &mut self.cleanup_unconfirmed,
             handle: if matches!(reply["status"].as_u64(), Some(200..=299)) {
                 string(&reply["body"]["handle"]).to_owned()
             } else {
                 String::new()
             },
         };
-        if cancelled(host) {
+        if host.cancelled() {
             return Err(DISCONNECTED);
         }
         let state: Dial = serde_json::from_value(input.get_mut("state").ok_or(INVALID)?.take())

@@ -8,5 +8,3 @@ export const StatusEventSchema = z.discriminatedUnion('type', [
 	z.object({ type: z.literal('sample'), sample: ServerStatusSchema }),
 	z.object({ type: z.literal('error'), error: ErrorDetailSchema }),
 ]);
-
-export type StatusEvent = z.infer<typeof StatusEventSchema>;

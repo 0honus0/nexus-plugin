@@ -129,10 +129,10 @@
 		margin: 4px 0;
 		color: var(--ui-muted);
 	}
-	.workspace-suspended-card :deep(.ui-card__main:disabled) {
+	.workspace-suspended-card :deep([data-ui-part='card-main']:disabled) {
 		opacity: 1;
 	}
-	.workspace-suspended-card :deep(.ui-card__actions) {
+	.workspace-suspended-card :deep([data-ui-part='card-actions']) {
 		display: flex;
 		flex-wrap: nowrap;
 		gap: 2px;
@@ -142,11 +142,11 @@
 			flex-wrap: wrap;
 			gap: 2px;
 		}
-		.workspace-suspended-card :deep(.ui-card__main) {
+		.workspace-suspended-card :deep([data-ui-part='card-main']) {
 			flex-basis: 100%;
 			padding-block: 7px 2px;
 		}
-		.workspace-suspended-card :deep(.ui-card__side) {
+		.workspace-suspended-card :deep([data-ui-part='card-side']) {
 			margin-inline: auto;
 		}
 	}

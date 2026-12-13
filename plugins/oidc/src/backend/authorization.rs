@@ -116,6 +116,7 @@ impl<C: SyncHttpClient> Service<C> {
         if let Some(id) = &transaction {
             body["transaction"] = json!(id)
         }
+        let login = transaction.is_none();
         self.pending.insert(
             state.secret().to_owned(),
             Flow {
@@ -129,7 +130,11 @@ impl<C: SyncHttpClient> Service<C> {
                 expires: Instant::now() + Duration::from_secs(300),
             },
         );
-        Ok(reply(body))
+        let mut response = reply(body);
+        if login {
+            response["challengeId"] = json!(state.secret());
+        }
+        Ok(response)
     }
 
     pub(super) fn finish(

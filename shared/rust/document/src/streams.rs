@@ -6,7 +6,7 @@ use nexus_plugin::{Host, Problem};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, TryLockError};
 
 const INLINE: usize = 1024 * 1024;
 const CHUNK: usize = 256 * 1024;
@@ -77,11 +77,13 @@ pub fn event(input: Value) -> Result<Value, Problem> {
 /// Called after dispatch has drained. A busy or poisoned registry cannot
 /// certify this library image for reuse by another plugin instance.
 pub fn reset() -> bool {
-    let Ok(mut streams) = STREAMS.try_lock() else {
-        return false;
+    let mut streams = match STREAMS.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(err)) => err.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
     };
     *streams = HashMap::new();
-    true
+    !STREAMS.is_poisoned()
 }
 
 #[test]
@@ -100,6 +102,17 @@ fn reset_requires_exclusive_access_and_releases_the_registry() {
     assert!(reset());
     assert!(reset());
     assert_eq!(event(json!({"id":"old","event":"read"})), Err(FAILED));
+    assert_eq!(STREAMS.lock().unwrap().capacity(), 0);
+
+    // Even when a callback panics, the retired library must release its snapshots.
+    let _ = std::panic::catch_unwind(|| {
+        let mut streams = STREAMS.lock().unwrap();
+        streams.reserve(16);
+        panic!("stream callback failed");
+    });
+    assert!(!reset());
+    assert!(STREAMS.is_poisoned());
+    STREAMS.clear_poison();
     assert_eq!(STREAMS.lock().unwrap().capacity(), 0);
 }
 

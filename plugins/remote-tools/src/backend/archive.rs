@@ -121,6 +121,7 @@ pub(super) struct Task {
     bytes: u64,
     current: String,
     issue: Option<Problem>,
+    cleanup_unconfirmed: bool,
 }
 
 impl Service {
@@ -168,6 +169,7 @@ impl Service {
                 let state = task.close(host);
                 let completed = if state == "closed" { 0 } else { task.completed };
                 if state != "pending" {
+                    self.cleanup_unconfirmed |= task.cleanup_unconfirmed;
                     self.archives.remove(id);
                 }
                 json!({"state":state,"completedItems":completed})
@@ -182,9 +184,8 @@ impl Service {
             if handle.is_some_and(|h| h != task.handle) {
                 return true;
             }
-            if matches!(task.close(host), "pending" | "unknown") {
-                self.cleanup_unconfirmed = true;
-            }
+            task.close(host);
+            self.cleanup_unconfirmed |= task.cleanup_unconfirmed;
             false
         });
     }
@@ -265,6 +266,7 @@ impl Task {
             bytes: 0,
             current: String::new(),
             issue: None,
+            cleanup_unconfirmed: false,
         })
     }
 
@@ -340,7 +342,10 @@ impl Task {
         Ok(true)
     }
 
-    fn cleanup(&self, host: &dyn Host) -> Result<bool, Problem> {
+    fn cleanup(&mut self, host: &dyn Host) -> Result<bool, Problem> {
+        // The publication result can be unknown even after SSH confirms
+        // cleanup. Keep the latter independent until the task is discarded.
+        self.cleanup_unconfirmed = true;
         let result = if self.stage.is_empty() {
             call(
                 host,
@@ -354,11 +359,12 @@ impl Task {
                 json!({"handle":self.handle,"path":self.stage}),
             )?
         };
-        match result.get("pending") {
-            Some(Value::Bool(pending)) => Ok(!pending),
-            None if result.as_object().is_some_and(|body| body.is_empty()) => Ok(true),
-            _ => Err(UNKNOWN),
-        }
+        self.cleanup_unconfirmed = match result.get("pending") {
+            Some(Value::Bool(pending)) => *pending,
+            None if result.as_object().is_some_and(|body| body.is_empty()) => false,
+            _ => return Err(UNKNOWN),
+        };
+        Ok(!self.cleanup_unconfirmed)
     }
 
     fn close(&mut self, host: &dyn Host) -> &'static str {

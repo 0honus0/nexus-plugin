@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ErrorDetailSchema } from '../../../../shared/browser/workspace/workspace-diagnostic-types.js';
-import { FileHostConfirmationSchema, FileSessionIdentitySchema } from './file-session-types.js';
+import { HostConfirmationSchema } from '../../../../shared/browser/connections/ssh-host-trust.js';
+import { FileSessionIdentitySchema } from './file-session-types.js';
 
 export const TransferKindSchema = z.enum(['upload', 'download', 'copy', 'move', 'compress', 'extract']);
 
@@ -60,13 +61,11 @@ export const TransferTaskSchema = z.object({
 	updatedAt: z.number(),
 	retryable: z.boolean(),
 	error: ErrorDetailSchema.optional(),
-	host: FileHostConfirmationSchema.optional(),
+	host: HostConfirmationSchema.optional(),
 	replacedBy: z.uuid().optional(),
 });
 
 export type TransferTask = z.infer<typeof TransferTaskSchema>;
-
-export type TransferKind = z.infer<typeof TransferKindSchema>;
 
 export const TransferProgressUpdateSchema = TransferTaskSchema.pick({
 	id: true,
@@ -81,7 +80,7 @@ export const TransferProgressUpdateSchema = TransferTaskSchema.pick({
 });
 
 export const TransferEventSchema = z.discriminatedUnion('type', [
-	z.object({ type: z.literal('snapshot'), tasks: z.array(TransferTaskSchema) }),
+	z.object({ type: z.literal('snapshot'), more: z.boolean(), tasks: z.array(TransferTaskSchema) }),
 	z.object({
 		type: z.literal('changed'),
 		tasks: z.array(TransferTaskSchema),
@@ -90,8 +89,6 @@ export const TransferEventSchema = z.discriminatedUnion('type', [
 		directorySessions: z.array(z.uuid()),
 	}),
 ]);
-
-export type TransferEvent = z.infer<typeof TransferEventSchema>;
 
 export const isTransferFinished = (state: TransferTask['state']) =>
 	['completed', 'skipped', 'failed', 'canceled', 'unknown'].includes(state);

@@ -1,3 +1,4 @@
+import { localized } from '../../../../shared/browser/i18n/messages.js';
 import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
 import { defineAsyncComponent, defineComponent, h, shallowRef } from 'vue';
 import { Monitor } from '@lucide/vue';
@@ -14,7 +15,11 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 	});
 	attachPluginStylesheet(context, import.meta.url);
 
-	const services = shallowRef<{ connections: ConnectionsClientApi; credentials: CredentialsClientApi }>();
+	const services = shallowRef<{
+		connections: ConnectionsClientApi;
+		credentials: CredentialsClientApi;
+		dependencySignal: AbortSignal;
+	}>();
 	const App = defineAsyncComponent(() => import('./DesktopApp.vue'));
 	const component = defineComponent({
 		props: ['context', 'view'],
@@ -28,7 +33,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			{
 				id: 'main',
 
-				label: (locale?: string) => (locale === 'zh' ? messages.zh.title : messages.en.title),
+				label: (locale) => localized(messages, locale).title,
 
 				icon: Monitor,
 				component,
@@ -43,11 +48,16 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			connections: ['@nexus-terminal/connections', 'connections'],
 			credentials: ['@nexus-terminal/credentials', 'credentials'],
 		},
-		({ plugin, onDispose }) => {
-			services.value = plugin;
-			onDispose(() => {
-				services.value = undefined;
-			});
+		({ plugin, signal }) => {
+			signal.throwIfAborted();
+			services.value = { ...plugin, dependencySignal: signal };
+			signal.addEventListener(
+				'abort',
+				() => {
+					if (services.value?.dependencySignal === signal) services.value = undefined;
+				},
+				{ once: true },
+			);
 			context.self.readiness.set({ state: 'ready' });
 		},
 	);

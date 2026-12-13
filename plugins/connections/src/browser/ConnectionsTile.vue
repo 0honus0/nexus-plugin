@@ -1,6 +1,6 @@
 <script setup lang="ts">
 	import { Server } from '@lucide/vue';
-	import { computed, onMounted, watchEffect, type Ref } from 'vue';
+	import { computed, onMounted } from 'vue';
 	import { useI18n } from 'vue-i18n';
 	import { UiActionCard } from 'nexus-terminal/browser/ui';
 	import type { PluginApplicationTileProps } from 'nexus-terminal/browser';
@@ -9,9 +9,9 @@
 	import type { ConnectionsClient } from './connections-client-api.js';
 	import { messages } from './messages.js';
 
-	const props = defineProps<PluginApplicationTileProps & { runtime: ConnectionsClient; label: Ref<string> }>();
+	const props = defineProps<PluginApplicationTileProps & { runtime: ConnectionsClient }>();
 	const { t, n } = useI18n({ useScope: 'local', messages });
-	watchEffect(() => (props.label.value = t('title')));
+
 	const { catalog, loaded } = props.runtime;
 	const saved = computed(() => catalog.value.connections.length);
 	const savedCount = computed(() => formatCount(saved.value));
@@ -69,7 +69,7 @@
 				<span class="connections-tile__icon"><Server aria-hidden="true" /></span>
 				<span class="connections-tile__title">{{ t('title') }}</span>
 			</span>
-			<span v-if="shape !== 'compact'" class="connections-tile__groups">
+			<span class="connections-tile__groups">
 				<span v-for="group in groups" :key="group.type" class="connections-tile__group" :data-type="group.type">
 					<strong :title="loaded ? n(group.count) : undefined">{{ formatCount(group.count) }}</strong>
 					<span>{{ t('types.' + group.type) }}</span>
@@ -239,7 +239,7 @@
 		--_vnc: #57d8c7;
 	}
 
-	.connections-tile :deep(.ui-action-card__content) {
+	.connections-tile :deep([data-ui-part='action-card-content']) {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;
 		align-items: center;
@@ -389,7 +389,7 @@
 		font-size: clamp(13px, 15cqmin, 30px);
 	}
 
-	.connections-tile:is([data-shape='compact'], [data-shape='tall']) :deep(.ui-action-card__content) {
+	.connections-tile:is([data-shape='compact'], [data-shape='tall']) :deep([data-ui-part='action-card-content']) {
 		grid-template-columns: minmax(0, 1fr);
 		grid-template-rows: auto minmax(0, 1fr);
 	}
@@ -411,7 +411,7 @@
 		--_ring-size: min(86cqi, 44cqb, 103px);
 	}
 
-	.connections-tile[data-shape='large'] :deep(.ui-action-card__content) {
+	.connections-tile[data-shape='large'] :deep([data-ui-part='action-card-content']) {
 		padding: clamp(9px, 6cqmin, 18px);
 	}
 
@@ -440,7 +440,7 @@
 	}
 
 	@container (max-width: 284px) {
-		.connections-tile[data-shape='large'] :deep(.ui-action-card__content) {
+		.connections-tile[data-shape='large'] :deep([data-ui-part='action-card-content']) {
 			grid-template-columns: minmax(0, 1fr);
 			grid-template-rows: auto minmax(0, 1fr);
 		}
@@ -462,7 +462,7 @@
 		justify-content: flex-start;
 	}
 
-	.connections-tile[data-shape='wide'] :deep(.ui-action-card__content) {
+	.connections-tile[data-shape='wide'] :deep([data-ui-part='action-card-content']) {
 		--_side-size: min(18cqi, 56cqb, 60px);
 		grid-template-columns: auto minmax(0, 1fr) auto;
 		grid-template-rows: minmax(0, 1fr) auto auto minmax(0, 1fr);
@@ -511,7 +511,7 @@
 		.connections-tile[data-shape='wide'] .connections-tile__icon {
 			display: none;
 		}
-		.connections-tile[data-shape='wide'] :deep(.ui-action-card__content) {
+		.connections-tile[data-shape='wide'] :deep([data-ui-part='action-card-content']) {
 			grid-template-columns: minmax(0, 1fr) auto;
 		}
 		.connections-tile[data-shape='wide'] :is(.connections-tile__title, .connections-tile__groups) {
@@ -522,7 +522,7 @@
 		}
 	}
 
-	.connections-tile[data-size='2x1'] :deep(.ui-action-card__content) {
+	.connections-tile[data-size='2x1'] :deep([data-ui-part='action-card-content']) {
 		grid-template-columns: minmax(0, 52cqi) auto;
 		grid-template-rows: auto;
 		place-content: safe center;
@@ -570,7 +570,7 @@
 		grid-column: 2;
 	}
 
-	.connections-tile:is([data-size='2x2'], [data-size='2x3']) :deep(.ui-action-card__content) {
+	.connections-tile:is([data-size='2x2'], [data-size='2x3']) :deep([data-ui-part='action-card-content']) {
 		grid-template-columns: minmax(0, 1fr);
 		grid-template-rows: auto minmax(0, 1fr) auto;
 		gap: clamp(6px, 3cqb, 12px);

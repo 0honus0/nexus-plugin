@@ -29,6 +29,7 @@
 			class="theme-color__picker"
 			type="color"
 			:aria-label="pickerLabel"
+			:data-ui-tooltip="pickerLabel"
 			:value="color"
 			@input="update(($event.target as HTMLInputElement).value)"
 		/>
@@ -38,6 +39,7 @@
 			:invalid="!parsed.success"
 			placeholder="#RRGGBB"
 			autocomplete="off"
+			autocapitalize="off"
 			:spellcheck="false"
 			maxlength="7"
 			@update:model-value="update"

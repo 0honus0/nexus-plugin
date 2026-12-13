@@ -2,7 +2,7 @@
 //! shell has explicitly reported a prompt since the most recent input.
 use crate::{
     history::plain,
-    sessions::{call, cancelled, ok, string, Session, State, Terminal, DISCONNECTED, TOOLS},
+    sessions::{call, ok, string, Session, State, Terminal, DISCONNECTED, TOOLS},
     Reply,
 };
 use nexus_plugin::{Host, Problem, Request, INVALID};
@@ -231,7 +231,7 @@ impl Session {
         if check["status"] != 200 || check["body"]["kind"] != "directory" {
             return Err(Problem(409, "WORKSPACE_NOT_A_DIRECTORY"));
         }
-        if cancelled(host) {
+        if host.cancelled() {
             return Err(Problem(409, "WORKSPACE_DIRECTORY_CANCELED"));
         }
         self.directory.input();

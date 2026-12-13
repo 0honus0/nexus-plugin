@@ -6,6 +6,7 @@
 	import type { TerminalKey } from './terminal-keys';
 	import type { TerminalModifier } from './terminal-sticky-modifiers';
 	import type { WorkspaceI18n } from '../workspace-i18n';
+
 	const props = defineProps<{
 		input: TerminalInput;
 		active: boolean;
@@ -69,7 +70,7 @@
 				name: definition.label,
 				state: props.i18n.t('modifierState.' + props.input.modifiers.levels[definition.id]),
 			});
-		if (definition.kind === 'page') return props.i18n.t('functionKeys');
+		if (definition.id === 'fn') return props.i18n.t('functionKeys');
 		return /^f\d+$/.test(definition.id) && typeof definition.label === 'string'
 			? definition.label
 			: props.i18n.t('keys.' + definition.id);
@@ -91,11 +92,10 @@
 		clearInterval(repeat);
 	}
 
-	function press(event: PointerEvent, key: string) {
-		event.preventDefault();
+	function press(event: PointerEvent, key: TerminalKey) {
 		if (!props.active || !props.enabled || event.button !== 0) return;
 		stop();
-		props.input.key(key as TerminalKey);
+		props.input.key(key);
 		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
 		if (
 			['arrowUp', 'arrowDown', 'arrowLeft', 'arrowRight', 'backspace', 'delete', 'pageUp', 'pageDown'].includes(
@@ -103,24 +103,23 @@
 			)
 		)
 			delay = setTimeout(() => {
-				repeat = setInterval(() => props.input.key(key as TerminalKey), 65);
+				repeat = setInterval(() => {
+					if (props.active && props.enabled) props.input.key(key);
+					else stop();
+				}, 65);
 			}, 400);
 	}
 
-	watch(
-		() => [props.active, props.enabled],
-		() => {
-			stop();
-			if (!props.active || !props.enabled) props.input.modifiers.clear();
-		},
-	);
-	const visibility = useDocumentVisibility();
-	watch(visibility, () => {
+	function reset() {
 		stop();
 		props.input.modifiers.clear();
-	});
-	useEventListener(window, 'blur', stop);
-	onScopeDispose(stop);
+		functionPage.value = false;
+	}
+
+	watch(() => [props.active, props.enabled], reset, { flush: 'sync' });
+	watch(useDocumentVisibility(), reset);
+	useEventListener(window, 'blur', reset);
+	onScopeDispose(reset);
 </script>
 <template>
 	<div class="workspace-keyboard" role="toolbar" :aria-label="i18n.t('keyboard')" @contextmenu.prevent>
@@ -131,7 +130,8 @@
 					v-else
 					type="button"
 					:data-key="definition.id"
-					:disabled="!enabled"
+					:disabled="!active || !enabled"
+					:data-ui-tooltip="label(definition)"
 					:aria-label="label(definition)"
 					:aria-pressed="
 						definition.kind === 'modifier'

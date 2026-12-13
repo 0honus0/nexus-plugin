@@ -14,7 +14,7 @@
 		i18n: WorkspaceI18n;
 		highlightLimit: number;
 	}>();
-	const emit = defineEmits<{ open: []; clearSelection: []; focusTerminal: []; revealMatch: [] }>();
+	const emit = defineEmits<{ clearSelection: []; focusTerminal: []; revealMatch: [] }>();
 	const panelId = useId();
 	const panel = ref<HTMLElement>();
 	const trigger = ref<InstanceType<typeof UiButton>>();
@@ -47,6 +47,15 @@
 		return i18n.t('terminalSearch.position', { index: i18n.n(resultIndex + 1), count });
 	});
 
+	const counter = computed(() => {
+		if (!results.value || !query.value) return '';
+		const { resultIndex, resultCount } = results.value;
+		const count = props.i18n.n(resultCount);
+		if (resultCount >= props.highlightLimit) return count + '+';
+		if (resultIndex < 0 || !resultCount) return count;
+		return props.i18n.n(resultIndex + 1) + ' / ' + count;
+	});
+
 	function clear(): void {
 		props.addon.clearDecorations();
 		emit('clearSelection');
@@ -67,22 +76,20 @@
 		if (!props.active || !panel.value) return;
 		if (!visible.value) {
 			fromTerminal = terminalShortcut;
-			emit('open');
 			visible.value = true;
 			// Unhide before focusing so the focus call stays in the touch activation.
 			panel.value.hidden = false;
 		}
-		const input = field.value?.$el.querySelector('input') as HTMLInputElement | undefined;
-		input?.focus({ preventScroll: true });
-		input?.select();
+		field.value?.focus({ preventScroll: true });
+		field.value?.select();
 	}
 
-	function close(restoreFocus = true): void {
+	function close(): void {
 		if (!visible.value) return;
 		visible.value = false;
 		query.value = '';
 		clear();
-		if (!restoreFocus || !props.active) return;
+		if (!props.active) return;
 		if (fromTerminal) emit('focusTerminal');
 		else void nextTick(() => !visible.value && props.active && trigger.value?.$el.focus({ preventScroll: true }));
 	}
@@ -102,7 +109,8 @@
 	watch(
 		() => props.active,
 		(active) => {
-			if (!active) close(false);
+			// The pane stays mounted across tab and layout changes. Only explicit dismissal resets search.
+			if (active && visible.value && query.value) emit('revealMatch');
 		},
 	);
 	defineExpose({ open, visible });
@@ -114,6 +122,7 @@
 			<UiButton
 				v-show="active && (!visible || !!triggerTarget)"
 				ref="trigger"
+				class="workspace-search-trigger"
 				:appearance="triggerTarget ? 'ghost' : 'soft'"
 				density="compact"
 				icon-only
@@ -123,7 +132,7 @@
 				:aria-label="i18n.t('terminalSearch.open')"
 				:title="i18n.t('terminalSearch.open')"
 				@click="open()"
-				><Search :size="17"
+				><Search :size="16"
 			/></UiButton>
 		</Teleport>
 		<div
@@ -149,7 +158,14 @@
 			>
 				<template #leading><Search :size="14" aria-hidden="true" /></template>
 				<template #trailing>
-					<span class="workspace-terminal-search__status" role="status">{{ resultLabel }}</span>
+					<span
+						class="workspace-terminal-search__status"
+						role="status"
+						:aria-label="resultLabel"
+						:data-ui-tooltip="resultLabel"
+						:data-empty="results?.resultCount === 0 || undefined"
+						>{{ counter }}</span
+					>
 				</template>
 			</UiInput>
 			<div class="workspace-terminal-search__actions">
@@ -161,7 +177,7 @@
 						:aria-label="i18n.t('terminalSearch.previous')"
 						:title="i18n.t('terminalSearch.previous')"
 						@click="find('previous')"
-						><ChevronUp :size="17"
+						><ChevronUp :size="16"
 					/></UiButton>
 					<UiButton
 						appearance="ghost"
@@ -170,7 +186,7 @@
 						:aria-label="i18n.t('terminalSearch.next')"
 						:title="i18n.t('terminalSearch.next')"
 						@click="find('next')"
-						><ChevronDown :size="17"
+						><ChevronDown :size="16"
 					/></UiButton>
 				</div>
 				<UiButton
@@ -179,7 +195,7 @@
 					:aria-label="i18n.t('terminalSearch.close')"
 					:title="i18n.t('terminalSearch.close')"
 					@click="close()"
-					><X :size="17"
+					><X :size="16"
 				/></UiButton>
 			</div>
 		</div>
@@ -221,11 +237,11 @@
 		border-radius: 7px;
 		background: color-mix(in srgb, var(--ui-text) 4%, var(--ui-surface));
 	}
-	.workspace-terminal-search__actions :deep(.ui-button) {
+	.workspace-terminal-search__actions :deep([data-ui='button']) {
 		--ui-button-height: 32px;
 		--ui-button-radius: 6px;
 	}
-	.workspace-terminal-search__panel :deep(.ui-input) {
+	.workspace-terminal-search__panel :deep([data-ui='input']) {
 		--ui-input-height: 34px;
 		--ui-control-padding-inline: 7px;
 		--ui-control-gap: 5px;
@@ -261,10 +277,10 @@
 		}
 	}
 	@media (pointer: coarse) {
-		.workspace-terminal-search__actions :deep(.ui-button) {
+		.workspace-terminal-search__actions :deep([data-ui='button']) {
 			--ui-button-height: 36px;
 		}
-		.workspace-terminal-search__panel :deep(.ui-input) {
+		.workspace-terminal-search__panel :deep([data-ui='input']) {
 			--ui-input-height: 38px;
 		}
 	}

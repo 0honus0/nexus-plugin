@@ -1,5 +1,5 @@
 import type { PluginViewApi } from 'nexus-terminal/browser';
-import type { Ref } from 'vue';
+import type { DefineSetupFnComponent, Ref } from 'vue';
 import type { Credential, CredentialInput } from '../shared/credentials-types.js';
 
 export type { Credential, CredentialInput, CredentialPatch } from '../shared/credentials-types.js';
@@ -10,11 +10,23 @@ export interface CredentialCreateOptions {
 	readonly silent?: boolean;
 }
 
+export interface CredentialPickerProps {
+	readonly view: PluginViewApi;
+	readonly signal: AbortSignal;
+	readonly types: readonly Credential['type'][];
+	readonly currentId?: string;
+}
+
+export type CredentialPickerEvents = {
+	finish: (item: Credential | undefined) => void;
+};
+
 export interface CredentialsClientApi {
 	readonly items: Readonly<Ref<readonly Credential[]>>;
 	readonly loaded: Readonly<Ref<boolean>>;
 	refresh(signal?: AbortSignal): Promise<void>;
-	openManager(): void;
+	/** Mount once per operation. Only an explicit choice or successful creation returns a summary. */
+	readonly picker: DefineSetupFnComponent<CredentialPickerProps, CredentialPickerEvents>;
 	create(input: CredentialInput, options?: CredentialCreateOptions): Promise<Credential>;
 }
 

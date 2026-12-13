@@ -9,7 +9,7 @@
 	interface DirectoryOption {
 		readonly name: string;
 		readonly path: string;
-		readonly parent?: boolean;
+
 		readonly disabled?: boolean;
 	}
 
@@ -19,7 +19,7 @@
 			entries: FileEntry[];
 			i18n: FileManagerI18n;
 			busy: boolean;
-			parent?: string;
+
 			empty?: boolean;
 		}>(),
 		{ empty: true },
@@ -27,14 +27,13 @@
 	const emit = defineEmits<{ browse: [path: string] }>();
 	const { t } = props.i18n;
 	const list = useTemplateRef<HTMLElement>('list');
-	const rowHeight = 40;
+	const rowHeight = 44;
 	const options = computed<DirectoryOption[]>(() => {
-		const children = props.entries.length
+		return props.entries.length
 			? props.entries
 			: props.empty
 				? [{ name: t('filesMenu.noSubfolders'), path: '', disabled: true }]
 				: [];
-		return props.parent === undefined ? children : [{ name: '..', path: props.parent, parent: true }, ...children];
 	});
 
 	function focus() {
@@ -65,9 +64,7 @@
 							class="workspace-directory-option"
 							:value="option.path"
 							:disabled="option.disabled"
-							:data-parent="option.parent || undefined"
-							:aria-label="option.parent ? t('filesMenu.parentFolder') : undefined"
-							:title="option.parent ? t('filesMenu.parentFolder') : option.name"
+							:data-ui-tooltip="option.name"
 							@select.prevent="emit('browse', option.path)"
 						>
 							<FileIcon v-if="!option.disabled" :name="option.name" kind="directory" />

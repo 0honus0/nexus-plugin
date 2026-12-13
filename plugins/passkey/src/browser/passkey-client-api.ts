@@ -21,6 +21,11 @@ import {
 
 let cancelActiveCeremony: (() => void) | undefined;
 
+// Give each HTTP exchange its own budget. The authenticator prompt belongs to the action.
+export function passkeyRequestSignal(lifetime: AbortSignal): AbortSignal {
+	return AbortSignal.any([lifetime, AbortSignal.timeout(15_000)]);
+}
+
 export function passkeysSupported(): boolean {
 	return isSecureContext && browserSupportsWebAuthn() && PasskeyOriginSchema.safeParse(location.origin).success;
 }
@@ -54,7 +59,7 @@ export async function registerPasskey(context: PluginContextApi, signal: AbortSi
 		PasskeyRegistrationOptionsSchema,
 		{
 			method: 'POST',
-			signal,
+			signal: passkeyRequestSignal(signal),
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ origin: location.origin }),
 		},
@@ -62,7 +67,7 @@ export async function registerPasskey(context: PluginContextApi, signal: AbortSi
 	const credential = await ceremony(signal, () => startRegistration({ optionsJSON: options }));
 	return context.app.http.json('/passkeys/verify', PasskeySchema, {
 		method: 'POST',
-		signal,
+		signal: passkeyRequestSignal(signal),
 		headers: { 'content-type': 'application/json' },
 		body: JSON.stringify({ transaction, credential }),
 	});
@@ -77,9 +82,11 @@ async function loginRequest<Schema extends z.ZodType>(
 	body: object,
 ): Promise<z.output<Schema>> {
 	// The host supplies the public auth namespace separately from the session-only plugin API.
+	const signal = passkeyRequestSignal(action.signal);
+	signal.throwIfAborted();
 	const response = await fetch(new URL(path, new URL(action.baseURL, location.origin)), {
 		method: 'POST',
-		signal: action.signal,
+		signal,
 		credentials: 'same-origin',
 		redirect: 'error',
 		headers: { 'content-type': 'application/json' },
@@ -87,9 +94,12 @@ async function loginRequest<Schema extends z.ZodType>(
 	});
 	if (!response.ok) {
 		const error = ErrorSchema.safeParse(await response.json().catch(() => undefined));
+		signal.throwIfAborted();
 		throw new PluginHttpError(response.status, error.data?.code ?? 'PASSKEY_LOGIN_FAILED');
 	}
-	return schema.parse(await response.json());
+	const data: unknown = await response.json();
+	signal.throwIfAborted();
+	return schema.parse(data);
 }
 
 export async function signInWithPasskey(action: AuthLoginActionApi) {
@@ -107,7 +117,8 @@ export function reportPasskeyFailure(context: PluginContextApi, cause: unknown, 
 	if (signal.aborted || context.signal.aborted) return;
 	const code =
 		cause instanceof Error &&
-		(cause.name === 'NotAllowedError' ||
+		(cause.name === 'TimeoutError' ||
+			cause.name === 'NotAllowedError' ||
 			(cause.cause instanceof DOMException && cause.cause.name === 'NotAllowedError') ||
 			('code' in cause && cause.code === 'ERROR_CEREMONY_ABORTED'))
 			? 'PASSKEY_CANCELLED'

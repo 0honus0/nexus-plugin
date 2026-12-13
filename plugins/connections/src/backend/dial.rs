@@ -268,12 +268,6 @@ fn ssh_failure(c: &Connection, stage: &str, expected: &str, body: &Value) -> Val
     issue(code, stage, &c.id, &p.host, p.port)
 }
 
-fn cancelled(host: &dyn Host) -> bool {
-    !host
-        .invoke(c"request.cancelled", json!({}))
-        .is_ok_and(|v| v["cancelled"] == false)
-}
-
 // The SSH instance owns the pending handshake. Close by job ID even on
 // malformed polls and cancelled requests. A delivered handle is independent.
 struct Handshake<'a> {
@@ -297,7 +291,7 @@ struct Transport<'a> {
 impl Transport<'_> {
     fn connect(&mut self, args: Value) -> Result<Value, Value> {
         let aborted = || json!({"code":"SSH_OPERATION_CANCELLED"});
-        if cancelled(self.host) {
+        if self.host.cancelled() {
             return Err(aborted());
         }
         let (status, started) = call(self.host, SSH, "ssh.connect", args);
@@ -313,12 +307,12 @@ impl Transport<'_> {
             job,
         };
         loop {
-            if cancelled(self.host) {
+            if self.host.cancelled() {
                 return Err(aborted());
             }
             // No SSH invocation is held while waiting on the network.
             std::thread::sleep(Duration::from_millis(20));
-            if cancelled(self.host) {
+            if self.host.cancelled() {
                 return Err(aborted());
             }
             let (status, body) = call(self.host, SSH, "ssh.connect.poll", json!({"job":job}));
@@ -332,7 +326,7 @@ impl Transport<'_> {
                         .filter(|h| !h.is_empty())
                         .ok_or(Value::Null)?;
                     self.handle = handle.to_owned();
-                    if cancelled(self.host) {
+                    if self.host.cancelled() {
                         return Err(aborted());
                     }
                     return Ok(body);
@@ -404,7 +398,7 @@ impl Database {
         let outcome = if target.profile.kind == Kind::Ssh {
             self.dial(host, &target, opts)?
         } else {
-            test_desktop(&target)
+            test_desktop(host, &target)
         };
         let result = if outcome.0 == 200 {
             json!({"ok":true,"durationMs":start.elapsed().as_millis()})
@@ -425,13 +419,16 @@ impl Database {
             return Ok((409, issue(code, "route", &target.id, &p.host, p.port)));
         }
         let target_failure = |code: &str| (409, issue(code, "target", &target.id, &p.host, p.port));
-        if cancelled(host) {
+        if host.cancelled() {
             return Ok(target_failure("SSH_OPERATION_CANCELLED"));
         }
         if let Some(expected) = &opts.expected {
             if let Err(code) = expected.check(host, p) {
                 return Ok(target_failure(code));
             }
+        }
+        if p.credential_id.is_none() && opts.credential.is_none() {
+            return Ok(target_failure("CONNECTIONS_CREDENTIAL_REQUIRED"));
         }
         let automatic = opts.expected.as_ref().filter(|e| !e.manual);
         let mut proxy = match proxy_options(host, p) {
@@ -527,7 +524,7 @@ impl Database {
                     return Ok(target_failure("CONNECTIONS_CREDENTIAL_REQUIRED"));
                 };
                 let (status, metadata) = call(host, CREDENTIALS, "get", json!({"id":id}));
-                if cancelled(host) {
+                if host.cancelled() {
                     return Ok(target_failure("SSH_OPERATION_CANCELLED"));
                 }
                 if status != 200
@@ -562,7 +559,7 @@ impl Database {
                 }
             }
         }
-        if cancelled(host) {
+        if host.cancelled() {
             return Ok(target_failure("SSH_OPERATION_CANCELLED"));
         }
         if !pins.is_empty() {
@@ -577,7 +574,7 @@ impl Database {
             self.store(host)?;
         }
         if !opts.test {
-            if cancelled(host) {
+            if host.cancelled() {
                 return Ok(target_failure("SSH_OPERATION_CANCELLED"));
             }
             output["handle"] = json!(std::mem::take(&mut transport.handle));
@@ -586,19 +583,19 @@ impl Database {
     }
 }
 
-fn test_desktop(c: &Connection) -> (u16, Value) {
+fn test_desktop(host: &dyn Host, c: &Connection) -> (u16, Value) {
     let p = &c.profile;
-    let name = p
-        .host
-        .strip_prefix('[')
-        .and_then(|v| v.strip_suffix(']'))
-        .unwrap_or(&p.host);
     let failure = |code: &str| (409, issue(code, "target", &c.id, &p.host, p.port));
-    if name.is_empty() {
-        return failure("CONNECTIONS_INVALID_REQUEST");
+    let cancelled = || failure("CONNECTIONS_OPERATION_CANCELLED");
+    if host.cancelled() {
+        return cancelled();
     }
     let deadline = Instant::now() + Duration::from_secs(5);
-    let Ok(addresses) = (name, p.port).to_socket_addrs() else {
+    let addresses = (p.host.as_str(), p.port).to_socket_addrs();
+    if host.cancelled() {
+        return cancelled();
+    }
+    let Ok(addresses) = addresses else {
         return failure("CONNECTIONS_HOST_LOOKUP_FAILED");
     };
     let mut code = "CONNECTIONS_HOST_LOOKUP_FAILED";
@@ -606,7 +603,11 @@ fn test_desktop(c: &Connection) -> (u16, Value) {
         let Some(timeout) = deadline.checked_duration_since(Instant::now()) else {
             return failure("CONNECTIONS_PORT_TIMEOUT");
         };
-        match TcpStream::connect_timeout(&address, timeout) {
+        let attempt = TcpStream::connect_timeout(&address, timeout);
+        if host.cancelled() {
+            return cancelled();
+        }
+        match attempt {
             Ok(_) => return (200, Value::Null),
             Err(e) => {
                 code = match e.kind() {

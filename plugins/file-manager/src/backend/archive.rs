@@ -157,11 +157,3 @@ impl ArchiveJob {
         }
     }
 }
-
-fn dispatch_error(err: Problem) -> Problem {
-    if err == INTERNAL || err.1 == "WORKSPACE_SESSION_DISCONNECTED" {
-        UNKNOWN
-    } else {
-        err
-    }
-}

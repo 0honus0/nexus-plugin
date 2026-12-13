@@ -101,27 +101,20 @@ export function attachMobileInput(
 		inputField.value = '';
 	}
 
-	field.addEventListener('beforeinput', beforeInput);
-	field.addEventListener('input', input);
-	field.addEventListener('compositionstart', compositionStart);
-	field.addEventListener('compositionend', compositionEnd);
-	field.addEventListener('blur', release);
-	window.addEventListener('blur', release);
+	const listeners = new AbortController();
+	const { signal } = listeners;
+	field.addEventListener('beforeinput', beforeInput, { signal });
+	field.addEventListener('input', input, { signal });
+	field.addEventListener('compositionstart', compositionStart, { signal });
+	field.addEventListener('compositionend', compositionEnd, { signal });
+	field.addEventListener('blur', release, { signal });
+	window.addEventListener('blur', release, { signal });
 	if (captureKeys) {
-		field.addEventListener('keydown', keydown);
-		field.addEventListener('keyup', keyup);
+		field.addEventListener('keydown', keydown, { signal });
+		field.addEventListener('keyup', keyup, { signal });
 	}
 	return () => {
 		release();
-		field.removeEventListener('beforeinput', beforeInput);
-		field.removeEventListener('input', input);
-		field.removeEventListener('compositionstart', compositionStart);
-		field.removeEventListener('compositionend', compositionEnd);
-		field.removeEventListener('blur', release);
-		window.removeEventListener('blur', release);
-		if (captureKeys) {
-			field.removeEventListener('keydown', keydown);
-			field.removeEventListener('keyup', keyup);
-		}
+		listeners.abort();
 	};
 }

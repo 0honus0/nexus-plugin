@@ -44,13 +44,14 @@
 		:close-label="t('close')"
 		:address="certificate && { host: certificate.host, port: certificate.port, label: t('certificateAddress') }"
 		:fingerprints="fingerprints"
+		:hint="t('verifyFingerprint')"
 		:warning="previous ? t('certificateChanged') : undefined"
 		:details="details"
 		@cancel="emit('cancel')"
 	>
 		<template #footer>
 			<UiButton @click="emit('cancel')">{{ t('cancel') }}</UiButton>
-			<UiButton @click="emit('trust', true)">{{ t('acceptPermanently') }}</UiButton>
+			<UiButton tone="warning" @click="emit('trust', true)">{{ t('acceptPermanently') }}</UiButton>
 			<UiButton tone="primary" appearance="solid" @click="emit('trust', false)">{{ t('accept') }}</UiButton>
 		</template>
 	</ServerIdentityDialog>

@@ -2,9 +2,13 @@
 
 从连接管理选择 RDP 或 VNC 档案。浏览器按需加载 IronRDP 和 noVNC 客户端，使用网关模式时需在服务端配置网关。部署时保持独立的 IronRDP WASM 与 JavaScript 文件位于同一目录。
 
-远程桌面使用连接管理保存的 RDP 与 VNC 连接。RDP 必须关联密码凭据，VNC 可以连接允许无密码访问的服务器。原生模式使用浏览器中的 IronRDP 和 noVNC。Guacamole 模式由独立的 guacd 进程连接目标。
+RDP 必须关联密码凭据，VNC 可以连接允许无密码访问的服务器。主动连接时缺少必需凭据或已选凭据失效，可在当前窗口补全认证。保存后继续连接一次，取消则返回原列表。Guacamole 模式由独立的 guacd 进程连接目标。网关状态查询最多等待 5 秒，超时或失败时可在连接方式下方重试，原生模式始终可选。
 
-后端通过 Rust SDK 实现 Nexus 原生 ABI，发布包中的入口为 `native/backend.so`。插件直接调用连接管理和凭据管理的公开接口。WebSocket 的网络任务由插件实例统一管理，宿主回调仅在当前请求中使用。
+触屏控制栏可在顶部和底部之间切换。双指捏合或张开在本地缩放画面，双指平移滚动远端内容，双指轻点发送右键。在「更多」中选「适应屏幕」恢复原比例，也可切换全屏、打开剪贴板或断开连接。打开键盘后，常用键与特殊键共用一行，可横向滚动。输入期间的临时窗口尺寸不用于更新会话偏好。
+
+窗口关闭或依赖停用时会取消待处理的探测，丢弃迟到的证书或票据。服务端仍按票据有效期回收未使用的票据。
+
+后端通过 Rust SDK 实现 Nexus 原生 ABI，发布包中的入口为 `native/backend.so`。插件直接调用连接管理和凭据管理的公开接口。连接档案须包含 `domain` 和 `credentialId`。VNC 明确设置 `credentialId: null` 时允许无凭据连接。RDP 的 `domain` 为空时从凭据用户名读取域。WebSocket 的网络任务由插件实例统一管理，宿主回调仅在当前请求中使用。
 
 ## 部署
 
@@ -16,7 +20,7 @@
 
 插件的 `GET /modes` 返回网关可用性。`POST /sessions` 为 VNC 直接签发票据。RDP 返回 HTTP 202 和 `{ "result": { "kind": "pending", "probeId": "..." } }`，由独立任务探测证书。客户端每 100 毫秒向 `POST /sessions/poll` 提交 `{ "probeId": "..." }`，直到收到 HTTP 201 的证书确认请求或票据。放弃连接时向 `POST /sessions/cancel` 提交相同内容，取消成功返回 HTTP 204。
 
-探测任务绑定当前登录会话与来源，网络超时为 10 秒，15 秒后回收未领取的结果。插件重新核对连接快照和凭据后才会确认指纹或签发票据。一次性票据有效期 30 秒。票据绑定当前登录会话、来源和连接快照。使用 `/desktop` WebSocket 时会重新读取连接，拒绝已修改的记录。每个插件实例的探测任务和待用票据合计最多 64 项，并发探测与并发桌面各最多 16 个。
+探测任务绑定当前登录会话与来源，网络超时为 10 秒，15 秒后回收未领取的结果。插件重新核对连接快照和凭据后才会确认指纹或签发票据。一次性票据有效期 30 秒。票据绑定当前登录会话、来源和连接快照。使用 `/desktop` WebSocket 时会重新读取连接，拒绝已修改的记录。签发票据和启动转发前会再次检查请求是否取消、有效期是否已过。每个插件实例的探测任务和待用票据合计最多 64 项，并发探测与并发桌面各最多 16 个。
 
 RDP 先通过 X.224 与 TLS 探测证书。原生转发会核对实际连接的叶证书，逐个转发 CredSSP、TPKT 和 Fast-Path 消息。网关模式通过 guacd 的握手参数限制目标证书。原生连接使用二进制帧，网关使用 UTF-8 文本帧。
 
@@ -40,11 +44,13 @@ cargo build --locked --release
 运行 `pnpm --dir ../host build:frontend` 并构建本地插件目录后，在插件仓库根目录，使用 Playwright Chromium 与 OpenSSL 运行浏览器联调。将环境变量指向 `scripts/package-all.sh` 的本地输出文件。
 
 ```sh
-pnpm exec tsx --test plugins/remote-desktop/tests/session-client.test.mjs
+pnpm exec tsx --test plugins/remote-desktop/tests/*.test.mjs
 NEXUS_TEST_CATALOG=/path/to/catalog.json node plugins/remote-desktop/tests/browser.mjs
 ```
 
 该测试启动独立宿主和回环协议服务，验证市场安装、noVNC 像素显示、Guacamole 握手与 IronRDP 证书确认。默认 RDP 测试验证到 TLS 连接内的首个 CredSSP 消息。也可指定 `NEXUS_TEST_HOST` 使用已构建的宿主。
+
+浏览器测试另在 320 CSS px 宽度下检查缺少认证时仅在原窗口打开编辑器，取消后仍可选择目标。证书弹窗需无横向溢出且单次信任按钮可见。
 
 ### 隔离的 RDP 完整会话
 

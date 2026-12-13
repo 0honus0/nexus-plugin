@@ -1,0 +1,3 @@
+dist/browser/pdf.wasm.worker.mjs
+dist/browser/pdf-assets/pdf_viewer.css
+dist/browser/pdf-assets/wasm/openjpeg.wasm

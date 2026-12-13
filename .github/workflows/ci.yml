@@ -90,6 +90,7 @@ jobs:
       - run: python3 scripts/check-packages.py "$NEXUS_TEST_CATALOG"
       - run: pnpm format:check
       - run: pnpm test:unit
+      - run: pnpm --dir ../host test:ui-parts
       - run: bash scripts/check-rust.sh
       - run: go -C ../host test -race ./...
       - name: Exercise plugin applications on loopback

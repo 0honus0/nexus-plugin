@@ -41,7 +41,8 @@
 	} from './preview-document.js';
 	import type { DocxPreview } from './docx-preview.js';
 	import type { SpreadsheetLocation, SpreadsheetSource } from './spreadsheet-preview.js';
-	import { language, messages } from './messages.js';
+	import { localized } from '../../../../shared/browser/i18n/messages.js';
+	import { messages } from './messages.js';
 	import {
 		BinaryFileError,
 		decodeText,
@@ -65,7 +66,7 @@
 	}>();
 	const emit = defineEmits<{ open: [file: FileManagerFile] }>();
 	const { locale } = useI18n({ useScope: 'global' });
-	const copy = computed(() => messages[language(locale.value)]);
+	const copy = computed(() => localized(messages, locale.value));
 	const surface = useTemplateRef<HTMLElement>('surface');
 	const { width } = useElementSize(surface);
 	const touchFooter = useMediaQuery('(pointer: coarse)');
@@ -98,6 +99,7 @@
 
 	const editor = computed(() => ('language' in props.tab.format ? props.tab.format.language : undefined));
 	const codeEditor = ref<{ openSearch(): void }>();
+
 	const editorVisible = computed(() => props.tab.mode !== 'preview' || props.tab.format.kind === 'text');
 	const editorOpened = ref(editorVisible.value);
 	const markdownRenderer = shallowRef<typeof import('./preview-markdown.js').renderMarkdown>();
@@ -112,6 +114,7 @@
 			.map(([value, label]) => ({ value, label: value === 'mixed' ? copy.value.mixedEndings : label })),
 	);
 	const dirty = computed(() => isDirty(props.tab));
+	const readOnly = computed(() => props.tab.file.source.readOnly);
 	const source = computed(() => props.tab.text?.draft ?? '');
 	const markdown = computed(() => markdownRenderer.value?.(source.value, props.tab.file.path) ?? '');
 	const csv = computed(() => ({ text: source.value }));
@@ -161,7 +164,7 @@
 			id: 'refresh',
 			label: copy.value.refresh,
 			icon: RotateCw,
-			disabled: state.value === 'loading' || props.tab.saving,
+			disabled: readOnly.value || state.value === 'loading' || props.tab.saving,
 		},
 	]);
 
@@ -311,6 +314,7 @@
 	}
 
 	function reload() {
+		if (readOnly.value) return;
 		pendingEncoding.value = undefined;
 		if (dirty.value) reloadPrompt.value = true;
 		else void load();
@@ -320,6 +324,7 @@
 		if (typeof value !== 'string' || (value !== 'auto' && !Object.hasOwn(textEncodings, value))) return;
 		const choice = value as EncodingChoice;
 		if (choice === props.tab.encodingChoice || props.tab.saving || state.value === 'loading') return;
+
 		if (dirty.value) {
 			pendingEncoding.value = choice;
 			reloadPrompt.value = true;
@@ -333,7 +338,7 @@
 
 	function chooseLineEnding(value: unknown) {
 		const { text, saving } = props.tab;
-		if (!text || saving || state.value !== 'ready') return;
+		if (readOnly.value || !text || saving || state.value !== 'ready') return;
 		if (value !== '\n' && value !== '\r\n' && value !== '\r' && value !== 'mixed') return;
 		if (value === 'mixed' && text.originalLineEnding !== 'mixed') return;
 		const ending: LineEnding = value;
@@ -343,7 +348,15 @@
 	async function save() {
 		const { tab } = props;
 		const { format, text } = tab;
-		if (!('language' in format) || !text || !dirty.value || tab.saving || active.aborted || state.value !== 'ready')
+		if (
+			readOnly.value ||
+			!('language' in format) ||
+			!text ||
+			!dirty.value ||
+			tab.saving ||
+			active.aborted ||
+			state.value !== 'ready'
+		)
 			return;
 		const { draft, lineEnding } = text;
 		tab.saving = true;
@@ -356,6 +369,7 @@
 				return;
 			}
 			await tab.file.save(new Blob([encoded]), text.hash, active);
+			if (active.aborted) return;
 			text.original = draft;
 			text.originalLineEnding = lineEnding;
 			text.mixedLineEndings = lineEnding === 'mixed' ? (content.match(/\r\n|\r|\n/gu) ?? []) : [];
@@ -423,7 +437,12 @@
 	);
 
 	function shortcut(event: KeyboardEvent) {
-		if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+		if (
+			props.focused &&
+			!event.isComposing &&
+			(event.ctrlKey || event.metaKey) &&
+			event.key.toLowerCase() === 's'
+		) {
 			event.preventDefault();
 			void save();
 		}
@@ -433,26 +452,29 @@
 	watch(
 		() => props.visible,
 		(visible) => {
-			if (!visible) linkRequest?.abort();
+			if (!visible) {
+				linkRequest?.abort();
+			}
 		},
 	);
 
 	async function openMarkdownLink(event: MouseEvent) {
 		const button =
 			event.target instanceof Element && event.target.closest<HTMLButtonElement>('button[data-remote-path]');
-		if (!button || !button.dataset.remotePath) return;
+		if (readOnly.value || !button || !button.dataset.remotePath) return;
 		linkRequest?.abort();
 		linkRequest = new AbortController();
 		const signal = AbortSignal.any([active, linkRequest.signal]);
 		try {
 			const linked = await props.tab.file.resolvePath(button.dataset.remotePath, signal);
-			if (!signal.aborted) emit('open', linked);
+			if (!signal.aborted && !readOnly.value) emit('open', linked);
 		} catch {
 			if (!signal.aborted) report('FILE_PREVIEW_LINK_FAILED');
 		}
 	}
 
 	function download() {
+		if (readOnly.value) return;
 		void props.tab.file.download(active).catch(() => report('FILE_PREVIEW_DOWNLOAD_FAILED'));
 	}
 
@@ -466,17 +488,17 @@
 <template>
 	<section ref="surface" class="file-preview" :aria-label="tab.file.name" @keydown.capture="shortcut">
 		<UiEmptyState v-if="state === 'binary'" :icon="File" :title="copy.previewStatus.binary">
-			<UiButton tone="primary" @click="download">
+			<UiButton tone="primary" :disabled="readOnly" @click="download">
 				<template #leading><ArrowDownToLine :size="16" /></template>
 				{{ copy.download }}
 			</UiButton>
 		</UiEmptyState>
 		<UiEmptyState v-else-if="office && state === 'failed'" :icon="File" :title="copy.office.failed">
-			<UiButton tone="primary" @click="download">
+			<UiButton tone="primary" :disabled="readOnly" @click="download">
 				<template #leading><ArrowDownToLine :size="16" /></template>
 				{{ copy.download }}
 			</UiButton>
-			<UiButton appearance="ghost" @click="reload">{{ copy.refresh }}</UiButton>
+			<UiButton appearance="ghost" :disabled="readOnly" @click="reload">{{ copy.refresh }}</UiButton>
 		</UiEmptyState>
 		<template v-else-if="state === 'ready'">
 			<div v-if="tab.format.kind === 'image'" ref="zoomFrame" class="file-preview__image">
@@ -533,11 +555,11 @@
 					v-model="tab.text.draft"
 					v-model:view-state="tab.editorViewState"
 					:language="editor"
-					:label="copy.edit"
+					:label="tab.mode === 'preview' ? copy.rendered : copy.edit"
 					:settings="editorSettings"
 					:scale="percent"
 					:visible="visible && editorVisible"
-					:read-only="tab.mode === 'preview'"
+					:read-only="readOnly || tab.mode === 'preview'"
 				/>
 				<div
 					v-if="tab.mode !== 'edit' && tab.format.kind === 'markdown'"
@@ -565,6 +587,7 @@
 			:label="copy.previewStatus.loading"
 		/>
 		<UiEmptyState v-else :icon="File" :title="copy.previewStatus[state]" />
+
 		<footer class="file-preview__footer" :data-touch="touchFooter || undefined">
 			<div class="file-preview__info">
 				<FileLocation
@@ -607,7 +630,7 @@
 					:model-value="tab.text.lineEnding"
 					:options="endingOptions"
 					:aria-label="copy.lineEnding"
-					:disabled="tab.saving"
+					:disabled="readOnly || tab.saving"
 					@update:model-value="chooseLineEnding"
 				/>
 				<div
@@ -671,11 +694,13 @@
 					appearance="ghost"
 					density="compact"
 					icon-only
+					class="file-preview__save"
 					:aria-label="copy.save"
 					:title="copy.save"
 					:loading="tab.saving"
 					loading-animation="spinner"
-					:disabled="!dirty || tab.saving"
+					:disabled="readOnly || !dirty || tab.saving"
+					@mousedown.prevent
 					@click="save"
 					><Save :size="15"
 				/></UiButton>

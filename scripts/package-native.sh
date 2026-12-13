@@ -9,6 +9,8 @@ base=$1
 out=$2
 shift 2
 if (( $# == 0 )); then
-    set -- ssh remote-tools credentials connections file-manager workspace
+    set -- --backend-graph workspace
+else
+    set -- --backend "$@"
 fi
-exec python3 "$(dirname "$0")/package_all.py" "$base" "$out" --backend "$@"
+exec python3 "$(dirname "$0")/package_all.py" "$base" "$out" "$@"

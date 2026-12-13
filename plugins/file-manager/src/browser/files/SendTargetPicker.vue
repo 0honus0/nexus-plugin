@@ -174,7 +174,7 @@
 		gap: 6px;
 		padding-inline: var(--send-panel-padding, 12px);
 	}
-	.workspace-send-toolbar > :deep(.ui-input) {
+	.workspace-send-toolbar > :deep([data-ui='input']) {
 		padding-inline-end: 4px;
 	}
 	.workspace-send-header,
@@ -299,7 +299,7 @@
 		padding: 14px 8px;
 		color: var(--ui-muted);
 	}
-	.workspace-send-empty :deep(.ui-empty-state__icon) {
+	.workspace-send-empty :deep([data-ui-part='empty-state-icon']) {
 		width: 32px;
 		height: 32px;
 		border-radius: 9px;
@@ -325,7 +325,7 @@
 			gap: 2px;
 			font-size: 11px;
 		}
-		.workspace-send-toolbar > :deep(.ui-input) {
+		.workspace-send-toolbar > :deep([data-ui='input']) {
 			grid-area: 1 / 1;
 		}
 	}

@@ -5,8 +5,8 @@ mod status;
 use nexus_plugin::{export_plugin, Host, Problem, Response, INTERNAL, INVALID, NOT_FOUND};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex, TryLockError};
 
 export_plugin!(
     "@nexus-terminal/remote-tools",
@@ -22,6 +22,7 @@ const UNAVAILABLE: Problem = Problem(503, "PLUGIN_DEPENDENCY_NOT_RUNNING");
 #[derive(Default)]
 struct Service {
     samples: HashMap<String, status::Sample>,
+    pending_samples: HashSet<String>,
     archives: HashMap<String, archive::Task>,
     cleanup_unconfirmed: bool,
 }
@@ -29,12 +30,17 @@ struct Service {
 static SERVICE: LazyLock<Mutex<Service>> = LazyLock::new(Default::default);
 
 fn reset() -> bool {
-    let Ok(mut service) = SERVICE.lock() else {
-        return false;
+    let mut service = match SERVICE.try_lock() {
+        Ok(service) => service,
+        Err(TryLockError::Poisoned(err)) => err.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
     };
     // Only plugin.stop may use host callbacks to cancel work owned by SSH.
     let old = std::mem::take(&mut *service);
-    old.archives.is_empty() && !old.cleanup_unconfirmed
+    !SERVICE.is_poisoned()
+        && old.archives.is_empty()
+        && old.pending_samples.is_empty()
+        && !old.cleanup_unconfirmed
 }
 
 #[derive(Deserialize)]
@@ -57,7 +63,7 @@ impl Service {
         match event {
             "plugin.stop" => {
                 self.close_archives(host, None);
-                self.samples.clear();
+                self.stop_sampling(host);
                 Ok(json!({}))
             }
             "rpc.handle" => {
@@ -78,16 +84,14 @@ impl Service {
         let handle = nonempty(&input["handle"]).ok_or(BAD)?;
         match method {
             "status.poll" => return self.status(host, handle),
-            "status.close" => {
-                self.samples.remove(handle);
-                return ssh(host, method, json!({"handle":handle}));
-            }
             "archive.start" | "archive.append" | "archive.poll" | "archive.close" => {
                 return self.archive(host, method, input);
             }
-            "ssh.close" => {
-                self.close_archives(host, Some(handle));
-                self.samples.remove(handle);
+            "ssh.close" | "status.close" => {
+                if method == "ssh.close" {
+                    self.close_archives(host, Some(handle));
+                }
+                return self.end_sampling(host, method, handle);
             }
             "transfer.start" | "transfer.poll" | "transfer.close" => {
                 // Never pass caller-supplied credentials, commands or hosts to direct transfer.

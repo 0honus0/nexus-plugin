@@ -1,7 +1,7 @@
 <script setup lang="ts">
 	import { computed, onBeforeUnmount, onScopeDispose, ref, shallowRef, watch, nextTick, useTemplateRef } from 'vue';
 	import type { Ref } from 'vue';
-	import { useDropZone, useClipboard, useMediaQuery, useStorage } from '@vueuse/core';
+	import { useDropZone, useClipboard, useElementSize, useMediaQuery, useStorage } from '@vueuse/core';
 	import {
 		Search,
 		Copy,
@@ -12,6 +12,10 @@
 		Eye,
 		EyeOff,
 		ListFilter,
+		Ellipsis,
+		Info,
+		Square,
+		SquareCheck,
 		ListChecks,
 		ChevronDown,
 		ChevronUp,
@@ -29,7 +33,7 @@
 		Send,
 		Shield,
 	} from '@lucide/vue';
-	import { UiButton, UiInput, UiDropdownMenu } from 'nexus-terminal/browser/ui';
+	import { UiButton, UiDialog, UiInput, UiDropdownMenu } from 'nexus-terminal/browser/ui';
 	import type { UiMenuItem } from 'nexus-terminal/browser/ui';
 	import type { FileManagerI18n } from './file-manager-i18n.js';
 	import type { FileManagerListEmits, FileManagerListNavigation, FileManagerListProps } from './file-list-types.js';
@@ -58,7 +62,7 @@
 	import { useFilePreferences } from './file-preferences.js';
 	import { useFileOperations } from './files/use-file-operations';
 	import { useWorkspaceFilesState } from './files/workspace-files-state';
-	import { WorkspaceClient } from './workspace-client';
+	import { FileClient } from './file-client';
 	import { useFiles } from './use-files';
 	import { usePinchZoom } from '../../../../shared/browser/composables/use-pinch-zoom.mjs';
 	const props = defineProps<{
@@ -73,6 +77,7 @@
 		terminalDirectory?: FileTerminalDirectoryApi;
 		scale?: number;
 		filesOnly?: boolean;
+		sheet?: boolean;
 	}>();
 	const emit = defineEmits<{ scale: [value: number] }>();
 	const { t } = props.i18n;
@@ -82,7 +87,7 @@
 	onScopeDispose(() => lifetime.abort());
 	onBeforeUnmount(() => props.manager.setPanelBusy(props.ownerId, props.sessionId, false));
 	const { context: ctx } = props.manager;
-	const client = new WorkspaceClient(ctx, signal),
+	const client = new FileClient(ctx, signal),
 		shared = useWorkspaceFilesState();
 	const files = useFiles(
 		ctx,
@@ -108,6 +113,7 @@
 		writeDefaults: false,
 		flush: 'sync',
 	});
+	const searchInput = ref<InstanceType<typeof UiInput>>();
 	const surface = ref<HTMLElement>(),
 		searchTrigger = ref<InstanceType<typeof UiButton>>(),
 		searchDock = ref<HTMLElement>(),
@@ -128,7 +134,9 @@
 		anchor = ref(''),
 		context = shallowRef<FileMenuContext>();
 	const syncing = ref<'toTerminal' | 'fromTerminal'>();
+	const { width } = useElementSize(surface);
 	const touchAvailable = useMediaQuery('(any-pointer: coarse)');
+	const details = shallowRef<FileEntry>();
 	const mouseAvailable = useMediaQuery('(any-pointer: fine)');
 	const multiSelect = ref(false);
 
@@ -183,7 +191,7 @@
 
 	const parentPath = computed(() => path.value.replace(/\/[^/]+\/?$/, '') || '/');
 	const parent = computed<FileEntry | undefined>(() =>
-		loaded.value && path.value !== '/'
+		!multiSelect.value && loaded.value && path.value !== '/'
 			? { name: '..', path: parentPath.value, kind: 'directory', size: 0, modifiedAt: 0, mode: 0 }
 			: undefined,
 	);
@@ -273,9 +281,10 @@
 		opening?.abort();
 		drag.clear();
 		if (directory !== previous) {
-			selected.value = [];
-			anchor.value = '';
-			context.value = undefined;
+			details.value = undefined;
+			searchExpanded.value = false;
+			multiSelect.value = false;
+			clearSelection();
 		}
 		const list = listNavigation.value?.viewport;
 		if (list && !wasSearching) {
@@ -318,6 +327,8 @@
 	});
 
 	function up() {
+		if (!directoryReady.value || path.value === '/') return;
+		opening?.abort();
 		void files.load(parentPath.value);
 	}
 
@@ -337,16 +348,25 @@
 		anchor.value = entry.path;
 	}
 
-	function toggleMultiSelect() {
-		multiSelect.value = !multiSelect.value;
+	function clearSelection() {
 		selected.value = [];
 		anchor.value = '';
+		context.value = undefined;
+	}
+
+	function toggleMultiSelect() {
+		multiSelect.value = !multiSelect.value;
+		opening?.abort();
+		context.value = undefined;
+		if (!multiSelect.value) clearSelection();
 	}
 
 	function select(entry: FileEntry, event?: MouseEvent) {
 		touchClick = event instanceof PointerEvent && ['touch', 'pen'].includes(event.pointerType);
 		opening?.abort();
-		if (multiSelect.value && !isParent(entry)) {
+		if (isParent(entry)) {
+			up();
+		} else if (multiSelect.value) {
 			toggleSelection(entry);
 		} else if (event?.shiftKey) {
 			selectRange(entry);
@@ -430,8 +450,7 @@
 					? 'tar.bz2'
 					: undefined;
 
-	const menuItems = computed<UiMenuItem[]>(() => {
-		const { entry, entries } = menuTargets.value;
+	function commands({ entry, entries }: ReturnType<typeof fileMenuTargets>): UiMenuItem[] {
 		const first = entries[0];
 		const single = entries.length === 1;
 		const noTargets = !entries.length;
@@ -444,9 +463,10 @@
 						{ id: 'openFileNew', label: t('openFileNew'), icon: Eye },
 					]
 				: []),
-			...(touchAvailable.value && entry && !isParent(entry) && !multiSelect.value
+			...(entry && !isParent(entry) && !multiSelect.value
 				? [{ id: 'select', label: t('selectFiles'), icon: ListChecks }]
 				: []),
+			...(single ? [{ id: 'details', label: t('filesMenu.details'), icon: Info }] : []),
 			{ id: 'file', label: t('file'), icon: FilePlus },
 			{ id: 'mkdir', label: t('mkdir'), icon: FolderPlus },
 			{ id: 'copy', label: t('filesMenu.copy'), icon: Copy, disabled: noTargets, separatorBefore: true },
@@ -490,10 +510,45 @@
 				label: t('copyPath'),
 				icon: Copy,
 				separatorBefore: true,
-				disabled: context.value === 'selection' && !entry,
+				disabled: entries.length > 1 || (context.value === 'selection' && !entry),
 			},
 		];
-	});
+	}
+
+	const menuItems = computed(() => commands(menuTargets.value));
+	const batchItems = computed(() =>
+		commands(fileMenuTargets('selection', selectedEntries.value))
+			.filter(
+				({ id, disabled }) =>
+					!disabled && !['file', 'mkdir', 'paste', 'select', 'open', 'openFile', 'openFileNew'].includes(id),
+			)
+			.map((item, index) => (index ? item : { ...item, separatorBefore: false })),
+	);
+	const allSelected = computed(() => rows.value.length > 0 && selectedEntries.value.length === rows.value.length);
+
+	function selectAll() {
+		selected.value = rows.value.map(({ path }) => path);
+		anchor.value = selected.value[0] ?? '';
+	}
+
+	function toggleAll() {
+		if (allSelected.value) clearSelection();
+		else selectAll();
+	}
+
+	function batchAction(id: string) {
+		if (!selectedEntries.value.length || !batchItems.value.some((item) => item.id === id)) return;
+		context.value = 'selection';
+		void menuAction(id);
+	}
+
+	async function copyPath(remote: string) {
+		try {
+			await textClipboard.copy(remote);
+		} catch (cause) {
+			client.report(cause);
+		}
+	}
 
 	async function menuAction(id: string) {
 		if (
@@ -508,20 +563,16 @@
 		const directory = entry?.kind === 'directory' ? entry.path : path.value;
 		if (id === 'select' && entry) {
 			if (!multiSelect.value) toggleMultiSelect();
-			toggleSelection(entry);
-		} else if (id === 'open' && entry) await openEntry(entry);
+			if (!selectedPaths.value.has(entry.path)) toggleSelection(entry);
+		} else if (id === 'details' && entry) details.value = entry;
+		else if (id === 'open' && entry) await openEntry(entry);
 		else if ((id === 'openFile' || id === 'openFileNew') && entries[0])
 			await activateFile(entries[0], id === 'openFileNew' ? 'new' : 'reuse');
 		else if (id === 'copy' || id === 'cut') operations.copy(entries, id);
 		else if (id === 'paste') await operations.paste(path.value);
 		else if (id === 'download') await files.downloadSelection(entries);
-		else if (id === 'copyPath') {
-			try {
-				await textClipboard.copy(entry?.path ?? path.value);
-			} catch (cause) {
-				client.report(cause);
-			}
-		} else if (id === 'file' || id === 'mkdir') operations.open(id, [], directory);
+		else if (id === 'copyPath') await copyPath(entry?.path ?? path.value);
+		else if (id === 'file' || id === 'mkdir') operations.open(id, [], directory);
 		else if (id === 'compress') operations.open('compress', entries, path.value);
 		else if (id === 'extract' && entries[0])
 			operations.open('extract', entries, path.value, archiveFormat(entries[0].name));
@@ -530,7 +581,8 @@
 	}
 
 	async function synchronize(direction: 'toTerminal' | 'fromTerminal', directory = path.value) {
-		if (!props.terminalDirectory || syncing.value || !props.enabled || !props.connected || signal.aborted) return;
+		if (!props.terminalDirectory || syncing.value || !directoryReady.value || !props.connected || signal.aborted)
+			return;
 		syncing.value = direction;
 		try {
 			if (direction === 'fromTerminal') await files.followTerminal();
@@ -569,10 +621,9 @@
 			action = () => {
 				void operations.paste(path.value);
 			};
-		else if (mod && key === 'a')
-			action = () => {
-				selected.value = rows.value.map((e) => e.path);
-			};
+		else if (mod && key === 'a') action = selectAll;
+		else if (key === 'escape' && multiSelect.value) action = toggleMultiSelect;
+		else if (key === 'escape' && searchExpanded.value) action = closeSearch;
 		else if ((event.altKey && key === 'arrowup') || key === 'backspace') action = up;
 		else if (key === 'f5')
 			action = () => {
@@ -614,7 +665,7 @@
 		if (extend) {
 			if (!anchor.value) anchor.value = entries[index]?.path ?? next.path;
 			selectRange(next);
-		} else {
+		} else if (!multiSelect.value) {
 			selected.value = [next.path];
 			anchor.value = next.path;
 		}
@@ -625,7 +676,7 @@
 	async function showSearch() {
 		searchExpanded.value = true;
 		await nextTick();
-		surface.value?.querySelector<HTMLInputElement>('.workspace-file-search input')?.focus();
+		searchInput.value?.focus();
 	}
 
 	function closeSearch() {
@@ -675,7 +726,8 @@
 	}
 
 	function openFromKeyboard(entry: FileEntry) {
-		void openEntry(entry);
+		if (multiSelect.value && !isParent(entry)) toggleSelection(entry);
+		else void openEntry(entry);
 	}
 
 	function size(bytes: number) {
@@ -686,6 +738,7 @@
 
 	const listProps = computed<FileManagerListProps>(() => ({
 		entries: visibleRows.value,
+		multiSelect: multiSelect.value,
 		selectedPaths: selectedPaths.value,
 		cutPaths: cutPaths.value,
 		filesOnly: props.filesOnly,
@@ -699,7 +752,9 @@
 			browserSearch.entries.value !== undefined &&
 			!rows.value.length
 				? t('noFilesMatch')
-				: undefined,
+				: loaded.value && !browserSearch.active.value && !rows.value.length
+					? t('filesMenu.empty')
+					: undefined,
 		fileScaleStyle: fileScaleStyle.value,
 		locale: props.i18n.language.value,
 		scale: fileScale.value,
@@ -733,6 +788,7 @@
 	<section
 		ref="surface"
 		class="workspace-files"
+		:data-sheet="sheet || undefined"
 		:data-files-only="filesOnly || undefined"
 		:style="{ '--workspace-file-scale': fileScale }"
 		:aria-label="t('files')"
@@ -790,7 +846,7 @@
 						icon-only
 						:aria-label="t('searchFiles')"
 						:title="t('searchFiles')"
-						:disabled="!enabled || !loaded"
+						:disabled="!directoryReady"
 						@click="showSearch"
 						><Search :size="16"
 					/></UiButton>
@@ -836,7 +892,7 @@
 					:title="t(multiSelect ? 'finishSelectingFiles' : 'selectFiles')"
 					:aria-pressed="multiSelect"
 					:tone="multiSelect ? 'primary' : 'neutral'"
-					:disabled="!enabled || !loaded"
+					:disabled="!directoryReady"
 					@click="toggleMultiSelect"
 					><ListChecks :size="16"
 				/></UiButton>
@@ -845,10 +901,10 @@
 						appearance="ghost"
 						icon-only
 						:aria-label="t('filesMenu.terminalToFiles')"
-						:title="t('filesMenu.terminalToFiles')"
+						:title="t(terminalDirectory ? 'filesMenu.terminalToFiles' : 'filesMenu.syncUnavailable')"
 						:loading="syncing === 'toTerminal'"
 						loading-animation="spinner"
-						:disabled="!enabled || !connected || !loaded || !!syncing"
+						:disabled="!terminalDirectory || !directoryReady || !connected || !!syncing"
 						@click="synchronize('toTerminal')"
 						><Terminal :size="16"
 					/></UiButton>
@@ -856,10 +912,10 @@
 						appearance="ghost"
 						icon-only
 						:aria-label="t('filesMenu.filesToTerminal')"
-						:title="t('filesMenu.filesToTerminal')"
+						:title="t(terminalDirectory ? 'filesMenu.filesToTerminal' : 'filesMenu.syncUnavailable')"
 						:loading="syncing === 'fromTerminal'"
 						loading-animation="spinner"
-						:disabled="!enabled || !connected || !!syncing"
+						:disabled="!terminalDirectory || !directoryReady || !connected || !!syncing"
 						@click="synchronize('fromTerminal')"
 						><FolderSync :size="16"
 					/></UiButton>
@@ -870,7 +926,9 @@
 					:i18n="i18n"
 					:navigate="files.load"
 					:terminal="
-						!filesOnly && connected ? (directory) => synchronize('toTerminal', directory) : undefined
+						!filesOnly && connected && terminalDirectory
+							? (directory) => synchronize('toTerminal', directory)
+							: undefined
 					"
 				/>
 			</div>
@@ -883,6 +941,7 @@
 					@keydown.esc.stop.prevent="closeSearch"
 				>
 					<UiInput
+						ref="searchInput"
 						v-model="search"
 						type="search"
 						:aria-label="t('searchFiles')"
@@ -933,8 +992,69 @@
 		<FileList ref="fileList" v-bind="listProps" v-on="listListeners">
 			<template #icon="{ entry }"><FileIcon :name="entry.name" :kind="entry.kind" /></template>
 		</FileList>
-		<footer v-if="filesOnly && loaded" class="workspace-file-status">
-			<span v-if="!sorting || rows.length">{{
+		<footer
+			v-if="multiSelect || selectedEntries.length > 1"
+			class="workspace-file-selection"
+			:aria-label="t('selectFiles')"
+		>
+			<UiButton
+				appearance="ghost"
+				icon-only
+				:aria-label="t(allSelected ? 'filesMenu.clearTargets' : 'filesMenu.all')"
+				:title="t(allSelected ? 'filesMenu.clearTargets' : 'filesMenu.all')"
+				:aria-pressed="allSelected"
+				:disabled="!directoryReady || !rows.length"
+				@click="toggleAll"
+				><component :is="allSelected ? SquareCheck : Square" :size="16"
+			/></UiButton>
+			<span role="status">{{ t('filesMenu.selected', { count: selectedEntries.length }) }}</span>
+			<UiButton
+				v-if="width >= 360"
+				appearance="ghost"
+				icon-only
+				:title="t('filesMenu.copy')"
+				:aria-label="t('filesMenu.copy')"
+				:disabled="!canWriteDirectory || !selectedEntries.length"
+				@click="batchAction('copy')"
+				><Copy :size="16"
+			/></UiButton>
+			<UiButton
+				v-if="width >= 300"
+				appearance="ghost"
+				tone="danger"
+				icon-only
+				:title="t('remove')"
+				:aria-label="t('remove')"
+				:disabled="!canWriteDirectory || !selectedEntries.length"
+				@click="batchAction('remove')"
+				><Trash2 :size="16"
+			/></UiButton>
+			<UiDropdownMenu
+				:items="batchItems"
+				:disabled="!canWriteDirectory || !selectedEntries.length"
+				@select="batchAction"
+			>
+				<UiButton
+					tone="primary"
+					:disabled="!canWriteDirectory || !selectedEntries.length"
+					:aria-label="t('filesMenu.actions')"
+					:title="t('filesMenu.actions')"
+					:icon-only="width < 300"
+					><template v-if="width >= 300">{{ t('filesMenu.actions') }}</template
+					><Ellipsis v-if="width < 300" :size="16" /><ChevronUp v-else :size="14"
+				/></UiButton>
+			</UiDropdownMenu>
+			<UiButton
+				appearance="ghost"
+				icon-only
+				:aria-label="t('finishSelectingFiles')"
+				:title="t('finishSelectingFiles')"
+				@click="multiSelect ? toggleMultiSelect() : clearSelection()"
+				><X :size="16"
+			/></UiButton>
+		</footer>
+		<footer v-show="!multiSelect && selectedEntries.length < 2 && filesOnly" class="workspace-file-status">
+			<span v-if="loaded && (!sorting || rows.length)">{{
 				t(selectedEntries.length ? 'filesMenu.selected' : 'fileCount', {
 					count: selectedEntries.length || rows.length,
 				})
@@ -945,10 +1065,39 @@
 			<Upload :size="30" /><span>{{ t('dropFiles') }}</span>
 		</div>
 	</section>
+	<UiDialog
+		:open="!!details && enabled"
+		size="sm"
+		:title="t('filesMenu.details')"
+		:close-label="t('close')"
+		@update:open="!$event && (details = undefined)"
+	>
+		<dl v-if="details" class="workspace-file-details">
+			<dt>{{ t('path') }}</dt>
+			<dd>
+				<bdi>{{ details.path }}</bdi>
+			</dd>
+			<dt>{{ t('fileType') }}</dt>
+			<dd>{{ t('filesMenu.kinds.' + details.kind) }}</dd>
+			<template v-if="details.kind !== 'directory'"
+				><dt>{{ t('fileSize') }}</dt>
+				<dd>{{ size(details.size) }}</dd></template
+			>
+			<dt>{{ t('filePermissions') }}</dt>
+			<dd>{{ (details.mode & 0o7777).toString(8).padStart(4, '0') }}</dd>
+			<dt>{{ t('fileModified') }}</dt>
+			<dd>{{ details.modifiedAt ? modifiedDate.format(details.modifiedAt) : '—' }}</dd>
+		</dl>
+	</UiDialog>
 	<FileOperationDialogs :operations="operations" :busy="mutating" :i18n="i18n" :session-id="sessionId" />
 </template>
 <style scoped>
 	.workspace-files {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		min-width: 0;
+		min-height: 0;
 		position: relative;
 		container: file-pane / inline-size;
 		overflow: hidden;
@@ -975,14 +1124,14 @@
 		gap: 4px;
 		min-width: 0;
 	}
-	.workspace-file-tools > :deep(.ui-button) {
+	.workspace-file-tools > :deep([data-ui='button']) {
 		--ui-button-height: var(--workspace-file-action-size);
 		--ui-button-radius: calc(var(--workspace-control-radius) - 2px);
 		--ui-button-border: light-dark(transparent, var(--workspace-panel-edge));
 		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 25%, var(--ui-border));
 		flex: none;
 	}
-	.workspace-file-tools > :deep(.ui-button:is([data-state='open'], [aria-pressed='true'])) {
+	.workspace-file-tools > :deep([data-ui='button']:is([data-state='open'], [aria-pressed='true'])) {
 		--ui-button-background: color-mix(in srgb, var(--ui-primary) 14%, var(--ui-surface));
 		--ui-button-text: var(--ui-primary);
 	}
@@ -994,7 +1143,7 @@
 	.workspace-files:not([data-files-only]) .workspace-file-tools:has(> button:nth-of-type(11)) {
 		--workspace-file-columns: 6;
 	}
-	.workspace-files:not([data-files-only]) .workspace-file-tools > :deep(.ui-button) {
+	.workspace-files:not([data-files-only]) .workspace-file-tools > :deep([data-ui='button']) {
 		--ui-button-border: var(--workspace-panel-edge);
 		inline-size: 100%;
 		min-inline-size: 0;
@@ -1009,7 +1158,7 @@
 		flex: 1;
 		min-width: 0;
 	}
-	.workspace-file-search :deep(.ui-input) {
+	.workspace-file-search :deep([data-ui='input']) {
 		--ui-input-height: var(--workspace-control-height);
 		--ui-control-padding-inline: 3px;
 		--ui-control-gap: 5px;
@@ -1017,7 +1166,7 @@
 		--ui-input-font-size: 13px;
 		background: color-mix(in srgb, var(--ui-text) 3%, var(--ui-surface));
 	}
-	.workspace-file-search :deep(.ui-input:focus-within) {
+	.workspace-file-search :deep([data-ui='input']:focus-within) {
 		background: var(--ui-surface);
 		box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-primary) 12%, transparent);
 	}
@@ -1142,5 +1291,37 @@
 		padding: 5px 10px;
 		font-size: 11px;
 		color: var(--ui-muted);
+	}
+
+	.workspace-file-selection {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		padding: 6px;
+		border-top: 1px solid var(--ui-border);
+	}
+	.workspace-file-selection > span {
+		flex: 1;
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+	.workspace-file-selection > :deep([data-ui='button']) {
+		--ui-button-height: var(--ui-control-height-compact, 28px);
+	}
+	.workspace-file-details {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		gap: 12px 16px;
+		font-size: 14px;
+		margin: 0;
+	}
+	.workspace-file-details dt {
+		color: var(--ui-muted);
+	}
+	.workspace-file-details dd {
+		margin: 0;
+		overflow-wrap: anywhere;
+		white-space: pre-wrap;
+		user-select: text;
 	}
 </style>

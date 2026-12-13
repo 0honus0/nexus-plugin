@@ -158,7 +158,7 @@ impl Registry {
                         if active && generation == s.generation && !data.is_empty() {
                             s.directory.input();
                             if !s.write_input(host, &data) {
-                                return Ok(s.lost(host, &mut self.dirty, Vec::new()));
+                                return Ok(s.write_failed(host, &mut self.dirty));
                             }
                         }
                         Ok(json!({}))
@@ -175,7 +175,7 @@ impl Registry {
                             && (active || s.info.terminal == Terminal::Lost)
                         {
                             if active && !resize(host, &s.handle, &s.shell, cols, rows) {
-                                return Ok(s.lost(host, &mut self.dirty, Vec::new()));
+                                return Ok(s.write_failed(host, &mut self.dirty));
                             }
                             s.cols = cols;
                             s.rows = rows;
@@ -237,6 +237,10 @@ impl Session {
             "shell.poll",
             json!({"handle":self.handle,"shell":self.shell}),
         );
+        // A paused tick may lose its reply while the SSH handle remains valid.
+        if response["status"] != 200 && host.cancelled() {
+            return json!({});
+        }
         let body = &response["body"];
         let mut frames = Vec::new();
         let Some(data) = body["data"].as_str().filter(|_| response["status"] == 200) else {
@@ -278,6 +282,15 @@ impl Session {
         json!({"frames":frames})
     }
 
+    fn write_failed(&mut self, host: &dyn Host, dirty: &mut bool) -> Value {
+        // A socket pause can cancel the RPC before SSH sees it. Keep the
+        // session for reattachment without replaying input or changing size.
+        if host.cancelled() {
+            return json!({});
+        }
+        self.lost(host, dirty, Vec::new())
+    }
+
     fn lost(&mut self, host: &dyn Host, dirty: &mut bool, mut frames: Vec<Value>) -> Value {
         self.close(host);
         self.info.terminal = Terminal::Lost;
@@ -292,13 +305,14 @@ impl Session {
         }
     }
 
-    pub(super) fn close_status(&mut self, host: &dyn Host) -> bool {
+    pub(super) fn close_status(&mut self, host: &dyn Host) {
         if self.status_socket.is_empty() {
-            return true;
+            return;
         }
         self.status_socket.clear();
         self.next_status = None;
-        call(host, TOOLS, "status.close", json!({"handle":self.handle}))["status"] == 200
+        self.cleanup_unconfirmed |=
+            call(host, TOOLS, "status.close", json!({"handle":self.handle}))["status"] != 200;
     }
 
     fn status(&mut self, host: &dyn Host, req: &Value) -> Value {

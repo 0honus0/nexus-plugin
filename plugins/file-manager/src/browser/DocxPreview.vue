@@ -5,13 +5,14 @@
 	import { useI18n } from 'vue-i18n';
 	import { UiButton } from 'nexus-terminal/browser/ui';
 	import { clearDocxMatches, highlightDocxMatches } from './docx-search.js';
-	import { language, messages } from './messages.js';
+	import { localized } from '../../../../shared/browser/i18n/messages.js';
+	import { messages } from './messages.js';
 	import PreviewSearchBar from './PreviewSearchBar.vue';
 
 	const props = defineProps<{ html: string; title: string; scale: number; focused: boolean }>();
 	const emit = defineEmits<{ resize: [width: number] }>();
 	const { locale } = useI18n({ useScope: 'global' });
-	const copy = computed(() => messages[language(locale.value)]);
+	const copy = computed(() => localized(messages, locale.value));
 	const frame = ref<HTMLIFrameElement>();
 	const viewport = ref<HTMLElement>();
 	const frameDocument = shallowRef<Document>();

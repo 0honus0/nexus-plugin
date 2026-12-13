@@ -1,8 +1,8 @@
 import { z } from 'zod';
-import { PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
+import { HttpProblemSchema, PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
 import { describeWorkspaceError } from '../../../../shared/browser/workspace/workspace-error.js';
 
-export function isHttpRequestCanceled(cause: unknown): boolean {
+function isHttpRequestCanceled(cause: unknown): boolean {
 	return cause instanceof DOMException && cause.name === 'AbortError';
 }
 
@@ -42,10 +42,12 @@ export class WorkspaceClient {
 	}
 
 	async binary(path: string, options: RequestInit): Promise<Response> {
-		const response = await this.ctx.app.http.request(path, { ...options, signal: options.signal ?? this.signal });
+		const signal = options.signal ? AbortSignal.any([this.signal, options.signal]) : this.signal;
+		const response = await this.ctx.app.http.request(path, { ...options, signal });
 		if (!response.ok) {
-			const code = z.object({ code: z.string() }).safeParse(await response.json().catch(() => undefined));
-			throw new PluginHttpError(response.status, code.data?.code ?? 'WORKSPACE_OPERATION_FAILED');
+			const problem = HttpProblemSchema.safeParse(await response.json().catch(() => undefined));
+			signal.throwIfAborted();
+			throw new PluginHttpError(response.status, problem.data?.code ?? 'WORKSPACE_OPERATION_FAILED');
 		}
 		return response;
 	}

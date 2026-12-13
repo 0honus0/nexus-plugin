@@ -61,7 +61,6 @@ export const WorkspacePreferencesSchema = z.strictObject({
 	theme: z.string().min(1).max(120).nullable(),
 	/** Auto predicts only after observing slow remote echoes; never predicts composition candidates. */
 	localEcho: LocalEchoModeSchema,
-	/** Applies to file, folder and batch deletion from menus or keyboard shortcuts. */
 	/** Applies only to Workspace terminals, including future connections. */
 	display: TerminalDisplaySchema,
 });

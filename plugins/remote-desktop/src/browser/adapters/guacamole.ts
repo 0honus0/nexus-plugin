@@ -120,7 +120,7 @@ export class GuacamoleDesktop implements RemoteDesktopPeer {
 		const inputSurface = this.options.fillViewport ? this.element : this.surface;
 		const mouse = new Guacamole.Mouse(inputSurface);
 		this.touch = this.options.hasTouch
-			? new DesktopTouch(inputSurface, inputSurface, this.touchMode, () => {
+			? new DesktopTouch(this.element, inputSurface, this.touchMode, () => {
 					if (this.touchMode === 'touchpad') this.display.showCursor(true);
 				})
 			: undefined;
@@ -218,6 +218,10 @@ export class GuacamoleDesktop implements RemoteDesktopPeer {
 
 	focus() {
 		this.element.focus({ preventScroll: true });
+	}
+
+	fitScreen(): void {
+		this.touch?.fit();
 	}
 
 	setTouchMode(mode: RemoteDesktopPeerOptions['touchMode']) {

@@ -16,13 +16,7 @@
 	import { statusPresentation } from './status-presentation';
 	import { useServerStatus } from './use-server-status';
 	import StatusChartLoading from './StatusChartLoading.vue';
-	import {
-		formatStatusDiskPair,
-		formatStatusMemoryPair,
-		formatStatusPercent,
-		formatStatusRate,
-		formatStatusSwapPair,
-	} from './status-formatting';
+	import { formatStatusCapacity, formatStatusPercent, formatStatusRate } from './status-formatting';
 
 	const StatusCharts = defineAsyncComponent({
 		loader: () => import('./StatusTrend.vue'),
@@ -44,24 +38,7 @@
 		i18n: WorkspaceI18n;
 	}>();
 	const { t } = props.i18n;
-	const state = useServerStatus(props);
-	// The current remote-tools contract uses bytes; the legacy presentation uses MiB/KiB.
-	const monitor = {
-		...state,
-		current: computed(() => {
-			const sample = state.current.value;
-			if (!sample) return undefined;
-			return {
-				...sample,
-				memUsed: sample.memUsed === undefined ? undefined : sample.memUsed / 1024 ** 2,
-				memTotal: sample.memTotal === undefined ? undefined : sample.memTotal / 1024 ** 2,
-				swapUsed: sample.swapUsed === undefined ? undefined : sample.swapUsed / 1024 ** 2,
-				swapTotal: sample.swapTotal === undefined ? undefined : sample.swapTotal / 1024 ** 2,
-				diskUsed: sample.diskUsed === undefined ? undefined : sample.diskUsed / 1024,
-				diskTotal: sample.diskTotal === undefined ? undefined : sample.diskTotal / 1024,
-			};
-		}),
-	};
+	const monitor = useServerStatus(props);
 	const scaleRoot = ref<HTMLElement>();
 	const { scale: localScale, style: paneStyle } = usePanePresentation(scaleRoot, statusPresentation);
 	const scaleStyle = computed(() => ({ ...paneStyle.value, '--status-scale': localScale.value }));
@@ -111,35 +88,7 @@
 		return label.replace(/[:：]\s*$/, '');
 	};
 
-	const memory = (used?: number, total?: number) => formatStatusMemoryPair(used, total) ?? t('monitor.notAvailable');
-
-	const swap = (used?: number, total?: number) => formatStatusSwapPair(used, total) ?? t('monitor.notAvailable');
-
-	const disk = (used?: number, total?: number) => formatStatusDiskPair(used, total) ?? t('monitor.notAvailable');
-
-	const capacityParts = (detail: string) => {
-		const match = detail.match(/^([\d.]+) \/ ([\d.]+) (MB|GB)$/);
-		return match ? { used: match[1], total: match[2], unit: match[3] } : null;
-	};
-
-	const compactRate = (bytesPerSecond?: number): string => {
-		if (bytesPerSecond === undefined || !Number.isFinite(bytesPerSecond)) {
-			return '0B/s';
-		}
-		const value = Math.max(0, bytesPerSecond);
-		if (value < 1024) {
-			return `${Math.round(value)}B/s`;
-		}
-		if (value < 1024 ** 2) {
-			return `${(value / 1024).toFixed(1)}K/s`;
-		}
-		if (value < 1024 ** 3) {
-			return `${(value / 1024 ** 2).toFixed(1)}M/s`;
-		}
-		return `${(value / 1024 ** 3).toFixed(1)}G/s`;
-	};
-
-	const metricContext = (metric: { capacity?: ReturnType<typeof capacityParts>; load?: string }): string => {
+	const metricContext = (metric: { capacity?: ReturnType<typeof formatStatusCapacity>; load?: string }): string => {
 		if (metric.capacity) {
 			return `${metric.capacity.used} / ${metric.capacity.total} ${metric.capacity.unit}`;
 		}
@@ -149,7 +98,7 @@
 	const metricAriaLabel = (metric: {
 		name: string;
 		displayPercent: string;
-		capacity?: ReturnType<typeof capacityParts>;
+		capacity?: ReturnType<typeof formatStatusCapacity>;
 		load?: string;
 	}): string => {
 		const context = metricContext(metric);
@@ -171,8 +120,7 @@
 			name: string;
 			percent: number;
 			displayPercent: string;
-			detail: string;
-			capacity?: ReturnType<typeof capacityParts>;
+			capacity?: ReturnType<typeof formatStatusCapacity>;
 			load?: string;
 			color: string;
 			icon: Component;
@@ -180,14 +128,6 @@
 	>(() => {
 		const status = monitor.current.value;
 		const firstLoadAverage = status?.loadAvg?.[0];
-		const cpuLoad = firstLoadAverage === undefined ? '' : `${t('monitor.load')} ${firstLoadAverage.toFixed(2)}`;
-		const cpuDetail =
-			cpuLoad ||
-			(status?.cpuModel
-				? status.cpuModel.length > 20
-					? `${status.cpuModel.slice(0, 18)}...`
-					: status.cpuModel.trim()
-				: '');
 
 		return [
 			{
@@ -195,7 +135,6 @@
 				name: metricName('cpu'),
 				percent: normalizedPercent(status?.cpuPercent),
 				displayPercent: percent(status?.cpuPercent),
-				detail: cpuDetail,
 				load:
 					firstLoadAverage !== undefined && Number.isFinite(firstLoadAverage)
 						? firstLoadAverage.toFixed(2)
@@ -208,8 +147,7 @@
 				name: metricName('memory'),
 				percent: normalizedPercent(status?.memPercent),
 				displayPercent: percent(status?.memPercent),
-				detail: memory(status?.memUsed, status?.memTotal),
-				capacity: capacityParts(memory(status?.memUsed, status?.memTotal)),
+				capacity: formatStatusCapacity('memory', status?.memUsed, status?.memTotal),
 				color: metricColors.memory,
 				icon: MemoryIcon,
 			},
@@ -218,8 +156,7 @@
 				name: metricName('swap'),
 				percent: normalizedPercent(status?.swapPercent),
 				displayPercent: percent(status?.swapPercent),
-				detail: swap(status?.swapUsed, status?.swapTotal),
-				capacity: capacityParts(swap(status?.swapUsed, status?.swapTotal)),
+				capacity: formatStatusCapacity('swap', status?.swapUsed, status?.swapTotal),
 				color: metricColors.swap,
 				icon: SwapIcon,
 			},
@@ -228,8 +165,7 @@
 				name: metricName('disk'),
 				percent: normalizedPercent(status?.diskPercent),
 				displayPercent: percent(status?.diskPercent),
-				detail: disk(status?.diskUsed, status?.diskTotal),
-				capacity: capacityParts(disk(status?.diskUsed, status?.diskTotal)),
+				capacity: formatStatusCapacity('disk', status?.diskUsed, status?.diskTotal),
 				color: metricColors.disk,
 				icon: DiskIcon,
 			},
@@ -407,11 +343,11 @@
 								<span class="network-reading">
 									<span class="rate rate-up">
 										<ArrowUp aria-hidden="true" />
-										<b>{{ compactRate(monitor.current.value.netTxRate) }}</b>
+										<b>{{ formatStatusRate(monitor.current.value.netTxRate, 'compact') }}</b>
 									</span>
 									<span class="rate rate-down">
 										<ArrowDown aria-hidden="true" />
-										<b>{{ compactRate(monitor.current.value.netRxRate) }}</b>
+										<b>{{ formatStatusRate(monitor.current.value.netRxRate, 'compact') }}</b>
 									</span>
 								</span>
 							</span>
@@ -436,11 +372,11 @@
 								<div v-if="selectedMetric === 'network'" class="network-legend">
 									<span
 										><i class="legend-download" aria-hidden="true"></i>↓
-										{{ compactRate(monitor.current.value.netRxRate) }}</span
+										{{ formatStatusRate(monitor.current.value.netRxRate, 'compact') }}</span
 									>
 									<span
 										><i class="legend-upload" aria-hidden="true"></i>↑
-										{{ compactRate(monitor.current.value.netTxRate) }}</span
+										{{ formatStatusRate(monitor.current.value.netTxRate, 'compact') }}</span
 									>
 								</div>
 								<button

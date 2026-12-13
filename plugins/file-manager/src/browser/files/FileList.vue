@@ -1,6 +1,6 @@
 <script setup lang="ts">
 	import { defaultRangeExtractor, useVirtualizer } from '@tanstack/vue-virtual';
-	import { ChevronDown, ChevronUp, Folder, LoaderCircle } from '@lucide/vue';
+	import { ChevronDown, ChevronUp, Folder, LoaderCircle, Square, SquareCheck } from '@lucide/vue';
 	import { useElementSize, useStorage } from '@vueuse/core';
 	import { UiContextMenu, UiEmptyState } from 'nexus-terminal/browser/ui';
 	import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
@@ -291,6 +291,7 @@
 							locale,
 							filesOnly,
 							showsType,
+							multiSelect,
 							draggable,
 							dropPath === entry.path,
 						]"
@@ -320,8 +321,15 @@
 						@pointerenter="emit('prefetch', entry, $event)"
 						@pointerleave="emit('cancelPrefetch')"
 					>
-						<span class="workspace-file-name" :title="displayName(entry)">
-							<slot name="icon" :entry="entry" />
+						<span class="workspace-file-name" :data-ui-tooltip="displayName(entry)">
+							<component
+								v-if="multiSelect && !isParent(entry)"
+								:is="selectedPaths.has(entry.path) ? SquareCheck : Square"
+								class="workspace-file-check"
+								:size="18"
+								aria-hidden="true"
+							/>
+							<slot v-else name="icon" :entry="entry" />
 							<span class="workspace-file-name-content">
 								<span class="workspace-file-name-line">
 									<span class="workspace-file-stem">{{ stem }}</span>
@@ -354,17 +362,12 @@
 						<span
 							v-if="!isParent(entry)"
 							class="workspace-file-modified"
-							:title="entry.modifiedAt ? modifiedDate(entry.modifiedAt) : undefined"
+							:data-ui-tooltip="entry.modifiedAt ? modifiedDate(entry.modifiedAt) : undefined"
 							>{{ entry.modifiedAt ? modifiedDate(entry.modifiedAt) : '—' }}</span
 						>
 					</button>
 				</div>
-				<UiEmptyState
-					class="workspace-panel-empty"
-					v-if="emptyTitle && !busy"
-					:title="emptyTitle"
-					:icon="Folder"
-				/>
+				<UiEmptyState class="file-list-empty" v-if="emptyTitle && !busy" :title="emptyTitle" :icon="Folder" />
 			</div>
 		</UiContextMenu>
 		<div v-if="busy" class="workspace-file-loading" role="status" :aria-label="t('loadingFiles')">
@@ -640,5 +643,28 @@
 		.workspace-file-viewport[data-files-only] {
 			margin-inline: 10px;
 		}
+	}
+	.workspace-file-check {
+		flex: none;
+		color: var(--ui-muted);
+	}
+	.is-selected .workspace-file-check {
+		color: var(--ui-primary);
+	}
+	.file-list-empty[data-ui='empty-state'] {
+		gap: 8px;
+		padding: 22px 12px;
+	}
+	.file-list-empty :deep([data-ui-part='empty-state-icon']) {
+		width: 36px;
+		height: 36px;
+		border-radius: 9px;
+	}
+	.file-list-empty :deep([data-ui-part='empty-state-icon'] > svg) {
+		width: 18px;
+		height: 18px;
+	}
+	.file-list-empty :deep(h3) {
+		font-size: 13px;
 	}
 </style>

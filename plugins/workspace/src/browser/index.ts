@@ -1,9 +1,9 @@
 import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
-import { defineAsyncComponent, defineComponent, h, onScopeDispose, provide, type Component } from 'vue';
+import { defineAsyncComponent, defineComponent, h, provide, type Component } from 'vue';
 import { SquareTerminal } from '@lucide/vue';
-import { useI18n } from 'vue-i18n';
+
 import type { PluginModuleApi, PluginWindowProps } from 'nexus-terminal/browser';
-import { WorkspaceI18n, registerWorkspaceNotices, workspaceTitle } from './workspace-i18n.js';
+import { useWorkspaceI18n, registerWorkspaceNotices, workspaceTitle } from './workspace-i18n.js';
 import { workspaceSessionTabsKey, type WorkspaceTabsComponent } from './workspace-session-tabs-key.js';
 import WorkspaceTile from './WorkspaceTile.vue';
 import WorkspaceLoading from './WorkspaceLoading.vue';
@@ -88,9 +88,8 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 				props: ['context', 'view'],
 
 				setup(props: PluginWindowProps) {
-					const { locale } = useI18n({ useScope: 'global' });
-					const i18n = new WorkspaceI18n(locale);
-					onScopeDispose(i18n.dispose);
+					const i18n = useWorkspaceI18n();
+
 					provide(workspaceSessionTabsKey, { component: terminalTabs, preload: preloadTerminalTabs });
 					provide(workspaceLayoutStateKey, layouts);
 					return () => h(App, { ...props, ctx: context, i18n });

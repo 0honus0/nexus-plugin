@@ -65,7 +65,7 @@
 		:aria-label="t('transferCenter.detail')"
 		tabindex="0"
 	>
-		<header class="workspace-transfer-summary" :data-active="!finished || undefined">
+		<header class="workspace-transfer-summary">
 			<div class="workspace-transfer-summary-heading">
 				<span class="workspace-transfer-summary-icon">
 					<FileIcon :name="label" :kind="showFiles ? 'directory' : 'file'" />
@@ -284,7 +284,7 @@
 		gap: 3px;
 	}
 
-	.workspace-transfer-detail-cancel.ui-button {
+	.workspace-transfer-detail-cancel[data-ui='button'] {
 		--ui-button-height: 24px;
 		--ui-button-background: color-mix(in srgb, var(--ui-danger) 7%, transparent);
 		--ui-button-text: var(--ui-danger);
@@ -294,7 +294,7 @@
 		position: relative;
 	}
 
-	.workspace-transfer-detail-progress .ui-progress {
+	.workspace-transfer-detail-progress [data-ui='progress'] {
 		--ui-progress-height: 18px;
 	}
 
@@ -357,7 +357,7 @@
 		font-weight: 560;
 	}
 
-	.workspace-transfer-file-list > .ui-button {
+	.workspace-transfer-file-list > [data-ui='button'] {
 		display: flex;
 		margin: 6px auto;
 	}
@@ -368,7 +368,7 @@
 	}
 
 	@media (pointer: coarse) {
-		.workspace-transfer-detail-cancel.ui-button::before {
+		.workspace-transfer-detail-cancel[data-ui='button']::before {
 			position: absolute;
 			inset: -8px;
 			content: '';

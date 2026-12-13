@@ -43,7 +43,7 @@ export const defaultProfiles: ThemeProfiles = {
 			muted: '#54636e',
 			border: '#c0cbd4',
 		},
-		radii: { controls: 9, cards: 16, windows: 20, dialogs: 24 },
+		radii: { controls: 9, cards: 14, windows: 20, dialogs: 18 },
 	},
 	dark: {
 		colors: {
@@ -56,7 +56,7 @@ export const defaultProfiles: ThemeProfiles = {
 			muted: '#acb6bf',
 			border: '#41474d',
 		},
-		radii: { controls: 9, cards: 16, windows: 20, dialogs: 24 },
+		radii: { controls: 9, cards: 14, windows: 20, dialogs: 18 },
 	},
 };
 

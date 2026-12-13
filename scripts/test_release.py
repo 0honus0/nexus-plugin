@@ -13,7 +13,33 @@ from unittest.mock import patch
 import package_all
 import publish
 import release
-from package_all import encode, load, write_archive
+from package_all import encode, write_archive
+from plugin_sources import PREFIX, ROOT, load, plugins
+
+
+def write_plugin(root, package):
+    name = package['name'].removeprefix(PREFIX)
+    directory = root / 'plugins' / name
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'package.json').write_bytes(encode(package))
+    if 'frontend' in package['nexus']['entry']:
+        (directory / 'src/browser').mkdir(parents=True)
+        (directory / 'src/browser/index.ts').touch()
+    if 'backend' in package['nexus']['entry']:
+        (directory / 'src/backend').mkdir(parents=True)
+        (directory / 'src/backend/lib.rs').touch()
+        crate = f'name="nexus-{name}"\nversion="{package["version"]}"'
+        lib = '[lib]\npath="src/backend/lib.rs"\ncrate-type=["cdylib"]'
+        (directory / 'Cargo.toml').write_text(f'[package]\n{crate}\n{lib}')
+        (directory / 'Cargo.lock').write_text('[[package]]\n' + crate)
+    return directory
+
+
+def copy_scripts(root):
+    scripts = root / 'scripts'
+    scripts.mkdir(parents=True)
+    for file in ('package_all.py', 'plugin_sources.py', 'release.py', 'check-packages.py'):
+        shutil.copyfile(ROOT / 'scripts' / file, scripts / file)
 
 
 def bundles(root, packages):
@@ -29,7 +55,11 @@ def bundles(root, packages):
                 header = b'\x7fELF' + bytes(14) + machine.to_bytes(2, 'little')
                 files.append(('native/backend.so', header))
             if 'frontend' in package['nexus']['entry']:
-                files.append(('dist/browser/index.js', b'export function activate() {}'))
+                files.extend([
+                    ('dist/browser/index.js', b'export function activate() {}'),
+                    ('dist/browser/index.css', b'.app {}'),
+                    ('dist/browser/third-party-licenses.md', b'licenses'),
+                ])
             dist = {'tarball': 'http://localhost/' + path.name, 'integrity': write_archive(path, files)}
             if native:
                 dist['platform'] = release.platform(arch)
@@ -42,23 +72,42 @@ class Release(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.ssh = release.PREFIX + 'ssh'
-        self.theme = release.PREFIX + 'theme'
-        self.credentials = release.PREFIX + 'credentials'
-        self.history = load(release.ROOT / 'catalog.json')
-        self.packages = release.plugins()
-        # Rehearse a complete upgrade without touching the working tree.
-        for package in self.packages.values():
-            package['version'] = '1.2.3'
-            for key in release.dependencies(package):
-                package['nexus']['dependsOn'][key] = '~1.2.3'
-        for item in self.history:
-            item['versions'] = [r for r in item['versions'] if r['package']['version'] in ('0.0.1', '0.0.2')]
+        self.provider = PREFIX + 'fixture-provider'
+        self.viewer = PREFIX + 'fixture-viewer'
+        self.consumer = PREFIX + 'fixture-consumer'
+        browser = {'frontend': 'dist/browser/index.js'}
+        backend = {'backend': 'native/backend.so'}
+        self.packages = {
+            key: {
+                'name': key, 'version': '1.2.3', 'type': 'module',
+                'peerDependencies': {'nexus-terminal': '>=0.0.2'},
+                'nexus': {'kind': 'extension', 'entry': entry},
+            }
+            for key, entry in [(self.provider, backend), (self.viewer, browser), (self.consumer, browser | backend)]
+        }
+        self.packages[self.consumer]['nexus']['dependsOn'] = {self.provider: '~1.2.3'}
+        self.history = []
+        for key, current in self.packages.items():
+            old = deepcopy(current)
+            old['version'] = '0.0.2'
+            if 'backend' in old['nexus']['entry']:
+                old['nexus']['entry']['backend'] = 'dist/node/index.js'
+            self.history.append({'id': key, 'versions': [{'package': old, 'distributions': [{}]}]})
+
+    def test_current_source_plan_includes_every_manifest_once(self):
+        packages = plugins()
+        expected = [load(file)['name'] for file in (ROOT / 'plugins').glob('*/package.json')]
+        selected = release.plan(packages, [])
+        self.assertCountEqual(selected, expected)
+        published = set()
+        for key, package in selected.items():
+            self.assertTrue(set(release.dependencies(package)) <= published, key)
+            published.add(key)
 
     def test_upgrade_preserves_published_history(self):
         previous = deepcopy(self.history)
         selected = release.plan(self.packages, self.history)
-        self.assertEqual(len(selected), 10)
+        self.assertEqual(selected, self.packages)
         for key, package in selected.items():
             for dep in release.dependencies(package):
                 self.assertLess(list(selected).index(dep), list(selected).index(key))
@@ -70,93 +119,78 @@ class Release(unittest.TestCase):
             self.assertEqual(release.index(result)[entry['id']][:-1], entry['versions'])
         self.assertEqual(release.plan(self.packages, result), {})
         self.assertEqual(release.merge(result, releases), result)
-        native = release.index(result)[self.ssh][-1]['distributions']
+        native = release.index(result)[self.provider][-1]['distributions']
         self.assertEqual([d['platform']['arch'] for d in native], ['amd64', 'arm64'])
         self.assertTrue(all(d['integrity'].startswith('sha256-') for d in native))
-        self.assertTrue(native[1]['tarball'].endswith('/ssh/v1.2.3/ssh-1.2.3-linux-arm64.tgz'))
-        theme, = release.index(result)[self.theme][-1]['distributions']
-        self.assertNotIn('platform', theme)
-        self.assertTrue(theme['tarball'].endswith('/theme/v1.2.3/theme-1.2.3.tgz'))
+        self.assertTrue(native[1]['tarball'].endswith('/fixture-provider/v1.2.3/fixture-provider-1.2.3-linux-arm64.tgz'))
+        web, = release.index(result)[self.viewer][-1]['distributions']
+        self.assertNotIn('platform', web)
+        self.assertTrue(web['tarball'].endswith('/fixture-viewer/v1.2.3/fixture-viewer-1.2.3.tgz'))
         releases[0]['distributions'][0]['integrity'] = 'different'
         with self.assertRaisesRegex(ValueError, 'cannot replace'):
             release.merge(result, releases)
 
     def test_one_plugin_and_dependency_availability(self):
         with self.assertRaisesRegex(ValueError, 'publish compatible'):
-            release.plan(self.packages, self.history, 'credentials')
-        selected = release.plan(self.packages, self.history, 'ssh', '1.2.3')
-        self.assertEqual(list(selected), [self.ssh])
+            release.plan(self.packages, self.history, 'fixture-consumer')
+        selected = release.plan(self.packages, self.history, 'fixture-provider', '1.2.3')
+        self.assertEqual(list(selected), [self.provider])
         bundles(self.root, selected)
         updated = release.merge(self.history, release.assemble(selected, self.root))
-        self.assertEqual(list(release.plan(self.packages, updated, 'credentials')), [self.credentials])
-        self.assertEqual(release.plan(self.packages, updated, 'ssh'), {})
-        release.index(updated)[self.ssh][-1]['distributions'].pop()
+        self.assertEqual(list(release.plan(self.packages, updated, 'fixture-consumer')), [self.consumer])
+        self.assertEqual(release.plan(self.packages, updated, 'fixture-provider'), {})
+        release.index(updated)[self.provider][-1]['distributions'].pop()
         with self.assertRaisesRegex(ValueError, 'publish compatible'):
-            release.plan(self.packages, updated, 'credentials')
-        self.packages[self.ssh]['version'] = '0.0.3'
+            release.plan(self.packages, updated, 'fixture-consumer')
+        self.packages[self.provider]['version'] = '0.0.3'
         # Older Node releases satisfy the number, but cannot provide the native ABI.
         for package in self.packages.values():
-            if self.ssh in release.dependencies(package):
-                package['nexus']['dependsOn'][self.ssh] = '~0.0.2'
+            if self.provider in release.dependencies(package):
+                package['nexus']['dependsOn'][self.provider] = '~0.0.2'
         with self.assertRaisesRegex(ValueError, 'publish compatible'):
-            release.plan(self.packages, self.history, 'credentials')
+            release.plan(self.packages, self.history, 'fixture-consumer')
 
     def test_version_checks(self):
         for value in ['01.0.0', '1.0', '1.2.3-dev', '1.2.3+meta', '1.0.9007199254740992']:
             with self.assertRaises(ValueError):
                 release.version(value)
-        for name, expected in [('missing', ''), ('ssh', '1.2.4'), ('', '1.2.3')]:
+        for name, expected in [('missing', ''), ('fixture-provider', '1.2.4'), ('', '1.2.3')]:
             with self.assertRaises(ValueError):
                 release.plan(self.packages, self.history, name, expected)
-        self.packages[self.theme]['version'] = '0.0.1'
+        self.packages[self.viewer]['version'] = '0.0.1'
         with self.assertRaisesRegex(ValueError, 'bump version'):
-            release.plan(self.packages, self.history, 'theme')
-        self.packages[self.ssh]['nexus']['dependsOn'] = {self.credentials: '~1.2.3'}
+            release.plan(self.packages, self.history, 'fixture-viewer')
+        self.packages[self.provider]['nexus']['dependsOn'] = {self.consumer: '~1.2.3'}
         with self.assertRaisesRegex(ValueError, 'cycle'):
             release.order(self.packages)
 
-    def test_cargo_and_sdk_versions(self):
-        directory = self.root / 'plugins' / 'ssh'
-        directory.mkdir(parents=True)
-        (directory / 'package.json').write_bytes(encode(self.packages[self.ssh]))
-        (directory / 'Cargo.toml').write_text('[package]\nname="nexus-ssh"\nversion="1.2.3"')
-        with patch.object(release, 'ROOT', self.root), patch.object(package_all, 'PLUGINS', directory.parent):
-            for cargo_version in ('1.2.2', '1.2.3'):
-                (directory / 'Cargo.lock').write_text(f'[[package]]\nname="nexus-ssh"\nversion="{cargo_version}"')
-                if cargo_version == '1.2.2':
-                    with self.assertRaisesRegex(ValueError, 'Cargo.lock'):
-                        release.plugins()
-                else:
-                    self.assertEqual(release.plugins()[self.ssh], self.packages[self.ssh])
-        (self.root / 'internal/version').mkdir(parents=True)
-        (self.root / 'internal/version/version.go').write_text('const Host = "0.0.2"')
-        (self.root / 'package.json').write_text('{"version":"0.0.2"}')
-        self.packages[self.ssh]['peerDependencies']['nexus-terminal'] = '>=0.0.3'
+    def test_cargo_versions(self):
+        directory = write_plugin(self.root, self.packages[self.provider])
+        self.assertEqual(plugins(directory.parent)[self.provider], self.packages[self.provider])
+        lock = directory / 'Cargo.lock'
+        lock.write_text(lock.read_text().replace('1.2.3', '1.2.2'))
+        with self.assertRaisesRegex(ValueError, 'Cargo.lock'):
+            plugins(directory.parent)
+
+    def test_host_compatibility_uses_only_the_public_manifest(self):
+        manifest = self.root / 'package.json'
+        manifest.write_text('{"name":"unrelated","version":"0.0.2"}')
+        with self.assertRaisesRegex(ValueError, 'nexus-terminal'):
+            release.check_host(self.packages, self.root)
+        manifest.write_text('{"name":"nexus-terminal","version":"0.0.2"}')
+        release.check_host(self.packages, self.root)
+        self.packages[self.provider]['peerDependencies']['nexus-terminal'] = '>=0.0.3'
         with self.assertRaisesRegex(ValueError, 'incompatible'):
             release.check_host(self.packages, self.root)
 
     def test_offline_preview_command(self):
         plugin = self.root / 'plugin'
         host = self.root / 'host'
-        (host / 'internal/version').mkdir(parents=True)
-        (host / 'internal/version/version.go').write_text('const Host = "1.2.3"')
-        (host / 'package.json').write_text('{"version":"1.2.3"}')
-        (plugin / 'scripts').mkdir(parents=True)
-        for file in ('package_all.py', 'release.py'):
-            shutil.copyfile(release.ROOT / 'scripts' / file, plugin / 'scripts' / file)
+        host.mkdir()
+        (host / 'package.json').write_text('{"name":"nexus-terminal","version":"1.2.3"}')
+        copy_scripts(plugin)
         for package in self.packages.values():
-            name = package['name'].removeprefix(release.PREFIX)
-            directory = plugin / 'plugins' / name
-            directory.mkdir(parents=True)
-            package['peerDependencies']['nexus-terminal'] = '>=1.2.3'
-            (directory / 'package.json').write_bytes(encode(package))
-            if 'frontend' in package['nexus']['entry']:
-                (directory / 'src/browser').mkdir(parents=True)
-                (directory / 'src/browser/index.ts').touch()
-            if 'backend' in package['nexus']['entry']:
-                crate = f'name="nexus-{name}"\nversion="1.2.3"'
-                (directory / 'Cargo.toml').write_text('[package]\n' + crate)
-                (directory / 'Cargo.lock').write_text('[[package]]\n' + crate)
+            write_plugin(plugin, package)
         (plugin / 'catalog.json').write_bytes(encode(self.history))
         bundles(self.root, self.packages)
         output = subprocess.check_output([sys.executable, 'scripts/release.py', 'preview',
@@ -164,8 +198,101 @@ class Release(unittest.TestCase):
         self.assertEqual(release.plan(self.packages, json.loads(output)), {})
         self.assertEqual(load(plugin / 'catalog.json'), self.history)
 
+    def test_local_catalog_follows_sources_not_published_history(self):
+        copy_scripts(self.root)
+        directory = self.root / 'plugins'
+        command = [sys.executable, 'scripts/check-packages.py', 'amd64/catalog.json']
+        write_plugin(self.root, self.packages[self.provider])
+        for key in (self.viewer, self.consumer):
+            with self.subTest(added=key):
+                write_plugin(self.root, self.packages[key])
+                sources = plugins(directory)
+                bundles(self.root, sources)
+                subprocess.check_output(command, cwd=self.root)
+        removed = directory / self.viewer.removeprefix(PREFIX)
+        shutil.rmtree(removed)
+        (removed / 'dist/browser').mkdir(parents=True)
+        stale = subprocess.run(command, cwd=self.root, capture_output=True, text=True)
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn('unexpected', stale.stderr)
+        sources = plugins(directory)
+        bundles(self.root, sources)
+        subprocess.check_output(command, cwd=self.root)
+        merged = release.merge(self.history, release.assemble(sources, self.root))
+        self.assertEqual(release.index(merged)[self.viewer], release.index(self.history)[self.viewer])
+        write_plugin(self.root, self.packages[self.viewer])
+        missing = subprocess.run(command, cwd=self.root, capture_output=True, text=True)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn(self.viewer, missing.stderr)
+
+    def test_backend_selection_follows_transitive_manifest_dependencies(self):
+        root = deepcopy(self.packages[self.consumer])
+        root['name'] = PREFIX + 'fixture-root'
+        root['nexus']['dependsOn'] = {self.consumer: '~1.2.3'}
+        self.packages[root['name']] = root
+        selected = package_all.backend_packages(self.packages, ['fixture-root'], include_dependencies=True)
+        self.assertEqual(set(selected), {root['name'], self.provider, self.consumer})
+        self.assertTrue(all(set(p['nexus']['entry']) == {'backend'} for p in selected.values()))
+        self.assertIn('frontend', root['nexus']['entry'])
+        explicit = package_all.backend_packages(self.packages, ['fixture-root'])
+        self.assertEqual(set(explicit), {root['name']})
+        with self.assertRaisesRegex(ValueError, 'missing native backend'):
+            package_all.backend_packages(self.packages, ['fixture-viewer'])
+
+    def test_browser_only_build_follows_sources_without_rust(self):
+        copy_scripts(self.root)
+        package = self.packages[self.viewer]
+        directory = write_plugin(self.root, package)
+        browser = directory / 'dist/browser'
+        browser.mkdir(parents=True)
+        for name in ('index.js', 'index.css', 'third-party-licenses.md', 'worker.wasm'):
+            (browser / name).write_bytes(b'fixture')
+        (directory / 'required-files.txt').write_text('dist/browser/worker.wasm\nNOTICE\n')
+        (directory / 'NOTICE').write_text('fixture')
+        output = self.root / 'out'
+        command = [sys.executable, 'scripts/package_all.py', 'https://example.test', output]
+        subprocess.check_output(command, cwd=self.root, env={'PATH': ''})
+        subprocess.check_output([sys.executable, 'scripts/check-packages.py', 'out/catalog.json'], cwd=self.root)
+        (browser / 'worker.wasm').unlink()
+        failed = subprocess.run(command, cwd=self.root, capture_output=True, text=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn('missing or empty dist/browser/worker.wasm', failed.stderr)
+
+    def test_auth_requires_boolean_and_both_sources(self):
+        for key in self.packages:
+            package = deepcopy(self.packages[key])
+            directory = write_plugin(self.root, package)
+            for value in (True, 'yes', 1):
+                with self.subTest(plugin=key, value=value):
+                    package['nexus']['authMethods'] = value
+                    (directory / 'package.json').write_bytes(encode(package))
+                    if key == self.consumer and value is True:
+                        self.assertEqual(plugins(directory.parent)[key], package)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'authMethods'):
+                            plugins(directory.parent)
+            (directory / 'package.json').write_bytes(encode(self.packages[key]))
+        root = self.root / 'plugins'
+        (root / 'fixture-consumer/src/browser/index.ts').unlink()
+        with self.assertRaisesRegex(ValueError, 'entries'):
+            plugins(root)
+
+    def test_required_outputs_and_notice(self):
+        package = self.packages[self.viewer]
+        directory = write_plugin(self.root, package)
+        bundles(self.root, {self.viewer: package})
+        path = self.root / 'amd64' / release.filename(package, None)
+        with patch.object(release, 'PLUGINS', directory.parent):
+            for asset in ('NOTICE', 'dist/browser/worker.wasm'):
+                (directory / 'required-files.txt').write_text(asset + '\n')
+                with self.assertRaisesRegex(ValueError, 'missing or empty'):
+                    release.validate_archive(path, package, None)
+            (directory / 'required-files.txt').write_text('dist/browser/../../private.txt\n')
+            with self.assertRaisesRegex(ValueError, 'invalid required file'):
+                release.validate_archive(path, package, None)
+
     def test_reject_bad_artifacts(self):
-        selected = {self.ssh: self.packages[self.ssh]}
+        selected = {self.provider: self.packages[self.provider]}
         for field in ['identity', 'architecture', 'integrity', 'missing', 'elf']:
             with self.subTest(field=field):
                 bundles(self.root, selected)
@@ -182,8 +309,8 @@ class Release(unittest.TestCase):
                 elif field == 'missing':
                     entry['distributions'] = []
                 else:
-                    file = path.parent / release.filename(selected[self.ssh], 'arm64')
-                    file.write_bytes((self.root / 'amd64' / release.filename(selected[self.ssh], 'amd64')).read_bytes())
+                    file = path.parent / release.filename(selected[self.provider], 'arm64')
+                    file.write_bytes((self.root / 'amd64' / release.filename(selected[self.provider], 'amd64')).read_bytes())
                 path.write_bytes(encode(catalog))
                 with self.assertRaises(ValueError):
                     release.assemble(selected, self.root)
@@ -197,10 +324,10 @@ class Release(unittest.TestCase):
                              ('GITHUB_EVENT_NAME', 'workflow_dispatch')]:
             with self.assertRaises(ValueError):
                 publish.verify_run({**env, field: value})
-        publish.verify_run({**env, 'GITHUB_EVENT_NAME': 'workflow_dispatch', 'RELEASE_PLUGIN': 'ssh'})
+        publish.verify_run({**env, 'GITHUB_EVENT_NAME': 'workflow_dispatch', 'RELEASE_PLUGIN': 'fixture-provider'})
 
     def test_publish_both_architectures_before_opening_draft(self):
-        selected = {self.ssh: self.packages[self.ssh]}
+        selected = {self.provider: self.packages[self.provider]}
         bundles(self.root, selected)
         item, = release.assemble(selected, self.root)
         assets = {}
@@ -221,15 +348,15 @@ class Release(unittest.TestCase):
         with patch.object(publish, 'run', command), patch.object(publish, 'api') as api, \
                 patch.object(publish, 'release_info', side_effect=states):
             publish.publish_assets(item, self.root, 'source')
-        api.assert_called_once_with('POST', 'refs', {'ref': 'refs/tags/ssh/v1.2.3', 'sha': 'source'})
+        api.assert_called_once_with('POST', 'refs', {'ref': 'refs/tags/fixture-provider/v1.2.3', 'sha': 'source'})
         self.assertEqual(events, ['create', 'upload', 'download', 'upload', 'download', 'edit'])
         self.assertEqual(len(assets), 2)
 
     def test_retry_never_overwrites_published_bytes(self):
-        selected = {self.theme: self.packages[self.theme]}
+        selected = {self.viewer: self.packages[self.viewer]}
         bundles(self.root, selected)
         item, = release.assemble(selected, self.root)
-        name = release.filename(selected[self.theme], None)
+        name = release.filename(selected[self.viewer], None)
         existing = {'isDraft': False, 'assets': [{'name': name}]}
 
         def command(*args):

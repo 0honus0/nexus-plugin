@@ -14,7 +14,7 @@ use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Mutex,
+        Mutex, TryLockError,
     },
     time::{Duration, Instant},
 };
@@ -34,11 +34,13 @@ static DESKTOPS: Mutex<Option<Service>> = Mutex::new(None);
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
 
 fn reset() -> bool {
-    let Ok(mut state) = DESKTOPS.lock() else {
-        return false;
+    let mut state = match DESKTOPS.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(err)) => err.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
     };
     *state = None;
-    WORKERS.load(Ordering::Acquire) == 0
+    !DESKTOPS.is_poisoned() && WORKERS.load(Ordering::Acquire) == 0
 }
 
 fn dispatch(host: &dyn Host, method: &str, input: Value) -> Result<Value, Problem> {
@@ -156,7 +158,8 @@ struct Profile {
     protocol: String,
     host: String,
     port: u16,
-    domain: Option<String>,
+    domain: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     credential_id: Option<String>,
     #[serde(skip)]
     revision: [u8; 32],
@@ -188,7 +191,7 @@ fn connection(host: &dyn Host, id: &str) -> Option<Profile> {
 }
 
 fn resolve(host: &dyn Host, p: &Profile) -> Option<Identity> {
-    let Some(id) = p.credential_id.as_deref().filter(|v| !v.is_empty()) else {
+    let Some(id) = p.credential_id.as_deref() else {
         return (p.protocol == "vnc").then(Identity::default);
     };
     let credentials = lookup(host, "@nexus-terminal/credentials", "resolve", id)?;
@@ -200,15 +203,14 @@ fn resolve(host: &dyn Host, p: &Profile) -> Option<Identity> {
         ..Default::default()
     };
     if p.protocol == "rdp" {
-        let user = credentials["username"].as_str().unwrap_or_default();
+        let user = credentials["username"].as_str()?;
         let (domain, username) = user.split_once('\\').unwrap_or(("", user));
         login.username = username.to_owned();
-        login.domain = p
-            .domain
-            .as_deref()
-            .filter(|v| !v.is_empty())
-            .unwrap_or(domain)
-            .to_owned();
+        login.domain = if p.domain.is_empty() {
+            domain.to_owned()
+        } else {
+            p.domain.clone()
+        };
     }
     Some(login)
 }
@@ -237,12 +239,6 @@ fn random_token() -> Result<String, Problem> {
 
 fn reply(status: u16, result: Value) -> Value {
     json!({"status":status,"headers":{"Cache-Control":"no-store"},"body":{"result":result}})
-}
-
-fn cancelled(host: &dyn Host) -> bool {
-    !host
-        .invoke(c"request.cancelled", json!({}))
-        .is_ok_and(|r| r["cancelled"] == false)
 }
 
 struct Probe {
@@ -372,7 +368,7 @@ impl Service {
             if self.probes.len() >= MAX_PEERS {
                 return Err(Problem(429, "DESKTOP_BUSY"));
             }
-            if cancelled(host) {
+            if host.cancelled() {
                 return Err(UNAVAILABLE);
             }
             // Only the endpoint crosses the ABI invocation boundary into Tokio.
@@ -390,7 +386,7 @@ impl Service {
             );
             return Ok(reply(202, json!({"kind":"pending","probeId":id})));
         }
-        self.ticket(grant, login)
+        self.ticket(host, grant, login)
     }
 
     fn poll_probe(&mut self, host: &dyn Host, req: Request) -> Result<Value, Problem> {
@@ -407,7 +403,7 @@ impl Service {
             .filter(|p| p.grant.session == req.session && p.grant.origin == req.origin)
             .ok_or(NOT_FOUND)?;
         let cancel = req.path == "/sessions/cancel";
-        if cancel || probe.grant.expires <= Instant::now() || cancelled(host) {
+        if cancel || probe.grant.expires <= Instant::now() || host.cancelled() {
             self.probes.remove(id).ok_or(NOT_FOUND)?.stop(&self.runtime);
             return if cancel {
                 Ok(json!({"status":204}))
@@ -433,17 +429,26 @@ impl Service {
             .filter(|p| *p == grant.profile)
             .ok_or(Problem(404, "DESKTOP_CONNECTION_NOT_FOUND"))?;
         let login = resolve(host, &profile).ok_or(Problem(422, "DESKTOP_PASSWORD_REQUIRED"))?;
-        if cancelled(host) || grant.expires <= Instant::now() {
+        if host.cancelled() || grant.expires <= Instant::now() {
             return Err(UNAVAILABLE);
         }
         if let Some(prompt) = rdp::confirm(host, &profile, &cert, trust)? {
             return Ok(reply(201, prompt));
         }
         grant.fingerprint = Some(cert.fingerprint);
-        self.ticket(grant, login)
+        self.ticket(host, grant, login)
     }
 
-    fn ticket(&mut self, mut grant: Grant, login: Identity) -> Result<Value, Problem> {
+    fn ticket(
+        &mut self,
+        host: &dyn Host,
+        mut grant: Grant,
+        login: Identity,
+    ) -> Result<Value, Problem> {
+        // VNC lookup and RDP confirmation both call out before publication.
+        if host.cancelled() || grant.expires <= Instant::now() {
+            return Err(UNAVAILABLE);
+        }
         let p = &grant.profile;
         let ticket = random_token()?;
         // Native clients authenticate in the browser. Gateway credentials

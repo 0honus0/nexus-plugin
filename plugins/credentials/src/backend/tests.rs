@@ -337,7 +337,7 @@ fn write_failure_and_inconsistent_sealed_data() {
 }
 
 #[test]
-fn stored_projection_matches_go_wire_fields() {
+fn stored_projection_matches_host_backup_fields() {
     let f = Fixture::default();
     let id = "aaaaaaaa-1111-4444-8888-000000000007";
     let mut metadata = json!({
@@ -350,6 +350,10 @@ fn stored_projection_matches_go_wire_fields() {
     f.protected
         .replace(vec![Value::String(protected.to_string())]);
     assert_eq!(f.rpc("get", json!({"id":id})).unwrap(), metadata);
+    assert_eq!(
+        f.rpc("resolve", json!({"id":id})).unwrap()["password"],
+        "fixture-secret"
+    );
     let path = format!("/{id}");
     let update = f
         .request(
@@ -487,37 +491,6 @@ fn large_list_across_storage_chunks_and_streams() {
     let fresh = request();
     assert_eq!(event(&fresh["stream"], "read").unwrap()["done"], false);
     event(&fresh["stream"], "close").unwrap();
-}
-
-#[test]
-#[ignore = "requires a temporary cross-language test fixture via NEXUS_TEST_WIRE"]
-fn go_rust_go_round_trip() {
-    let dir = std::path::PathBuf::from(std::env::var_os("NEXUS_TEST_WIRE").unwrap());
-    let mut state: Value =
-        serde_json::from_slice(&std::fs::read(dir.join("go.json")).unwrap()).unwrap();
-    let f = Fixture::default();
-    f.data
-        .replace(serde_json::from_value(state["Values"].take()).unwrap());
-    f.protected
-        .replace(vec![state["Secrets"]["ciphertext-1"].take()]);
-    let id = "aaaaaaaa-1111-4444-8888-000000000001";
-    assert_eq!(
-        f.rpc("resolve", json!({"id":id})).unwrap()["password"],
-        "fixture-secret"
-    );
-    f.request(
-        "PATCH",
-        &format!("/{id}"),
-        json!({"patch":{"name":"Rust","password":"fixture-replacement"}}),
-    )
-    .unwrap();
-    let secrets = f.protected.borrow();
-    let snapshot = json!({"Values":*f.data.borrow(),"Secrets":{"ciphertext-1":secrets[0],"ciphertext-2":secrets[1]}});
-    std::fs::write(
-        dir.join("rust.json"),
-        serde_json::to_vec(&snapshot).unwrap(),
-    )
-    .unwrap();
 }
 
 #[test]

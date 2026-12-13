@@ -153,7 +153,7 @@
 			margin-block-start: 8px;
 		}
 	}
-	:global(.server-identity-dialog .ui-dialog__footer > [data-ui='button']) {
+	:global(.server-identity-dialog [data-ui-part='dialog-footer'] > [data-ui='button']) {
 		--ui-button-padding-inline: 5px;
 		align-self: stretch;
 		height: auto;

@@ -3,6 +3,12 @@
 	import { useStorage } from '@vueuse/core';
 	import {
 		CircleAlert,
+		ArrowDownUp,
+		Ellipsis,
+		KeyboardOff,
+		Scan,
+		RotateCw,
+		CircleOff,
 		Clipboard,
 		ClipboardType,
 		Keyboard,
@@ -20,12 +26,12 @@
 		Zap,
 	} from '@lucide/vue';
 	import { useI18n } from 'vue-i18n';
-	import { z } from 'zod';
 	import { PluginHttpError, type PluginWindowProps } from 'nexus-terminal/browser';
 	import {
 		UiActionCard,
 		UiButton,
 		UiEmptyState,
+		UiDropdownMenu,
 		UiInput,
 		UiLoadingTiles,
 		UiTransition,
@@ -33,6 +39,7 @@
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
+	import { credentialTarget } from '../../../../shared/browser/connections/credential-target';
 	import ConnectionEndpoint from '../../../../shared/browser/connections/ConnectionEndpoint.vue';
 	import ConnectionGroups from '../../../../shared/browser/connections/ConnectionGroups.vue';
 	import { groupConnections } from '../../../../shared/browser/connections/group-connections.mjs';
@@ -55,13 +62,14 @@
 	import RdpCertificateDialog from './RdpCertificateDialog.vue';
 	import TextClipboardDialog from './TextClipboardDialog.vue';
 	import CreateDesktopConnection from './CreateDesktopConnection.vue';
-	import { requestDesktopSession } from './desktop-session-client';
+	import { requestDesktopModes, requestDesktopSession } from './desktop-session-client';
 	import { messages } from './messages';
 
 	const props = defineProps<
 		PluginWindowProps & {
 			connections: ConnectionsClientApi;
 			credentials: CredentialsClientApi;
+			dependencySignal: AbortSignal;
 		}
 	>();
 	const { t, n } = useI18n({ useScope: 'local', messages });
@@ -71,6 +79,11 @@
 	const toolbarHandle = ref<HTMLButtonElement>();
 	const mobileInput = ref<HTMLTextAreaElement>();
 	const keyboardOpen = ref(false);
+	const extraKeys = ref(false);
+	const dockTop = ref(false);
+	const screen = ref<HTMLElement>();
+	const keyboardRatio = ref<number>();
+	let restoreTimer: ReturnType<typeof setTimeout> | undefined;
 	const hasTouch = navigator.maxTouchPoints > 0;
 	const touchModeKey = 'nexus.remote-desktop.touch-mode';
 	const touchMode = ref<RemoteTouchMode>('direct');
@@ -86,11 +99,13 @@
 	const mode = ref<DesktopMode>('native');
 	const search = ref('');
 	const query = computed(() => search.value.trim().toLocaleLowerCase());
-	const guacamole = ref(false);
-	const modesReady = ref(false);
+	const guacamole = ref<boolean>();
+	const queryingModes = ref(false);
+	const modeFailed = ref(false);
+	const editing = ref('');
 	const loadingCatalog = ref(false);
-	const catalogScope = new AbortController();
-	const catalogSignal = AbortSignal.any([props.view.signal, catalogScope.signal]);
+	const component = new AbortController();
+	const lifetime = AbortSignal.any([props.view.signal, props.dependencySignal, component.signal]);
 	const state = ref<RemoteDesktopState>('idle');
 	const toolbarPinned = useStorage('nexus.remote-desktop.toolbar-pinned', false, undefined, {
 		onError: () => undefined,
@@ -111,9 +126,11 @@
 		{ label: 'Shift', key: 'Shift', code: 'ShiftLeft' },
 		{ label: 'Super', key: 'Meta', code: 'MetaLeft' },
 	];
-	const virtualKeys = [
+	const commonKeys = [
 		{ label: 'Esc', key: 'Escape' },
 		{ label: 'Tab', key: 'Tab' },
+	];
+	const virtualKeys = [
 		{ label: '←', key: 'ArrowLeft' },
 		{ label: '↑', key: 'ArrowUp' },
 		{ label: '↓', key: 'ArrowDown' },
@@ -137,21 +154,48 @@
 	let observer: ResizeObserver | undefined;
 
 	const catalog = computed(() => {
-		try {
-			const { connections } = props.connections.catalog.value;
-			return {
-				items: connections.filter(({ type }) => type !== 'ssh'),
-				loaded: props.connections.loaded.value,
-			};
-		} catch (cause) {
-			if (!(cause instanceof Error) || !('code' in cause) || cause.code !== 'PLUGIN_SERVICE_EXPIRED') throw cause;
-			return { items: [], loaded: false };
-		}
+		if (lifetime.aborted) return { items: [], loaded: false };
+		return {
+			items: props.connections.catalog.value.connections.filter(({ type }) => type !== 'ssh'),
+			loaded: props.connections.loaded.value,
+		};
 	});
 	const connections = computed(() => catalog.value.items);
-	const keyCredentials = computed(
-		() => new Set(props.credentials.items.value.filter(({ type }) => type === 'privateKey').map(({ id }) => id)),
-	);
+	const foreground = computed(() => props.view.state.value.focused && props.view.state.value.mode !== 'minimized');
+	const pendingId = computed(() => editing.value || (state.value === 'connecting' ? connectionId.value : ''));
+	const blocked = computed(() => !!pendingId.value || !!certificate.value);
+	const touchActions = computed(() => [
+		{ id: 'fit', label: t('fitScreen'), icon: Scan },
+		{
+			id: 'fullscreen',
+			label: t(nativeFullscreen.value ? 'exitFullscreen' : 'fullscreen'),
+			icon: nativeFullscreen.value ? Minimize : Maximize,
+		},
+		{ id: 'text', label: t('clipboard.title'), icon: ClipboardType, separatorBefore: true },
+		...(fileClipboard.value ? [{ id: 'files', label: t('files.title'), icon: Clipboard }] : []),
+		{ id: 'disconnect', label: t('disconnect'), icon: Unplug, separatorBefore: true, tone: 'danger' as const },
+	]);
+
+	function selectTouchAction(id: string): void {
+		switch (id) {
+			case 'fit':
+				peer?.fitScreen();
+				break;
+			case 'fullscreen':
+				void fullscreen();
+				break;
+			case 'text':
+				textDialog.value = true;
+				break;
+			case 'files':
+				filesDialog.value = true;
+				break;
+			case 'disconnect':
+				stop();
+				break;
+		}
+	}
+
 	const groups = computed(() =>
 		groupConnections(
 			connections.value.filter(({ id, name, host, port, tags }) => {
@@ -170,22 +214,12 @@
 	});
 	const toolbarFixed = computed(() => toolbarPinned.value && !nativeFullscreen.value);
 	const hideToolbar = computed(
-		() =>
-			!toolbarFixed.value &&
-			!toolbarShown.value &&
-			!textDialog.value &&
-			!filesDialog.value &&
-			!keyboardOpen.value,
+		() => !toolbarFixed.value && !toolbarShown.value && !textDialog.value && !filesDialog.value,
 	);
 	const sessionDetails = computed(() => {
 		const display = sessionDisplay.value;
 		const engine = mode.value === 'guacamole' ? 'Guacd' : selected.value?.type === 'vnc' ? 'noVNC' : 'IronRDP';
-		return [
-			touchMode.value === 'touchpad' && t('touchpadLabel'),
-			selected.value?.type.toUpperCase(),
-			engine,
-			display && `${display.width} × ${display.height}`,
-		]
+		return [selected.value?.type.toUpperCase(), engine, display && `${display.width} × ${display.height}`]
 			.filter(Boolean)
 			.join(' · ');
 	});
@@ -194,16 +228,51 @@
 		return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
 	}
 
-	function needsPassword({ type, credentialId }: Connection): boolean {
-		return credentialId ? keyCredentials.value.has(credentialId) : type === 'rdp';
+	function needsPassword(connection: Connection): boolean {
+		return !!credentialTarget(
+			connection,
+			connections.value,
+			props.credentials.loaded.value ? props.credentials.items.value : undefined,
+		);
+	}
+
+	function editCredential(id: string): void {
+		stop('idle');
+		connectionId.value = id;
+		editing.value = id;
+	}
+
+	function finishEditor(saved?: Connection): void {
+		const id = editing.value;
+		editing.value = '';
+		if (!id || lifetime.aborted || !saved || saved.id !== id || saved.type === 'ssh') return;
+		void start(id, undefined, false);
+	}
+
+	async function loadModes(): Promise<void> {
+		if (queryingModes.value || lifetime.aborted) return;
+		queryingModes.value = true;
+		try {
+			const result = await requestDesktopModes(props.context.app.http, lifetime);
+			if (lifetime.aborted) return;
+			guacamole.value = result.guacamole;
+			modeFailed.value = false;
+		} catch {
+			if (!lifetime.aborted) {
+				modeFailed.value = true;
+				props.context.app.log.report({ code: 'DESKTOP_MODES_UNAVAILABLE', level: 'warn' });
+			}
+		} finally {
+			if (!lifetime.aborted) queryingModes.value = false;
+		}
 	}
 
 	async function loadCatalog(): Promise<void> {
 		loadingCatalog.value = true;
 		try {
-			await props.connections.refresh(catalogSignal);
+			await props.connections.refresh(lifetime);
 		} finally {
-			if (!catalogSignal.aborted) loadingCatalog.value = false;
+			if (!lifetime.aborted) loadingCatalog.value = false;
 		}
 	}
 
@@ -241,7 +310,11 @@
 	}
 
 	function syncDisplay(): void {
-		if (!peer || state.value !== 'connected') return;
+		if (!peer || state.value !== 'connected' || !foreground.value) return;
+		if (keyboardRatio.value) {
+			if (!keyboardOpen.value) restoreDisplay();
+			return;
+		}
 		const display = measureDisplay();
 		if (!display) return;
 		if (document.fullscreenElement !== app.value && !sameDisplay(windowDisplay, display)) {
@@ -262,6 +335,9 @@
 		attempt?.abort();
 		attempt = undefined;
 		mobileInput.value?.blur();
+		clearTimeout(restoreTimer);
+		keyboardRatio.value = undefined;
+		editing.value = '';
 		if (mobileInput.value) mobileInput.value.value = '';
 		releaseVirtualKeys();
 		peer?.close();
@@ -275,7 +351,8 @@
 		toolbarShown.value = false;
 		certificate.value = undefined;
 		state.value = next;
-		if (document.fullscreenElement === app.value) void document.exitFullscreen().catch(() => undefined);
+		if (app.value && document.fullscreenElement === app.value)
+			void document.exitFullscreen().catch(() => undefined);
 	}
 
 	function showFailure(code: string): void {
@@ -283,10 +360,12 @@
 		report(code);
 	}
 
-	async function start(id: string, trust?: DesktopSessionInput['trust']): Promise<void> {
+	async function start(id: string, trust?: DesktopSessionInput['trust'], allowEdit = true): Promise<void> {
 		const chosen = connections.value.find((connection) => connection.id === id);
-		if (!chosen || props.view.signal.aborted) return;
-		if (!trust && needsPassword(chosen)) {
+		if (!chosen || lifetime.aborted) return;
+		if (allowEdit && needsPassword(chosen)) return editCredential(id);
+		// The credential catalog may still be refreshing after the editor saved a new login.
+		if (!allowEdit && chosen.type === 'rdp' && !chosen.credentialId) {
 			report('DESKTOP_PASSWORD_REQUIRED');
 			return;
 		}
@@ -297,7 +376,7 @@
 		connectionTimer = setTimeout(() => {
 			if (attempt === controller && state.value === 'connecting') showFailure('DESKTOP_CONNECT_TIMEOUT');
 		}, 25_000);
-		const signal = AbortSignal.any([props.view.signal, controller.signal]);
+		const signal = AbortSignal.any([lifetime, controller.signal]);
 		const requested = initialDisplay(id);
 		sessionDisplay.value = requested;
 		try {
@@ -327,8 +406,7 @@
 
 				ownsSystemClipboard() {
 					if (signal.aborted) return false;
-					const window = props.view.state.value;
-					return window.focused && window.mode !== 'minimized' && document.hasFocus();
+					return foreground.value && document.hasFocus();
 				},
 
 				sendModifiedText(text) {
@@ -356,7 +434,7 @@
 					state.value = next;
 					if (next === 'connected') {
 						syncDisplay();
-						peer?.focus();
+						if (foreground.value) peer?.focus();
 					}
 				},
 
@@ -375,7 +453,7 @@
 				const gateway = new GuacamoleDesktop(options, url, chosen.type, requested);
 				peer = gateway;
 				textClipboard.value = gateway.textClipboard;
-				viewport.value?.append(gateway.element);
+				screen.value?.append(gateway.element);
 				gateway.connect(query);
 			} else {
 				const NativeDesktop =
@@ -387,11 +465,20 @@
 				peer = native;
 				textClipboard.value = native.textClipboard;
 				fileClipboard.value = native.fileClipboard;
-				viewport.value?.append(native.element);
+				screen.value?.append(native.element);
 				native.connect({ ...result, socketUrl: url + '?' + query }, requested);
 			}
 		} catch (cause) {
 			if (signal.aborted) return;
+			if (
+				allowEdit &&
+				foreground.value &&
+				cause instanceof PluginHttpError &&
+				cause.code === 'DESKTOP_PASSWORD_REQUIRED'
+			) {
+				editCredential(id);
+				return;
+			}
 			showFailure(cause instanceof PluginHttpError ? cause.code : 'DESKTOP_FAILED');
 		}
 	}
@@ -403,8 +490,8 @@
 	}
 
 	function openConnection(id: string): void {
-		if (state.value === 'connecting' && id === connectionId.value) stop('idle');
-		else if (modesReady.value && !certificate.value && state.value !== 'connecting') void start(id);
+		if (id === pendingId.value) stop('idle');
+		else if (!blocked.value) void start(id);
 	}
 
 	function toggleKeyboard(): void {
@@ -440,7 +527,32 @@
 		}
 	}
 
+	function keyboardFocused(): void {
+		if (!peer || !sessionDisplay.value || state.value !== 'connected') return;
+		clearTimeout(restoreTimer);
+		keyboardOpen.value = true;
+		keyboardRatio.value = sessionDisplay.value.width / sessionDisplay.value.height;
+		peer.suspendAutoResize?.(true);
+	}
+
+	function restoreDisplay(): void {
+		// The IME can keep resizing the viewport after focus has left the field.
+		clearTimeout(restoreTimer);
+		restoreTimer = setTimeout(() => {
+			if (lifetime.aborted || keyboardOpen.value) return;
+			keyboardRatio.value = undefined;
+			void nextTick(() => {
+				if (!keyboardRatio.value && !lifetime.aborted) {
+					peer?.suspendAutoResize?.(false);
+					syncDisplay();
+				}
+			});
+		}, 250);
+	}
+
 	function keyboardBlurred(): void {
+		extraKeys.value = false;
+		if (keyboardRatio.value) restoreDisplay();
 		keyboardOpen.value = false;
 		releaseVirtualKeys();
 	}
@@ -463,19 +575,28 @@
 			if (document.fullscreenElement === element) await document.exitFullscreen();
 			else await element.requestFullscreen();
 		} catch {
-			if (!props.view.signal.aborted) report('DESKTOP_FULLSCREEN_UNAVAILABLE');
+			if (!lifetime.aborted) report('DESKTOP_FULLSCREEN_UNAVAILABLE');
 		}
+	}
+
+	function adjustFullscreen(): void {
+		const visual = window.visualViewport;
+		if (!app.value) return;
+		const inset =
+			nativeFullscreen.value && visual ? Math.max(0, window.innerHeight - visual.height - visual.offsetTop) : 0;
+		app.value.style.setProperty('--desktop-inset', inset + 'px');
 	}
 
 	function fullscreenChanged(): void {
 		const fullscreen = !!app.value && document.fullscreenElement === app.value;
 		if (nativeFullscreen.value === fullscreen) return;
 		nativeFullscreen.value = fullscreen;
+		adjustFullscreen();
 		toolbarShown.value = false;
 	}
 
 	function report(code: string, level: 'info' | 'warn' = code === 'DESKTOP_FILE_UPLOADED' ? 'info' : 'warn'): void {
-		if (props.view.signal.aborted) return;
+		if (lifetime.aborted) return;
 		props.context.app.log.report({
 			code,
 			level,
@@ -509,8 +630,8 @@
 	}
 
 	function revealToolbar(event: MouseEvent): void {
-		toolbarShown.value = !(event instanceof PointerEvent) || event.pointerType !== 'touch' || hideToolbar.value;
-		if (event.detail === 0 && toolbarShown.value) {
+		toolbarShown.value = true;
+		if (event.detail === 0) {
 			void nextTick(() => toolbar.value?.querySelector<HTMLButtonElement>('button')?.focus());
 		}
 	}
@@ -526,6 +647,17 @@
 		peer?.sendText(text);
 	}
 
+	watch(foreground, (active) => {
+		if (lifetime.aborted) return;
+		if (active) {
+			void nextTick(syncDisplay);
+			return;
+		}
+		if (document.activeElement instanceof HTMLElement && viewport.value?.contains(document.activeElement))
+			document.activeElement.blur();
+		releaseVirtualKeys();
+	});
+
 	watch(connections, (items) => {
 		if (connectionId.value && catalog.value.loaded && !items.some(({ id }) => id === connectionId.value)) {
 			stop();
@@ -534,44 +666,78 @@
 	});
 
 	onMounted(async () => {
-		document.addEventListener('fullscreenchange', fullscreenChanged);
-		window.addEventListener('blur', releaseVirtualKeys);
-		window.addEventListener('pagehide', rememberDisplay);
+		if (lifetime.aborted) return;
+		document.addEventListener('fullscreenchange', fullscreenChanged, { signal: lifetime });
+		window.visualViewport?.addEventListener('resize', adjustFullscreen, { signal: lifetime });
+		window.visualViewport?.addEventListener('scroll', adjustFullscreen, { signal: lifetime });
+		window.addEventListener('blur', releaseVirtualKeys, { signal: lifetime });
+		window.addEventListener('pagehide', rememberDisplay, { signal: lifetime });
 		const { log } = props.context.app;
-		if (!catalog.value.loaded) void readWithRetry(log, catalogSignal, 'DESKTOP_CATALOG_UNAVAILABLE', loadCatalog);
+		if (!catalog.value.loaded) void readWithRetry(log, lifetime, 'DESKTOP_CATALOG_UNAVAILABLE', loadCatalog);
 		if (!props.credentials.loaded.value)
-			void readWithRetry(log, catalogSignal, 'DESKTOP_CREDENTIALS_UNAVAILABLE', () =>
-				props.credentials.refresh(catalogSignal),
+			void readWithRetry(log, lifetime, 'DESKTOP_CREDENTIALS_UNAVAILABLE', () =>
+				props.credentials.refresh(lifetime),
 			);
-		void props.context.app.http
-			.json('/modes', z.strictObject({ guacamole: z.boolean() }), { signal: props.view.signal })
-			.then((result) => {
-				if (!props.view.signal.aborted) guacamole.value = result.guacamole;
-			})
-			.catch(() => undefined)
-			.finally(() => {
-				if (!props.view.signal.aborted) modesReady.value = true;
-			});
+		void loadModes();
 		await nextTick();
-		if (!props.view.signal.aborted && viewport.value) {
+		if (!lifetime.aborted && viewport.value) {
 			observer = new ResizeObserver(syncDisplay);
 			observer.observe(viewport.value);
 		}
 	});
 
-	onScopeDispose(() => {
-		catalogScope.abort();
-		document.removeEventListener('fullscreenchange', fullscreenChanged);
-		window.removeEventListener('blur', releaseVirtualKeys);
-		window.removeEventListener('pagehide', rememberDisplay);
-		observer?.disconnect();
-		stop();
-	});
+	// A closing window can stay mounted for its exit animation.
+	lifetime.addEventListener(
+		'abort',
+		() => {
+			observer?.disconnect();
+			stop();
+		},
+		{ once: true },
+	);
+	onScopeDispose(() => component.abort());
 </script>
 <template>
 	<section ref="app" class="remote-desktop-app">
 		<div
-			v-if="state === 'connected'"
+			v-if="state === 'connected' && hasTouch && !keyboardOpen"
+			class="remote-desktop-touch"
+			role="group"
+			:aria-label="t('controls')"
+			:data-top="dockTop || undefined"
+		>
+			<UiButton
+				appearance="ghost"
+				icon-only
+				:aria-label="t(dockTop ? 'moveBottom' : 'moveTop')"
+				@click="dockTop = !dockTop"
+				><ArrowDownUp :size="16"
+			/></UiButton>
+			<UiButton
+				icon-only
+				:appearance="touchMode === 'touchpad' ? 'soft' : 'ghost'"
+				:tone="touchMode === 'touchpad' ? 'primary' : 'neutral'"
+				:aria-label="t('touchpad')"
+				:aria-pressed="touchMode === 'touchpad'"
+				:title="t(touchMode === 'touchpad' ? 'switchToDirectTouch' : 'switchToTouchpad')"
+				@click="toggleTouchMode"
+			>
+				<component :is="touchMode === 'touchpad' ? Touchpad : Pointer" :size="16" aria-hidden="true" />
+			</UiButton>
+			<UiButton
+				icon-only
+				appearance="ghost"
+				:aria-label="t('keyboard')"
+				@pointerdown.prevent
+				@click="toggleKeyboard"
+				><Keyboard :size="16"
+			/></UiButton>
+			<UiDropdownMenu :items="touchActions" @select="selectTouchAction">
+				<UiButton icon-only appearance="ghost" :aria-label="t('more')"><Ellipsis :size="16" /></UiButton>
+			</UiDropdownMenu>
+		</div>
+		<div
+			v-if="state === 'connected' && !hasTouch"
 			class="remote-desktop-controls"
 			:data-expanded="!hideToolbar || undefined"
 			data-ui-tooltip-region
@@ -585,6 +751,7 @@
 				type="button"
 				class="remote-desktop-toolbar-handle"
 				:aria-label="t('showToolbar')"
+				:data-ui-tooltip="t('showToolbar')"
 				:aria-expanded="!hideToolbar"
 				@pointerenter="
 					(event) => {
@@ -600,36 +767,13 @@
 				:inert="hideToolbar"
 			>
 				<div class="remote-desktop-session" :title="selected?.name">
-					<Monitor :size="17" aria-hidden="true" />
+					<Monitor :size="16" aria-hidden="true" />
 					<div class="remote-desktop-session__label">
 						<strong>{{ selected?.name }}</strong>
 						<span :title="sessionDetails">{{ sessionDetails }}</span>
 					</div>
 				</div>
 				<div class="remote-desktop-actions">
-					<UiButton
-						v-if="hasTouch"
-						icon-only
-						:appearance="touchMode === 'touchpad' ? 'soft' : 'ghost'"
-						:tone="touchMode === 'touchpad' ? 'primary' : 'neutral'"
-						:aria-label="t('touchpad')"
-						:aria-pressed="touchMode === 'touchpad'"
-						:title="t(touchMode === 'touchpad' ? 'switchToDirectTouch' : 'switchToTouchpad')"
-						@pointerdown.prevent
-						@click="toggleTouchMode"
-					>
-						<component :is="touchMode === 'touchpad' ? Touchpad : Pointer" :size="17" aria-hidden="true" />
-					</UiButton>
-					<UiButton
-						v-if="hasTouch"
-						icon-only
-						appearance="ghost"
-						:aria-label="t('keyboard')"
-						:aria-pressed="keyboardOpen"
-						@pointerdown.prevent
-						@click="toggleKeyboard"
-						><Keyboard :size="17"
-					/></UiButton>
 					<UiButton
 						v-if="fileClipboard"
 						icon-only
@@ -638,7 +782,7 @@
 						:title="t('files.title')"
 						@click="filesDialog = true"
 					>
-						<Clipboard :size="17" />
+						<Clipboard :size="16" />
 					</UiButton>
 					<UiButton
 						icon-only
@@ -647,7 +791,7 @@
 						:title="t('clipboard.title')"
 						@click="textDialog = true"
 					>
-						<ClipboardType :size="17" />
+						<ClipboardType :size="16" />
 					</UiButton>
 					<UiButton
 						v-if="!nativeFullscreen"
@@ -659,7 +803,7 @@
 						:aria-pressed="toolbarPinned"
 						@click="pinToolbar"
 					>
-						<Pin :size="17" />
+						<Pin :size="16" />
 					</UiButton>
 					<UiButton
 						icon-only
@@ -668,7 +812,7 @@
 						:title="t(nativeFullscreen ? 'exitFullscreen' : 'fullscreen')"
 						@click="fullscreen"
 					>
-						<component :is="nativeFullscreen ? Minimize : Maximize" :size="17" />
+						<component :is="nativeFullscreen ? Minimize : Maximize" :size="16" />
 					</UiButton>
 					<UiButton
 						class="remote-desktop-disconnect"
@@ -679,7 +823,7 @@
 						:title="t('disconnect')"
 						@click="stop()"
 					>
-						<Unplug :size="17" />
+						<Unplug :size="16" />
 					</UiButton>
 				</div>
 			</div>
@@ -700,46 +844,15 @@
 				enterkeyhint="enter"
 				:spellcheck="false"
 				tabindex="-1"
-				@focus="keyboardOpen = true"
+				@focus="keyboardFocused"
 				@blur="keyboardBlurred"
 			/>
 			<div
-				v-if="keyboardOpen && state === 'connected'"
-				class="remote-desktop-keyboard"
-				role="group"
-				:aria-label="t('keyboardKeys')"
-			>
-				<div class="remote-desktop-keyboard__row">
-					<UiButton
-						v-for="key in virtualModifiers"
-						:key="key.code"
-						:aria-pressed="heldModifiers.has(key.code)"
-						:appearance="heldModifiers.has(key.code) ? 'soft' : 'ghost'"
-						@pointerdown.prevent
-						@click="toggleVirtualModifier(key)"
-						>{{ key.label }}</UiButton
-					>
-					<UiButton
-						appearance="ghost"
-						:aria-label="t('remotePaste')"
-						@pointerdown.prevent
-						@click="pasteOnRemote"
-					>
-						Ctrl+V
-					</UiButton>
-				</div>
-				<div class="remote-desktop-keyboard__row remote-desktop-keyboard__row--scroll">
-					<UiButton
-						v-for="key in virtualKeys"
-						:key="key.key"
-						:aria-label="key.key"
-						appearance="ghost"
-						@pointerdown.prevent
-						@click="pressVirtualKey(key.key)"
-						>{{ key.label }}</UiButton
-					>
-				</div>
-			</div>
+				ref="screen"
+				class="remote-desktop-screen"
+				:style="keyboardRatio ? { '--desktop-ratio': keyboardRatio } : undefined"
+				:data-keyboard="!!keyboardRatio || undefined"
+			/>
 			<UiTransition preset="fade" :appear="false">
 				<div v-if="state !== 'connected'" class="remote-desktop-setup-frame">
 					<section
@@ -753,7 +866,7 @@
 								type="search"
 								:placeholder="t('search')"
 								:aria-label="t('search')"
-								:disabled="!connections.length || state === 'connecting' || !!certificate"
+								:disabled="!connections.length || blocked"
 							>
 								<template #leading><Search :size="16" aria-hidden="true" /></template>
 							</UiInput>
@@ -763,11 +876,13 @@
 									:appearance="mode === 'guacamole' ? 'soft' : 'ghost'"
 									:tone="mode === 'guacamole' ? 'primary' : 'neutral'"
 									:aria-pressed="mode === 'guacamole'"
-									:disabled="!guacamole || state === 'connecting' || !!certificate"
-									:title="
-										!guacamole && modesReady ? t('errors.DESKTOP_GATEWAY_UNAVAILABLE') : undefined
-									"
+									:disabled="!guacamole || blocked"
+									:title="guacamole === false ? t('errors.DESKTOP_GATEWAY_UNAVAILABLE') : undefined"
 									@click="mode = 'guacamole'"
+									><template v-if="guacamole === false" #leading
+										><CircleOff
+											:size="14"
+											:aria-label="t('errors.DESKTOP_GATEWAY_UNAVAILABLE')" /></template
 									>Guacd</UiButton
 								>
 								<UiButton
@@ -775,11 +890,30 @@
 									:appearance="mode === 'native' ? 'soft' : 'ghost'"
 									:tone="mode === 'native' ? 'primary' : 'neutral'"
 									:aria-pressed="mode === 'native'"
-									:disabled="!modesReady || state === 'connecting' || !!certificate"
+									:disabled="blocked"
 									@click="mode = 'native'"
-									>Native</UiButton
+									>{{ t('native') }}</UiButton
 								>
 							</div>
+							<UiButton
+								v-if="connections.length"
+								class="remote-desktop-add"
+								appearance="soft"
+								tone="primary"
+								icon-only
+								:aria-label="t('addConnection')"
+								:disabled="blocked"
+								@click="createOpen = true"
+								><Plus :size="16"
+							/></UiButton>
+						</div>
+						<div v-if="modeFailed" class="remote-desktop-gateway" role="status">
+							<CircleAlert :size="16" aria-hidden="true" /><span>{{
+								t('errors.DESKTOP_MODES_UNAVAILABLE')
+							}}</span>
+							<UiButton :loading="queryingModes" :disabled="blocked" @click="loadModes"
+								><template #leading><RotateCw :size="14" /></template>{{ t('retry') }}</UiButton
+							>
 						</div>
 						<ConnectionGroups
 							v-show="groups.size"
@@ -798,7 +932,7 @@
 									:data-protocol="connection.type"
 									:label="
 										t(
-											state === 'connecting' && connectionId === connection.id
+											pendingId === connection.id
 												? 'cancelTarget'
 												: needsPassword(connection)
 													? 'targetIssue'
@@ -806,12 +940,8 @@
 											{ name: connection.name },
 										)
 									"
-									:aria-busy="(state === 'connecting' && connectionId === connection.id) || undefined"
-									:disabled="
-										!modesReady ||
-										!!certificate ||
-										(state === 'connecting' && connectionId !== connection.id)
-									"
+									:aria-busy="pendingId === connection.id || undefined"
+									:disabled="!!certificate || (!!pendingId && pendingId !== connection.id)"
 									@click="openConnection(connection.id)"
 								>
 									<span class="remote-desktop-target__icon">
@@ -829,17 +959,17 @@
 										/>
 									</span>
 									<span class="remote-desktop-target__action" aria-hidden="true">
-										<LoaderCircle
-											v-if="state === 'connecting' && connectionId === connection.id"
-											class="desktop-connect-spinner"
-											:size="18"
-										/>
-										<CircleAlert
+										<template v-if="pendingId === connection.id"
+											><LoaderCircle class="desktop-connect-spinner" :size="16" />{{
+												t('cancel')
+											}}</template
+										>
+										<span
 											v-else-if="needsPassword(connection)"
 											class="remote-desktop-target__warning"
-											:size="18"
-										/>
-										<Zap v-else :size="18" />
+											>{{ t('editAuth') }}</span
+										>
+										<Zap v-else :size="16" />
 									</span>
 								</UiActionCard>
 							</div>
@@ -866,10 +996,62 @@
 				</div>
 			</UiTransition>
 		</div>
+		<div
+			v-if="keyboardOpen && state === 'connected'"
+			class="remote-desktop-keyboard"
+			role="group"
+			:aria-label="t('keyboardKeys')"
+			@pointerdown.prevent
+		>
+			<div :key="String(extraKeys)" class="remote-desktop-keyboard__row">
+				<UiButton
+					v-for="key in extraKeys ? virtualModifiers.slice(1) : virtualModifiers.slice(0, 1)"
+					:key="key.code"
+					:aria-pressed="heldModifiers.has(key.code)"
+					:tone="heldModifiers.has(key.code) ? 'primary' : 'neutral'"
+					:appearance="heldModifiers.has(key.code) ? 'soft' : 'ghost'"
+					@click="toggleVirtualModifier(key)"
+					>{{ key.label }}</UiButton
+				>
+				<UiButton
+					v-for="key in extraKeys ? virtualKeys : commonKeys"
+					:key="key.key"
+					:aria-label="key.key"
+					appearance="ghost"
+					@click="pressVirtualKey(key.key)"
+					>{{ key.label }}</UiButton
+				>
+				<UiButton v-if="!extraKeys" appearance="ghost" :aria-label="t('remotePaste')" @click="pasteOnRemote"
+					>Ctrl+V</UiButton
+				>
+			</div>
+			<UiButton
+				icon-only
+				:appearance="extraKeys ? 'soft' : 'ghost'"
+				:tone="extraKeys || heldModifiers.size ? 'primary' : 'neutral'"
+				:aria-pressed="extraKeys"
+				:aria-label="t('keyboardKeys')"
+				@click="extraKeys = !extraKeys"
+				><Ellipsis :size="16"
+			/></UiButton>
+			<UiButton icon-only appearance="ghost" :aria-label="t('hideKeyboard')" @click="toggleKeyboard"
+				><KeyboardOff :size="16"
+			/></UiButton>
+		</div>
+		<component
+			:is="props.connections.editor"
+			v-if="editing"
+			:key="editing"
+			:connection-id="editing"
+			:view="view"
+			:signal="lifetime"
+			@finish="finishEditor"
+		/>
 		<CreateDesktopConnection
 			v-if="createOpen"
 			:connections="props.connections"
 			:credentials="props.credentials"
+			:signal="lifetime"
 			:view="view"
 			@close="createOpen = false"
 			@failure="report"

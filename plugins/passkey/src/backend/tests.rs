@@ -396,19 +396,23 @@ fn restore_credential_with_zero_counter_and_keep_attestation() {
     let start = options(&mut pending, &f, "/passkeys/options");
     let device = Device::new(&start["options"]);
     pending.http(&f, device.register(&start)).unwrap();
-    let mut saved = f.data.borrow().clone();
-    let credential = &mut saved[0]["credential"];
-    credential["authenticator"]
-        .as_object_mut()
-        .unwrap()
-        .remove("signCount");
-    credential["authenticator"]
-        .as_object_mut()
-        .unwrap()
-        .remove("cloneWarning");
-    credential["attestationFormat"] = json!("none");
+    let saved = f.data.borrow().clone();
+    let credential = &saved[0]["credential"];
+    assert_eq!(credential["authenticator"]["signCount"], 0);
+    assert_eq!(credential["authenticator"]["cloneWarning"], false);
+    assert!(credential["attestation"]["object"].is_string());
+    assert_eq!(credential["extensions"]["rk"], true);
     let restored = Fixture::default();
-    restored.data.replace(saved);
+    for field in ["signCount", "cloneWarning"] {
+        let mut damaged = saved.clone();
+        damaged[0]["credential"]["authenticator"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        restored.data.replace(damaged);
+        assert!(matches!(records::load(&restored), Err(FAILED)));
+    }
+    restored.data.replace(saved.clone());
     let mut restarted = Ceremonies::default();
     for _ in 0..2 {
         let login = device.login(&mut restarted, &restored, 0);
@@ -417,10 +421,7 @@ fn restore_credential_with_zero_counter_and_keep_attestation() {
             true
         );
     }
-    assert_eq!(
-        restored.data.borrow()[0]["credential"]["attestationFormat"],
-        "none"
-    );
+    assert_eq!(&restored.data.borrow()[0]["credential"], credential);
     let mut changed = request(
         "POST",
         "/auth/options",

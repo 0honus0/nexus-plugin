@@ -1,5 +1,5 @@
 import { useWorkspaceFileWindow } from '../workspace-file-window.js';
-import { computed, ref, watch, onScopeDispose } from 'vue';
+import { computed, inject, ref, watch, onScopeDispose } from 'vue';
 import { useMediaQuery } from '@vueuse/core';
 import {
 	FolderOpen,
@@ -15,9 +15,12 @@ import {
 	SquareCheck,
 	RotateCcw,
 } from '@lucide/vue';
-import type { PresentationContext } from './presentation-types';
-import type { WindowAction } from 'nexus-terminal/browser';
-import type { NavigationItem, WorkspaceTool } from './presentation-types';
+import {
+	keyboardOpenKey,
+	type PresentationContext,
+	type NavigationItem,
+	type WorkspaceTool,
+} from './presentation-types';
 import { useWorkspaceLayout } from './use-workspace-layout';
 import type { WorkspacePane } from '../../shared/workspace-layout-types';
 import { useWorkspaceCatalog } from '../catalog/workspace-catalog';
@@ -46,6 +49,8 @@ export function usePresentation(context: () => PresentationContext, predictionEn
 	});
 	const { config, toolOpen, panelVisibility, locked, loaded } = layout;
 	const catalog = useWorkspaceCatalog();
+	const keyboardOpen = inject(keyboardOpenKey)!;
+	const compact = computed(() => layout.profile.value === 'compact');
 	const connectionStatusOpen = ref(false);
 	const connectionStatusText = computed(() => {
 		const { i18n, transport } = context();
@@ -84,20 +89,23 @@ export function usePresentation(context: () => PresentationContext, predictionEn
 	);
 	const coarsePointer = useMediaQuery('(pointer: coarse)');
 	const touched = ref(false);
-	const wideKeyboard = computed(() => layout.profile.value === 'wide' && (coarsePointer.value || touched.value));
-	const keyboardAvailable = computed(() => layout.profile.value === 'compact' || wideKeyboard.value);
-	const keyboardDisabled = computed(
-		() => !loaded.value || (!toolOpen.keyboard && context().transport.terminalClosed.value),
-	);
+	const keyboardAvailable = computed(() => compact.value || coarsePointer.value || touched.value);
 	const files = useWorkspaceFileWindow();
+
+	function hideSheets() {
+		for (const [id, value] of Object.entries(config.value.tools))
+			if (value.presentation === 'sheet') toolOpen[id as WorkspaceTool] = false;
+	}
+
 	watch(
 		() => files.value?.transfersOpen.value,
 		(open) => {
-			if (!open) return;
-			for (const [id, value] of Object.entries(config.value.tools))
-				if (value.presentation === 'sheet') toolOpen[id as WorkspaceTool] = false;
+			if (open) hideSheets();
 		},
 	);
+	watch([compact, () => context().active], () => {
+		connectionStatusOpen.value = false;
+	});
 
 	function notePointer(event: PointerEvent) {
 		if (event.pointerType === 'touch') touched.value = true;
@@ -109,54 +117,64 @@ export function usePresentation(context: () => PresentationContext, predictionEn
 	}
 
 	function toggle(id: WorkspaceTool) {
-		if (!loaded.value) return;
+		if (!context().active || !loaded.value) return;
 		files.value?.hideTransfers();
 		if (config.value.tools[id] && !panelVisibility[id as WorkspacePane]) {
 			const next = !toolOpen[id];
-			if (config.value.tools[id]?.presentation === 'sheet')
-				for (const [key, value] of Object.entries(config.value.tools))
-					if (value.presentation === 'sheet') toolOpen[key as WorkspaceTool] = false;
+			if (config.value.tools[id]?.presentation === 'sheet') hideSheets();
 			toolOpen[id] = next;
 		} else if (config.value.regions.includes(id as WorkspacePane)) layout.togglePane(id as WorkspacePane);
 	}
 
-	function toggleKeyboard() {
-		if (keyboardAvailable.value && !keyboardDisabled.value) toggle('keyboard');
+	function sessionOption(id?: string) {
+		if (!context().active || !loaded.value) return;
+		if (id === 'themes') toggle('themes');
+		else if (id === 'edit') layout.toggleLock();
+		else if (id === 'reset') layout.reset();
+		else if (id?.startsWith('region:')) {
+			const pane = id.slice(7) as WorkspacePane;
+			toolOpen[pane] = false;
+			layout.togglePane(pane);
+		}
 	}
 
-	const actions = computed<WindowAction[]>(() => {
+	const tools = computed<NavigationItem[]>(() => {
 		const c = context(),
 			t = c.i18n.t;
-		if (!c.active) return [];
-		return [
-			...(wideKeyboard.value
-				? [
-						{
-							id: 'keyboard',
-							label: t(visible('keyboard') ? 'hideKeyboard' : 'showKeyboard'),
-							icon: Keyboard,
-							disabled: keyboardDisabled.value,
-						},
-					]
-				: []),
-			{
-				id: 'connection-status',
-				label: t('connectionStatus.title'),
-				icon: Gauge,
-				disabled: !loaded.value,
-				tooltip: {
-					text: connectionStatusText.value,
+		const disabled = !loaded.value;
+		const buttons: NavigationItem[] = [];
+		for (const [id, icon] of [
+			['files', FolderOpen],
+			['commands', Zap],
+			['status', Server],
+		] as const) {
+			if (id !== 'files' && !compact.value && !config.value.tools[id]) continue;
+			buttons.push({
+				id,
+				icon,
+				label: t(id === 'commands' ? 'tools.commands' : id),
+				active: visible(id),
+				disabled: disabled || (id === 'files' && !files.value),
 
-					onOpenChange: (open) => {
-						connectionStatusOpen.value = open;
-					},
-				},
-			},
+				run: () => toggle(id),
+			});
+		}
+		if (keyboardAvailable.value)
+			buttons.push({
+				id: 'keyboard',
+				icon: Keyboard,
+				label: t(compact.value ? 'keyboard' : visible('keyboard') ? 'hideKeyboard' : 'showKeyboard'),
+				active: visible('keyboard'),
+				disabled: disabled || (!toolOpen.keyboard && c.transport.terminalClosed.value),
+
+				run: () => toggle('keyboard'),
+			});
+		buttons.push(
 			{
 				id: 'session-options',
 				label: t('sessionOptions'),
 				icon: Settings2,
-				disabled: !loaded.value,
+				disabled,
 				items: [
 					{ id: 'themes', label: t('themes'), icon: Palette },
 					{
@@ -174,80 +192,39 @@ export function usePresentation(context: () => PresentationContext, predictionEn
 						})),
 					{ id: 'reset', label: t('resetLayout'), icon: RotateCcw, separatorBefore: true },
 				],
+				run: sessionOption,
 			},
-		];
+			{
+				id: 'connection-status',
+				label: t('connectionStatus.title'),
+				icon: Gauge,
+				disabled,
+				tooltip: {
+					text: connectionStatusText.value,
+
+					onOpenChange: (open) => {
+						connectionStatusOpen.value = open;
+					},
+				},
+			},
+		);
+		return buttons;
 	});
+	const navigation = computed(() =>
+		compact.value && context().active
+			? tools.value.filter((item) => ['files', 'commands', 'status', 'keyboard'].includes(item.id))
+			: [],
+	);
 	onScopeDispose(
 		context().view.registerActions({
-			items: actions,
+			items: () => (context().active ? tools.value.filter((item) => !navigation.value.includes(item)) : []),
 
-			onSelect: (action, id) => {
-				if (!context().active || !loaded.value) return;
-				if (action === 'keyboard') {
-					toggleKeyboard();
-					return;
-				}
-				if (id === 'themes') {
-					toggle('themes');
-					return;
-				}
-				if (id === 'edit') layout.toggleLock();
-				else if (id === 'reset') layout.reset();
-				else if (id?.startsWith('region:')) {
-					const pane = id.slice(7) as WorkspacePane;
-					toolOpen[pane] = false;
-					layout.togglePane(pane);
-				}
-			},
+			onSelect: (action, id) => tools.value.find((item) => item.id === action)?.run?.(id),
 		}),
 	);
 	watch(
 		() => [context().active, toolOpen.keyboard, layout.profile.value],
 		() => context().input.modifiers.clear(),
 	);
-	const navigation = computed(() => {
-		const c = context(),
-			t = c.i18n.t;
-		const definitions: Record<string, NavigationItem> = {
-			...Object.fromEntries(
-				(
-					[
-						['commands', Zap],
-						['status', Server],
-					] as const
-				).map(([id, icon]) => [
-					id,
-					{
-						id,
-						label: id === 'status' ? t('status') : t('tools.' + id),
-						icon,
-						active: visible(id),
-						disabled: !loaded.value,
-
-						run: () => toggle(id),
-					},
-				]),
-			),
-			files: {
-				id: 'files',
-				label: t('files'),
-				icon: FolderOpen,
-				active: visible('files'),
-				disabled: !loaded.value,
-
-				run: () => toggle('files'),
-			},
-			keyboard: {
-				id: 'keyboard',
-				label: t('keyboard'),
-				icon: Keyboard,
-				active: visible('keyboard'),
-				disabled: keyboardDisabled.value,
-
-				run: toggleKeyboard,
-			},
-		};
-		return config.value.navigation.items.flatMap((id) => (definitions[id] ? [definitions[id]] : []));
-	});
-	return { ...layout, visible, navigation, keyboardAvailable, notePointer };
+	return { ...layout, visible, navigation, keyboardAvailable, keyboardOpen, notePointer };
 }

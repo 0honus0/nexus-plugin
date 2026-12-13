@@ -197,7 +197,7 @@
 			background: color-mix(in srgb, var(--ui-text) 3%, var(--ui-surface));
 		}
 	}
-	.workspace-transfer-card-progress.ui-progress {
+	.workspace-transfer-card-progress[data-ui='progress'] {
 		--ui-progress-height: 100%;
 		--ui-progress-color: color-mix(in srgb, var(--ui-primary) 10%, transparent);
 		--ui-border: transparent;
@@ -349,7 +349,7 @@
 		.workspace-transfer-task[data-actions] .workspace-transfer-open:has(~ .workspace-transfer-card-summary) {
 			min-block-size: 28px;
 		}
-		.workspace-transfer-task[data-actions]:has(.workspace-transfer-card-actions > .ui-button:nth-child(2))
+		.workspace-transfer-task[data-actions]:has(.workspace-transfer-card-actions > [data-ui='button']:nth-child(2))
 			.workspace-transfer-open {
 			padding-inline-end: 72px;
 		}

@@ -18,7 +18,7 @@ export const suspendedSessionMessages = {
 		truncated: 'Earlier output has expired from the retained log.',
 		emptyOutput: 'The retained log is empty.',
 	},
-	'zh-CN': {
+	zh: {
 		search: '搜索挂起会话',
 		empty: '暂无挂起会话。',
 		noResults: '未找到匹配的会话。',

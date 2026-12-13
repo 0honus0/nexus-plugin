@@ -13,7 +13,8 @@
 		UiSelect,
 	} from 'nexus-terminal/browser/ui';
 	import SpreadsheetWorker from './spreadsheet-preview.worker?worker';
-	import { language, messages } from './messages.js';
+	import { localized } from '../../../../shared/browser/i18n/messages.js';
+	import { messages } from './messages.js';
 	import PreviewSearchBar from './PreviewSearchBar.vue';
 	import {
 		spreadsheetColumns,
@@ -32,7 +33,7 @@
 	const location = defineModel<SpreadsheetLocation>('location', { required: true });
 	const emit = defineEmits<{ failed: [reason: 'failed' | 'tooLarge'] }>();
 	const { locale } = useI18n({ useScope: 'global' });
-	const copy = computed(() => messages[language(locale.value)]);
+	const copy = computed(() => localized(messages, locale.value));
 	const sheets = shallowRef<string[]>([]);
 	const page = shallowRef<SpreadsheetPage>();
 	const viewport = ref<HTMLElement>();

@@ -13,8 +13,6 @@ export const FileTransferSchema = z.strictObject({
 	overwrite: z.boolean().default(false),
 });
 
-export type FileTransfer = z.infer<typeof FileTransferSchema>;
-
 export const SendFilesSchema = FileTransferSchema.pick({ paths: true }).extend({
 	batchId: z.uuid(),
 	targets: z

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { PluginHttpClientApi } from 'nexus-terminal/browser';
 import {
 	DesktopProbeInputSchema,
@@ -5,6 +6,12 @@ import {
 	type DesktopSessionInput,
 } from '../shared/desktop-session';
 import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
+
+const DesktopModesSchema = z.strictObject({ guacamole: z.boolean() });
+
+export function requestDesktopModes(http: PluginHttpClientApi, lifetime: AbortSignal) {
+	return http.json('/modes', DesktopModesSchema, { signal: AbortSignal.any([lifetime, AbortSignal.timeout(5000)]) });
+}
 
 export async function requestDesktopSession(
 	http: PluginHttpClientApi,
@@ -20,7 +27,10 @@ export async function requestDesktopSession(
 		body: JSON.stringify(input),
 		signal: AbortSignal.timeout(5000),
 	});
-	if (result.kind !== 'pending') return result;
+	if (result.kind !== 'pending') {
+		signal.throwIfAborted();
+		return result;
+	}
 	const body = JSON.stringify(DesktopProbeInputSchema.parse({ probeId: result.probeId }));
 	try {
 		do {
@@ -32,6 +42,7 @@ export async function requestDesktopSession(
 				signal,
 			}));
 		} while (result.kind === 'pending');
+		signal.throwIfAborted();
 		return result;
 	} finally {
 		if (result.kind === 'pending') {

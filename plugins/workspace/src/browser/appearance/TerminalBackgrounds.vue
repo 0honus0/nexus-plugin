@@ -100,9 +100,14 @@
 			if (!active) clearOverlayPreview();
 		},
 	);
-	onScopeDispose(clearOverlayPreview);
+	let editRevision = 0;
+	onScopeDispose(() => {
+		editRevision++;
+		clearOverlayPreview();
+	});
 
 	function edit(item?: { name: string; html: string; id: string; version: number }) {
+		editRevision++;
 		selected.value = item?.version ? item : undefined;
 		copying.value = !!item && !item.version;
 		name.value = item?.name ?? '';
@@ -111,8 +116,9 @@
 	}
 
 	async function save() {
-		if (await background.savePreset({ name: name.value, html: content.value }, selected.value))
-			editing.value = false;
+		const revision = editRevision;
+		const saved = await background.savePreset({ name: name.value, html: content.value }, selected.value);
+		if (saved && revision === editRevision) editing.value = false;
 	}
 
 	async function upload(event: Event) {
@@ -132,19 +138,21 @@
 			file = input.files?.[0];
 		input.value = '';
 		if (!file) return;
+		const revision = ++editRevision;
 		try {
 			if (file.size > backgroundHtmlLimit) throw new WorkspaceModuleError('WORKSPACE_OPERATION_FAILED');
 			const value = BackgroundPresetInputSchema.parse({
 				name: file.name.replace(/\.html?$/i, ''),
 				html: await file.text(),
 			});
+			if (revision !== editRevision) return;
 			name.value = value.name;
 			content.value = value.html;
 			selected.value = undefined;
 			copying.value = false;
 			editing.value = true;
 		} catch {
-			background.report({ code: 'WORKSPACE_BACKGROUND_HTML_INVALID' });
+			if (revision === editRevision) background.report({ code: 'WORKSPACE_BACKGROUND_HTML_INVALID' });
 		}
 	}
 

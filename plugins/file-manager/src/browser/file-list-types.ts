@@ -17,6 +17,7 @@ export interface FileManagerListEntry {
 export interface FileManagerListProps {
 	/** Entries in display order, including the parent row when available. */
 	readonly entries: readonly FileManagerListEntry[];
+	readonly multiSelect: boolean;
 	readonly selectedPaths: ReadonlySet<string>;
 	readonly cutPaths: ReadonlySet<string>;
 	readonly filesOnly?: boolean;

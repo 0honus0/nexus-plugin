@@ -1,54 +1,26 @@
-export const formatStatusPercent = (value?: number, fixed = true): string | null => {
-	if (value === undefined || !Number.isFinite(value)) {
-		return null;
-	}
-	const bounded = Math.min(100, Math.max(0, value));
-	return `${fixed ? bounded.toFixed(1) : Number.isInteger(bounded) ? bounded.toFixed(0) : bounded.toFixed(1)}%`;
+export const formatStatusPercent = (value?: number): string | null => {
+	if (value === undefined || !Number.isFinite(value)) return null;
+	return `${Math.min(100, Math.max(0, value)).toFixed(1)}%`;
 };
 
-export const formatStatusMemoryPair = (usedMiB?: number, totalMiB?: number): string | null => {
-	if (usedMiB === undefined || totalMiB === undefined || !Number.isFinite(usedMiB) || !Number.isFinite(totalMiB)) {
-		return null;
-	}
-	if (totalMiB >= 1024) {
-		return `${(usedMiB / 1024).toFixed(1)} / ${(totalMiB / 1024).toFixed(1)} GB`;
-	}
-	return `${Math.round(usedMiB)} / ${Math.round(totalMiB)} MB`;
-};
+export function formatStatusCapacity(kind: 'memory' | 'swap' | 'disk', used?: number, total?: number) {
+	if (used === undefined || total === undefined || !Number.isFinite(used) || !Number.isFinite(total)) return;
+	if (kind === 'swap' && total === 0) return { used: '0', total: '0', unit: 'GB' };
+	const gigabytes = kind === 'disk' || total >= 1024 ** 3;
 
-export const formatStatusSwapPair = (usedMiB?: number, totalMiB?: number): string | null => {
-	if (usedMiB === undefined || totalMiB === undefined || !Number.isFinite(usedMiB) || !Number.isFinite(totalMiB)) {
-		return null;
-	}
-	if (totalMiB <= 0) {
-		return '0 / 0 GB';
-	}
-	return formatStatusMemoryPair(usedMiB, totalMiB);
-};
+	const format = (bytes: number) => (gigabytes ? (bytes / 1024 ** 3).toFixed(1) : (bytes / 1024 ** 2).toFixed(0));
 
-export const formatStatusDiskPair = (usedKiB?: number, totalKiB?: number): string | null => {
-	if (usedKiB === undefined || totalKiB === undefined || !Number.isFinite(usedKiB) || !Number.isFinite(totalKiB)) {
-		return null;
-	}
-	return `${(usedKiB / 1024 / 1024).toFixed(1)} / ${(totalKiB / 1024 / 1024).toFixed(1)} GB`;
-};
+	return { used: format(used), total: format(total), unit: gigabytes ? 'GB' : 'MB' };
+}
 
-export const formatStatusRate = (bytesPerSecond?: number): string => {
-	if (bytesPerSecond === undefined || !Number.isFinite(bytesPerSecond)) {
-		return '—';
-	}
+export function formatStatusRate(bytesPerSecond?: number, mode: 'full' | 'compact' = 'full'): string {
+	if (bytesPerSecond === undefined || !Number.isFinite(bytesPerSecond)) return '—';
 	const value = Math.max(0, bytesPerSecond);
-	if (value < 1024) {
-		return `${Math.round(value)} B/s`;
-	}
-	if (value < 1024 ** 2) {
-		return `${(value / 1024).toFixed(1)} KB/s`;
-	}
-	if (value < 1024 ** 3) {
-		return `${(value / 1024 ** 2).toFixed(1)} MB/s`;
-	}
-	return `${(value / 1024 ** 3).toFixed(1)} GB/s`;
-};
+	const power = value >= 1024 ** 3 ? 3 : value >= 1024 ** 2 ? 2 : value >= 1024 ? 1 : 0;
+	const amount = (value / 1024 ** power).toFixed(power ? 1 : 0);
+	const prefix = ['', 'K', 'M', 'G'][power];
+	return mode === 'compact' ? `${amount}${prefix || 'B'}/s` : `${amount} ${prefix}B/s`;
+}
 
 export const formatStatusRateAxis = (bytesPerSecond: number, unit: number): string => {
 	const value = Math.max(0, Number.isFinite(bytesPerSecond) ? bytesPerSecond : 0);

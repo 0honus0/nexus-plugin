@@ -1,3 +1,4 @@
+import type { HostConfirmation as SshHostConfirmation } from './ssh-host-trust.js';
 import type { Ref } from 'vue';
 
 export interface ConnectionViewText {
@@ -29,9 +30,6 @@ export interface ServerIdentityDialogProps {
 	readonly closeOnInteractOutside?: boolean;
 }
 
-export interface HostConfirmation {
-	readonly fingerprint: string;
-	readonly previousFingerprint?: string;
+export interface HostConfirmation extends SshHostConfirmation {
 	readonly address?: ServerAddress;
-	readonly jump?: ServerAddress & { readonly connectionId: string };
 }

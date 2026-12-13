@@ -1,3 +1,4 @@
+import { localized } from '../../../../shared/browser/i18n/messages.js';
 import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
 import { KeyRound } from '@lucide/vue';
 import { defineAsyncComponent, defineComponent, h } from 'vue';
@@ -10,7 +11,6 @@ import './credentials.css';
 export const activate: PluginModuleApi['activate'] = (context) => {
 	context.app.log.registerMessages({ en: messages.en.notices, zh: messages.zh.notices });
 	const client = new CredentialsClient(context);
-	const titles = new Map(Object.entries(messages).map(([language, { title }]) => [language, title]));
 
 	attachPluginStylesheet(context, import.meta.url);
 
@@ -38,8 +38,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 				id: 'main',
 				icon: KeyRound,
 
-				label: (locale?: string) =>
-					(locale === undefined ? undefined : titles.get(locale)) ?? messages.en.title,
+				label: (locale) => localized(messages, locale).title,
 
 				component,
 				preload,

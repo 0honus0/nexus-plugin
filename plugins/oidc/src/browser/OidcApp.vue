@@ -183,7 +183,12 @@
 </script>
 
 <template>
-	<form class="oidc-app" :aria-busy="working || binding || reading" @submit.prevent="bind">
+	<form
+		class="oidc-app"
+		:class="{ 'oidc-app--reading': reading }"
+		:aria-busy="working || binding || reading"
+		@submit.prevent="bind"
+	>
 		<UiLoadingTiles v-if="reading" :label="t('loading')" />
 		<UiEmptyState v-else-if="!status" :icon="KeyRound" :title="t('unavailable')">
 			<UiButton @click="refreshStatus">{{ t('retry') }}</UiButton>
@@ -364,6 +369,12 @@
 		max-width: 680px;
 		margin-inline: auto;
 		padding: clamp(16px, 4vw, 24px);
+	}
+
+	.oidc-app--reading {
+		display: grid;
+		min-block-size: 100%;
+		place-items: center;
 	}
 
 	.oidc-card {

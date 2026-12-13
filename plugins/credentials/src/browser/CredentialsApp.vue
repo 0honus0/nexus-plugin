@@ -110,6 +110,7 @@
 		<div
 			class="credentials-list plugin-catalog__list"
 			:data-first="(loaded && !items.length) || undefined"
+			:data-loading="(!loaded && loading) || undefined"
 			:aria-busy="loading"
 		>
 			<UiCard

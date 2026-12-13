@@ -10,6 +10,21 @@
 	width: min(100%, 1140px);
 	margin-inline: auto;
 }
+.workspace-home[data-loading] {
+	padding-block: 18px;
+}
+.workspace-home[data-loading] .workspace-home-content {
+	display: flex;
+	flex-direction: column;
+	min-block-size: 100%;
+}
+.workspace-home[data-loading] .workspace-home-groups {
+	flex: 1;
+	justify-content: safe center;
+}
+.workspace-home[data-loading] .workspace-home-empty {
+	padding-block: 0;
+}
 .workspace-app.workspace-connection-view {
 	display: grid;
 	grid-template: minmax(0, 1fr) / minmax(0, 1fr);

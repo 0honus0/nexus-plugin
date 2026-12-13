@@ -138,6 +138,7 @@
 		<div
 			class="connections-list plugin-catalog__list"
 			:data-first="(loaded && !catalog.connections.length) || undefined"
+			:data-loading="(!loaded && loading) || undefined"
 			:aria-busy="loading"
 		>
 			<ConnectionGroups

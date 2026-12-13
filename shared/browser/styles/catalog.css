@@ -69,6 +69,12 @@
 	align-content: safe center;
 }
 
+.plugin-catalog .plugin-catalog__list[data-loading] {
+	align-content: safe center;
+	padding-block: 0;
+	scrollbar-gutter: auto;
+}
+
 .plugin-catalog__empty {
 	grid-column: 1 / -1;
 }

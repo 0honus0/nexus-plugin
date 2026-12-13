@@ -380,8 +380,20 @@
 	font-weight: 650;
 }
 
+.remote-desktop-setup-frame:has(.remote-desktop-setup__loading) {
+	padding-block-end: 14px;
+	scrollbar-gutter: auto;
+}
+
+.remote-desktop-setup:has(> .remote-desktop-setup__loading) {
+	display: flex;
+	flex-direction: column;
+	min-block-size: 100%;
+}
+
 .remote-desktop-setup__loading {
-	padding-block: 34px;
+	flex: 1 0 auto;
+	align-content: center;
 }
 
 .remote-desktop-create {

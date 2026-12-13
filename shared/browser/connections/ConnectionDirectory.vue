@@ -81,7 +81,7 @@
 	});
 </script>
 <template>
-	<div class="workspace-home">
+	<div class="workspace-home" :data-loading="(loadingConnections && !connections.length) || undefined">
 		<div class="workspace-home-content">
 			<header v-if="connections.length" class="connection-directory-toolbar">
 				<div ref="searchField" class="connection-directory-search">

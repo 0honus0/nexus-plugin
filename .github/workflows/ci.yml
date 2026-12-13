@@ -3,9 +3,9 @@ name: Plugin CI
 on:
   workflow_call:
   push:
-    branches: [refactor/go-host]
+    branches: [refactor/go-host, dev]
   pull_request:
-    branches: [main, refactor/go-host]
+    branches: [main, refactor/go-host, dev]
   workflow_dispatch:
     inputs:
       host_ref:

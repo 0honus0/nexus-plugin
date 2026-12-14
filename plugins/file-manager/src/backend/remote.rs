@@ -73,6 +73,73 @@ pub enum Open {
     Trust(Value),
 }
 
+const TARGET_CHANGED: Problem = Problem(409, "WORKSPACE_RECONNECT_TARGET_CHANGED");
+
+// Match Workspace's authenticated origin without returning the username,
+// credential reference, route or any connection handle to the browser.
+fn matches_terminal(connection: &str, endpoint: &Value, actual: &Value) -> bool {
+    let Some(host) = actual["host"].as_str() else {
+        return false;
+    };
+    let binding = json!([
+        connection,
+        host.to_ascii_lowercase(),
+        actual["port"],
+        actual["username"],
+        actual["credentialId"],
+        actual["credentialUpdatedAt"],
+        actual["route"],
+        actual["fingerprint"]
+    ]);
+    endpoint["host"]
+        .as_str()
+        .is_some_and(|old| old.eq_ignore_ascii_case(host))
+        && endpoint["port"] == actual["port"]
+        && endpoint["fingerprint"] == actual["fingerprint"]
+        && endpoint["binding"] == format!("{:x}", Sha256::digest(binding.to_string()))
+}
+
+fn terminal_expectation(host: &dyn Host, connection: &str, endpoint: &Value) -> ResultValue {
+    if !endpoint.is_object() || endpoint["fingerprint"].as_str().is_none_or(str::is_empty) {
+        return Err(INVALID);
+    }
+    let (status, profile) = rpc(host, CONNECTIONS, "get", json!({"id":connection}))?;
+    if status != 200
+        || profile["id"] != connection
+        || profile["type"] != "ssh"
+        || !profile["credentialId"].is_string()
+    {
+        return Err(TARGET_CHANGED);
+    }
+    // Metadata only. Connections checks these same values again inside its
+    // own dial snapshot, before starting any hop and when resolving login.
+    let (status, login) = rpc(
+        host,
+        "@nexus-terminal/credentials",
+        "get",
+        json!({"id":profile["credentialId"]}),
+    )?;
+    if status != 200
+        || login["id"] != profile["credentialId"]
+        || !login["username"].is_string()
+        || !login["updatedAt"].is_i64()
+    {
+        return Err(TARGET_CHANGED);
+    }
+    let mut expected = json!({"host":profile["host"],"port":profile["port"],"route":profile["route"],
+      "username":login["username"],"credentialId":profile["credentialId"],
+      "credentialUpdatedAt":login["updatedAt"],"fingerprint":endpoint["fingerprint"]});
+    if !matches_terminal(connection, endpoint, &expected) {
+        return Err(TARGET_CHANGED);
+    }
+    expected
+        .as_object_mut()
+        .ok_or(FAILED)?
+        .remove("fingerprint");
+    expected["manual"] = json!(false);
+    Ok(expected)
+}
+
 pub fn dial(
     host: &dyn Host,
     owner: &str,
@@ -87,10 +154,28 @@ pub fn dial(
             args[field] = v.clone();
         }
     }
+    let endpoint = input.get("endpoint");
+    if let Some(old) = endpoint {
+        // A target confirmation must never redirect an existing terminal.
+        // Jump-host confirmations remain scoped to the checked route.
+        if input.get("hostKeyFingerprint").is_some() {
+            return Err(INVALID);
+        }
+        args["expected"] = terminal_expectation(host, connection, old)?;
+        args["previousFingerprint"] = old["fingerprint"].clone();
+    }
     let id = host.uuid()?;
     let (status, res) = rpc(host, CONNECTIONS, "dial", args)?;
     if status != 200 {
         match res["code"].as_str() {
+            Some(
+                "CONNECTIONS_TARGET_CHANGED"
+                | "CONNECTIONS_TARGET_HOST_KEY_CHANGED"
+                | "CONNECTIONS_TARGET_HOST_KEY_CONFIRM",
+            ) if endpoint.is_some() => return Err(TARGET_CHANGED),
+            Some("CONNECTIONS_CREDENTIAL_CHANGED") if endpoint.is_some() => {
+                return Err(Problem(409, "WORKSPACE_RECONNECT_CREDENTIAL_CHANGED"))
+            }
             Some("CONNECTIONS_NOT_FOUND" | "CONNECTIONS_SSH_ROUTE_UNSUPPORTED") => {
                 return Err(CONNECTION)
             }
@@ -126,6 +211,10 @@ pub fn dial(
         *cleanup_unconfirmed = true;
         return Err(FAILED);
     };
+    if endpoint.is_some_and(|old| !matches_terminal(connection, old, &res)) {
+        *cleanup_unconfirmed |= !close_handle(host, handle);
+        return Err(TARGET_CHANGED);
+    }
     let (Ok(name), Ok(identity), false) = (
         text(&res["name"]),
         server_identity(connection, &res),

@@ -216,7 +216,7 @@ impl Session {
             return Ok(ok(json!({"path":self.directory.path})));
         }
         let path = string(&req.body["path"]);
-        if !valid(path) || !req.body.as_object().is_some_and(|m| m.len() == 1) {
+        if !valid(path) || req.body.as_object().is_none_or(|m| m.len() != 1) {
             return Err(INVALID);
         }
         if !self.directory.prompt || self.info.state != State::Attached {

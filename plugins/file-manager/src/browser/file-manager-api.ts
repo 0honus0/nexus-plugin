@@ -25,6 +25,16 @@ export interface FileTransferCenterProps {
 	readonly narrow: boolean;
 }
 
+export interface TerminalFileTarget {
+	readonly connectionId: string;
+	readonly endpoint: {
+		readonly host: string;
+		readonly port: number;
+		readonly fingerprint: string;
+		readonly binding: string;
+	};
+}
+
 export interface FileManagerWindowApi {
 	readonly panel: DefineSetupFnComponent<FileManagerPanelProps, FileManagerPanelEvents>;
 	readonly transferCenter: DefineSetupFnComponent<FileTransferCenterProps>;
@@ -39,7 +49,8 @@ export interface FileManagerWindowApi {
 	hasPendingOperations(ownerId?: string): boolean;
 	/** Focus an unsaved document and veto release, or hold editing while the close is pending. */
 	prepareClose(ownerId: string, attempt: AbortSignal): boolean;
-	openSession(ownerId: string, connectionId: string): void;
+	/** Embedded file panes are pinned to the actual session, not its editable profile. */
+	openSession(ownerId: string, target: TerminalFileTarget): void;
 	closeSession(ownerId: string): Promise<void>;
 }
 

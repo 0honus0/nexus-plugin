@@ -129,6 +129,23 @@ test('wide docks require enough space for both the terminal and side panes', asy
 	assert.equal(resolveLayoutProfile(1280, 800), 'wide');
 });
 
+test('an archived session without its authenticated endpoint is never rebound by connection ID', async () => {
+	const { SessionSchema } = await import('../src/shared/workspace-types.ts');
+	const item = {
+		id: '80b909a6-ec8a-4f6d-af07-a6c29f156b10',
+		connectionId: '528d8b3f-5e61-4c4a-939a-ea7241085195',
+		name: 'Alpha',
+		createdAt: 1,
+		state: 'suspended',
+		markedForSuspend: true,
+		terminal: 'running',
+	};
+	assert.equal(SessionSchema.safeParse(item).success, false);
+	const endpoint = { host: 'alpha', port: 22, fingerprint: 'SHA256:' + 'a'.repeat(43), binding: 'c'.repeat(64) };
+	assert.equal(SessionSchema.safeParse({ ...item, endpoint }).success, true);
+	assert.equal(SessionSchema.safeParse({ ...item, endpoint: { ...endpoint, binding: '' } }).success, false);
+});
+
 test('a file panel opens its owner only on first reveal and survives reactivation', async (t) => {
 	const { createServer } = await import('vite');
 	const { default: vue } = await import('@vitejs/plugin-vue');
@@ -149,7 +166,11 @@ test('a file panel opens its owner only on first reveal and survives reactivatio
 	const props = reactive({
 		ctx: { signal: new AbortController().signal },
 		active: false,
-		session: { id: 'tab', connectionId: 'ssh' },
+		session: {
+			id: 'tab',
+			connectionId: 'ssh',
+			endpoint: { host: 'original', port: 22, fingerprint: 'pinned', binding: 'bound' },
+		},
 	});
 	const app = createRenderer({
 		createComment: () => ({}),
@@ -174,7 +195,10 @@ test('a file panel opens its owner only on first reveal and survives reactivatio
 	assert.equal(owner.value.openSession.mock.callCount(), 0);
 	props.active = true;
 	await nextTick();
-	assert.deepEqual(owner.value.openSession.mock.calls[0].arguments, ['tab', 'ssh']);
+	assert.deepEqual(owner.value.openSession.mock.calls[0].arguments, [
+		'tab',
+		{ connectionId: 'ssh', endpoint: props.session.endpoint },
+	]);
 	props.active = false;
 	await nextTick();
 	props.active = true;

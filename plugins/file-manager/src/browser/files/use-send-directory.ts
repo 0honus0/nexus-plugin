@@ -7,7 +7,7 @@ import { FileClient } from '../file-client';
 import { workspaceUuid } from '../workspace-uuid';
 
 export function useSendDirectory(
-	manager: Pick<FileManagerWindow, 'context' | 'get' | 'openSession' | 'closeSession' | 'confirm'>,
+	manager: Pick<FileManagerWindow, 'context' | 'get' | 'openFileSession' | 'closeSession' | 'confirm'>,
 	sessions: Readonly<Ref<readonly FileSessionInfo[]>>,
 	signal: AbortSignal,
 ) {
@@ -52,7 +52,7 @@ export function useSendDirectory(
 		waiting.value = true;
 		await closing;
 		if (signal.aborted || target.value !== selection) return;
-		if (!session.value) manager.openSession(owner, connectionId, 'destination');
+		if (!session.value) manager.openFileSession(owner, connectionId, 'destination');
 		waiting.value = false;
 	}
 

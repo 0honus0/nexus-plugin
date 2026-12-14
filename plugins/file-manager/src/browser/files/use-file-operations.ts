@@ -15,7 +15,7 @@ export type FileOperation = 'mkdir' | 'file' | 'rename' | 'remove' | 'permission
 
 /** Dialog state captures a selection. Menu changes never retarget an in-flight operation. */
 export function useFileOperations(
-	manager: Pick<FileManagerWindow, 'context' | 'get' | 'openSession' | 'closeSession' | 'confirm'>,
+	manager: Pick<FileManagerWindow, 'context' | 'get' | 'openFileSession' | 'closeSession' | 'confirm'>,
 	sessionId: string,
 	signal: AbortSignal,
 	files: {

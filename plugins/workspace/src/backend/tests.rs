@@ -261,6 +261,12 @@ fn trust_suspend_and_history() {
     assert_eq!(frame(&open(&mut r, &h, &id, "ws", false))["cols"], 80);
     assert_eq!(open(&mut r, &h, &id, "other", false)["close"], 1008);
     let attachment = h.state.borrow()["items"][0]["attachmentId"].clone();
+    // Public association excludes the route, login, credential and private handles.
+    assert_eq!(
+        h.state.borrow()["items"][0]["endpoint"],
+        json!({"host":"fixture","port":22,
+        "fingerprint":PIN, "binding":"c92f64920a588291d4b6770dc557eaef8df2db733a1b6c1d640cef862bd8aa4e"})
+    );
     assert!(valid_id(string(&attachment)));
     send(
         &mut r,

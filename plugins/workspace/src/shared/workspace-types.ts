@@ -6,6 +6,12 @@ import { HostConfirmationSchema } from '../../../../shared/browser/connections/s
 export const SessionSchema = z.object({
 	id: z.uuid(),
 	connectionId: z.uuid(),
+	endpoint: z.strictObject({
+		host: z.string().min(1),
+		port: z.number().int().min(1).max(65535),
+		fingerprint: HostConfirmationSchema.shape.fingerprint,
+		binding: z.string().regex(/^[a-f0-9]{64}$/u),
+	}),
 	name: z.string(),
 	state: z.enum(['attached', 'suspended', 'disconnected']),
 	markedForSuspend: z.boolean(),

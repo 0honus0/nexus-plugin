@@ -117,7 +117,7 @@
 		}
 		const id = workspaceUuid();
 		pending.value = { id, connectionId, label: profile.name };
-		files.openSession(id, connectionId);
+		files.openFileSession(id, connectionId);
 	}
 
 	function cancelOpening(): void {

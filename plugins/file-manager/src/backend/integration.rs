@@ -11,8 +11,10 @@ use std::{
 
 const CONNECTION: &str = "c08b50d8-0896-443d-bad3-d54540bf4dbd";
 const PIN: &str = "SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const CREDENTIAL: &str = "528d8b3f-5e61-4c4a-939a-ea7241085195";
 #[derive(Default)]
 pub(crate) struct Fixture {
+    terminal_dials: Cell<u32>,
     seq: Cell<u32>,
     pub(crate) files: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
     pub(crate) chunks: RefCell<VecDeque<Vec<u8>>>,
@@ -79,6 +81,40 @@ impl Host for Fixture {
         let mut files = self.files.borrow_mut();
         let missing = || reply(404, json!({"code":"WORKSPACE_FILE_NOT_FOUND"}));
         let out = match method {
+            "get" if v["pluginId"] == "@nexus-terminal/connections" => {
+                assert_eq!(args["id"], CONNECTION);
+                let mode = self.dial_mode.get();
+                json!({"id":CONNECTION,"type":"ssh","host":"example","port":if mode=="port" {23}else{22},
+                "credentialId":CREDENTIAL, "username":"",
+                "route":if mode=="route"{json!({"kind":"jump","connectionIds":[CONNECTION]})}else{Value::Null}})
+            }
+            "get" if v["pluginId"] == "@nexus-terminal/credentials" => {
+                assert_eq!(args["id"], CREDENTIAL);
+                json!({"id":CREDENTIAL,"username":"hidden","updatedAt":if self.dial_mode.get()=="rotated"{13}else{12}})
+            }
+            "dial" if !args["expected"].is_null() => {
+                self.terminal_dials.set(self.terminal_dials.get() + 1);
+                assert_eq!(args["previousFingerprint"], PIN);
+                assert!(args.get("hostKeyFingerprint").is_none());
+                assert_eq!(
+                    args["expected"],
+                    json!({"manual":false,"host":"example","port":22,"route":null,
+                 "credentialId":CREDENTIAL,"credentialUpdatedAt":12,"username":"hidden"})
+                );
+                let mode = self.dial_mode.get();
+                if mode == "dispatched" {
+                    return Ok(reply(409, json!({"code":"CONNECTIONS_TARGET_CHANGED"})));
+                }
+                if mode == "changed-key" {
+                    return Ok(reply(
+                        409,
+                        json!({"code":"CONNECTIONS_TARGET_HOST_KEY_CHANGED","fingerprint":PIN}),
+                    ));
+                }
+                json!({"handle":"priv","connectionId":args["id"],"name":"renamed","route":null,
+                    "host":"example","fingerprint":PIN,"port":if mode=="late-target"{23}else{22},"username":"hidden",
+                    "credentialId":CREDENTIAL,"credentialUpdatedAt":if mode=="late-login"{13}else{12}})
+            }
             "dial" if args["hostKeyFingerprint"] != PIN => {
                 return Ok(reply(
                     409,
@@ -382,6 +418,51 @@ pub(crate) fn open(h: &Fixture, s: &mut State) -> String {
         .as_str()
         .unwrap()
         .into()
+}
+
+#[test]
+fn terminal_files_reject_profile_drift_before_dial_and_release_late_mismatches() {
+    let endpoint = json!({"host":"example","port":22,"fingerprint":PIN,
+                        "binding":"4a994142308fbbef1d2d32fd68fe56b708d49586763b1fde38e2aacaf15e5fae"});
+    let body = json!({"connectionId":CONNECTION,"endpoint":endpoint});
+    let open = |h: &Fixture, s: &mut State, b| s.http(h, request("POST", "/terminal-sessions", b));
+    for (mode, sent, closed) in [
+        ("port", 0, 0),
+        ("route", 0, 0),
+        ("rotated", 0, 0),
+        ("dispatched", 1, 0),
+        ("changed-key", 1, 0),
+        ("late-target", 1, 1),
+        ("late-login", 1, 1),
+    ] {
+        let h = Fixture::default();
+        let mut s = State::default();
+        h.dial_mode.set(mode);
+        assert_eq!(
+            open(&h, &mut s, body.clone()).unwrap_err(),
+            Problem(409, "WORKSPACE_RECONNECT_TARGET_CHANGED"),
+            "{mode}"
+        );
+        assert_eq!(h.terminal_dials.get(), sent, "{mode}");
+        assert_eq!(h.closed.get(), closed, "{mode}");
+        assert!(s.sessions.is_empty());
+    }
+    let h = Fixture::default();
+    let mut s = State::default();
+    for input in [
+        json!({"connectionId":CONNECTION}),
+        json!({"connectionId":CONNECTION,"endpoint":null}),
+        json!({"connectionId":CONNECTION,"endpoint":endpoint,"hostKeyFingerprint":PIN}),
+    ] {
+        assert!(open(&h, &mut s, input).is_err());
+    }
+    assert!(s.sessions.is_empty());
+    assert_eq!(h.terminal_dials.get(), 0);
+    let reply = open(&h, &mut s, body).unwrap();
+    assert_eq!(reply["body"]["result"]["state"], "opened");
+    assert_eq!(h.terminal_dials.get(), 1);
+    assert!(s.stop(&h));
+    assert_eq!(h.closed.get(), 1);
 }
 
 #[test]

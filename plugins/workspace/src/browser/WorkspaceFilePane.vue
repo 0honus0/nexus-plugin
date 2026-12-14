@@ -16,13 +16,16 @@
 	}>();
 	const files = useWorkspaceFileWindow();
 	const opened = shallowRef<typeof files.value>();
+	const binding = shallowRef<string>();
 	watch(
 		[files, () => props.active],
 		([owner, active]) => {
 			if (owner !== opened.value) opened.value = undefined;
 			if (!owner || !active || opened.value || props.ctx.signal.aborted) return;
 			// Keep a visited panel mounted for drafts and directory state. The tab owns release.
-			owner.openSession(props.session.id, props.session.connectionId);
+			const { id, connectionId, endpoint } = props.session;
+			owner.openSession(id, { connectionId, endpoint });
+			binding.value = endpoint.binding;
 			opened.value = owner;
 		},
 		{ immediate: true },
@@ -61,7 +64,7 @@
 		:active="active"
 		:sheet="sheet"
 		:scale="scale"
-		:terminal-directory="terminalAvailable ? terminalDirectory : undefined"
+		:terminal-directory="terminalAvailable && binding === session.endpoint.binding ? terminalDirectory : undefined"
 		@scale="setScale"
 	/>
 </template>

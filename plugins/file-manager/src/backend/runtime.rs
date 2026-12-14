@@ -252,8 +252,12 @@ impl State {
                     .collect();
                 Ok(reply(200, json!({"items":items})))
             }
-            ("POST", ["", "sessions"]) => {
+            ("POST", ["", kind @ ("sessions" | "terminal-sessions")]) => {
                 if owner.is_empty() {
+                    return Err(INVALID);
+                }
+                let endpoint = req.body.get("endpoint");
+                if (*kind == "terminal-sessions") != endpoint.is_some() {
                     return Err(INVALID);
                 }
                 let result = match dial(host, owner, &req.body, &mut self.cleanup_unconfirmed)? {

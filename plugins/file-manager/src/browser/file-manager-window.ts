@@ -27,6 +27,7 @@ import type {
 	FileManagerWindowApi,
 	FileTerminalDirectoryApi,
 	FileTransferCenterProps,
+	TerminalFileTarget,
 } from './file-manager-api.js';
 import { FileClient } from './file-client.js';
 import { WorkspaceFilesState, workspaceFilesStateKey } from './files/workspace-files-state.js';
@@ -44,6 +45,7 @@ interface FileWindowSession {
 	readonly controller: AbortController;
 	readonly signal: AbortSignal;
 	readonly connectionId: string;
+	readonly terminal?: TerminalFileTarget;
 	readonly purpose: 'tab' | 'destination';
 	readonly directory: Ref<string>;
 	readonly previews: PreviewSession;
@@ -199,7 +201,12 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		return this.#entries.get(id);
 	}
 
-	openSession(id: string, connectionId: string, purpose: FileWindowSession['purpose'] = 'tab'): void {
+	openSession(id: string, { connectionId, endpoint }: TerminalFileTarget): void {
+		if (this.#signal.aborted || this.#entries.has(id)) return;
+		this.#open(id, this.#registerSession(id, connectionId, 'tab', { connectionId, endpoint }));
+	}
+
+	openFileSession(id: string, connectionId: string, purpose: FileWindowSession['purpose'] = 'tab'): void {
 		if (this.#signal.aborted || this.#entries.has(id)) return;
 		this.#open(id, this.#registerSession(id, connectionId, purpose));
 	}
@@ -208,6 +215,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		id: string,
 		connectionId: string,
 		purpose: FileWindowSession['purpose'],
+		terminal?: TerminalFileTarget,
 		directory = ref('.'),
 	): FileWindowSession {
 		const controller = new AbortController();
@@ -217,6 +225,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			signal,
 			previews: new PreviewSession(signal),
 			connectionId,
+			terminal,
 			purpose,
 			directory,
 			panelBusy: false,
@@ -269,7 +278,13 @@ export class FileManagerWindow implements FileManagerWindowApi {
 	async #replace(id: string, previous: FileWindowSession, round?: AbortSignal): Promise<void> {
 		if (!previous.previews.canClose()) return;
 		// Publish the replacement before waiting so the tab can still cancel its owner.
-		const entry = this.#registerSession(id, previous.connectionId, previous.purpose, previous.directory);
+		const entry = this.#registerSession(
+			id,
+			previous.connectionId,
+			previous.purpose,
+			previous.terminal,
+			previous.directory,
+		);
 		entry.releasing = this.#closeEntry(previous);
 		await this.#reopen(id, entry, round);
 	}
@@ -361,12 +376,13 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			const connection = this.connections.value?.catalog.value.connections.find(
 				({ id }) => id === entry.connectionId,
 			);
-			const address = connection && { host: connection.host, port: connection.port };
+			const address =
+				entry.terminal?.endpoint ?? (connection && { host: connection.host, port: connection.port });
 			const client = new FileClient(this.context, signal);
 			const { result } = await client.request(
-				'sessions',
+				entry.terminal ? 'terminal-sessions' : 'sessions',
 				'POST',
-				{ ...entry.trust, connectionId: entry.connectionId },
+				{ ...entry.trust, ...(entry.terminal ?? { connectionId: entry.connectionId }) },
 				OpenFileSessionResultSchema,
 			);
 			if (signal.aborted || this.#entries.get(id) !== entry) {

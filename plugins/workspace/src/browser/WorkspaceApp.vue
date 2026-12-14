@@ -133,15 +133,6 @@
 	const suspendedCloseTitle = computed(() =>
 		t(suspendedClose.value?.terminal === 'lost' ? 'suspendedSession.removeRecord' : 'closeSession'),
 	);
-	const addresses = computed(
-		() =>
-			new Map(
-				savedConnections.value.map(({ id, host, port }) => [
-					id,
-					(host.includes(':') ? '[' + host + ']' : host) + ':' + port,
-				]),
-			),
-	);
 
 	function resumeSuspended(session: SessionInfo) {
 		add(session);
@@ -368,7 +359,6 @@
 					<h3>{{ t('sessions') }}</h3>
 					<WorkspaceSuspendedSessions
 						:sessions="suspended"
-						:addresses="addresses"
 						:owned="tabIds"
 						:i18n="i18n"
 						@resume="resumeSuspended"
@@ -384,7 +374,6 @@
 			<WorkspaceSessionTabs
 				:tabs="tabs"
 				:active="active"
-				:connections="savedConnections"
 				:ctx="ctx"
 				:view="view"
 				:i18n="i18n"
@@ -415,7 +404,6 @@
 	<UiDialog v-model:open="suspendedOpen" :title="t('sessions')" :close-label="t('cancel')" size="lg">
 		<WorkspaceSuspendedSessions
 			:sessions="markedSessions"
-			:addresses="addresses"
 			:owned="tabIds"
 			:i18n="i18n"
 			@resume="resumeSuspended"

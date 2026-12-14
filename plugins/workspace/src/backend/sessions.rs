@@ -3,6 +3,7 @@ use nexus_plugin::{Host, Problem, Request, INVALID, NOT_FOUND};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,7 @@ pub enum Terminal {
 pub struct Info {
     pub id: String,
     connection_id: String,
+    endpoint: PublicEndpoint,
     name: String,
     pub state: State,
     pub marked_for_suspend: bool,
@@ -53,6 +55,16 @@ pub struct Info {
     pub output_log_id: String,
     #[serde(skip_serializing_if = "Value::is_null")]
     presentation: Value,
+}
+
+// A file pane must not infer a live terminal's origin from an editable profile.
+// Publish only the actual address, public host pin and an opaque equality check.
+#[derive(Serialize, Default)]
+struct PublicEndpoint {
+    host: String,
+    port: u64,
+    fingerprint: String,
+    binding: String,
 }
 
 #[derive(Default)]
@@ -347,6 +359,23 @@ impl Session {
         }
         self.handle = std::mem::take(&mut pending.handle);
         self.shell = shell.to_owned();
+        // The order is part of the file manager's /terminal-sessions contract.
+        let binding = json!([
+            self.info.connection_id,
+            next.host.to_ascii_lowercase(),
+            next.port,
+            next.username,
+            next.credential,
+            next.updated,
+            next.route,
+            next.fingerprint
+        ]);
+        self.info.endpoint = PublicEndpoint {
+            host: next.host.clone(),
+            port: next.port,
+            fingerprint: next.fingerprint.clone(),
+            binding: format!("{:x}", Sha256::digest(binding.to_string())),
+        };
         self.endpoint = next;
         self.info.terminal = Terminal::Running;
         self.directory = Directory::default();

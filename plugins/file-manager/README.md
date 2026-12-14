@@ -6,7 +6,11 @@
 
 ## 嵌入文件面板
 
-新插件在清单声明对 `@nexus-terminal/file-manager` 的依赖，通过 `context.use` 取得 `files` 服务，在依赖作用域内调用 `files.bindWindow(view, scope)`。每个窗口绑定一次。调用 `openSession(ownerId, connectionId)` 后，给 `panel` 传入相同的 `ownerId` 和可见状态 `active`。关闭标签前用 `prepareClose` 核对草稿，确认关闭后调用 `closeSession`。
+新插件在清单声明对 `@nexus-terminal/file-manager` 的依赖，通过 `context.use` 取得 `files` 服务，在依赖作用域内调用 `files.bindWindow(view, scope)`。每个窗口绑定一次。调用 `openSession(ownerId, { connectionId, endpoint })` 后，给 `panel` 传入相同的 `ownerId` 和可见状态 `active`。关闭标签前用 `prepareClose` 核对草稿，确认关闭后调用 `closeSession`。
+
+工作区传入该终端连接时的 `endpoint`。嵌入面板首次打开、重试或恢复丢失的文件会话都调用 `POST /terminal-sessions`，提交 `connectionId`、`endpoint` 和可选的跳板指纹。此入口不接受目标指纹替换。工作区和文件管理器必须成套更新，不按当前档案或旧入口兜底。独立窗口和明确指定的发送目标仍走 `POST /sessions`。
+
+`binding` 是紧凑 JSON 数组 `[connectionId, host（ASCII 小写）, port, username, credentialId, credentialUpdatedAt, route, fingerprint]` 的 SHA-256 小写十六进制摘要，直接连接的路由为 `null`。这是来源一致性检查，不代替宿主授权。元数据比对通过后，由连接管理在拨号快照中通过 `expected.manual=false` 和 `previousFingerprint` 再校验。结果不匹配时关闭新句柄，不创建文件会话。连接或身份已变更时拒绝自动切换；原连接仍可使用，切换需显式新建终端。
 
 `filesOnly` 选择独立文件布局，`sheet` 表示面板位于抽屉内。可选的 `scale` 与 `@scale` 同步缩放，`terminalDirectory` 提供目录读写。每个窗口只挂载一次 `transferCenter`，用 `narrow` 指定窄屏模式。组件参数和事件由[窗口服务契约](src/browser/file-manager-api.ts)声明，样式随文件管理器装载。新调用方只需在自己的插件中声明依赖和接入组件。
 
@@ -82,6 +86,7 @@ NEXUS_TEST_CATALOG="$PWD/dist/catalog/catalog.json" go -C ../host test -count=1 
 | PUT、DELETE       | `/favorites/{id}`                                                                              | 修改或删除收藏，分别在正文或查询参数传入 version            |
 | POST              | `/favorites/{id}/use`                                                                          | 更新最后使用时间                                            |
 | GET、POST、DELETE | `/path-history`                                                                                | 读取、置顶或移除历史路径                                    |
+| POST              | `/terminal-sessions`                                                                           | 在已验证的终端来源上打开附属文件连接                        |
 | GET、POST、DELETE | `/sessions`、`/sessions/{id}`                                                                  | 列出、打开或关闭当前登录会话的文件连接                      |
 | GET               | `/sessions/{id}/directory`、`files/resolve`、`files/search`                                    | 列目录、解析路径、按名称查找                                |
 | POST              | 会话下的 `files`、`files/permissions`、`files/remove`                                          | 新建、改名、删除或修改权限                                  |

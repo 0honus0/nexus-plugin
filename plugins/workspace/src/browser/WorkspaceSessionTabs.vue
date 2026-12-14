@@ -1,7 +1,5 @@
 <script setup lang="ts">
-	import { computed } from 'vue';
 	import type { AttachmentStatus } from './session-tab-status';
-	import type { Connection } from '@nexus-terminal/connections/connections-client-api';
 	import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
 	import type { SessionInfo } from '../shared/workspace-types';
 	import type { WorkspaceI18n } from './workspace-i18n';
@@ -10,13 +8,11 @@
 	const props = defineProps<{
 		tabs: readonly SessionInfo[];
 		active: string;
-		connections: readonly Connection[];
 		ctx: PluginContextApi;
 		view: PluginWindowApi;
 		i18n: WorkspaceI18n;
 		terminalPane: typeof SessionPane;
 	}>();
-	const addresses = computed(() => new Map(props.connections.map(({ id, host, port }) => [id, { host, port }])));
 	const emit = defineEmits<{ attachment: [id: string, value: AttachmentStatus] }>();
 
 	provideWorkspaceDisplay();
@@ -33,7 +29,7 @@
 		<component
 			:is="terminalPane"
 			:session="tab"
-			:address="addresses.get(tab.connectionId)"
+			:address="tab.endpoint"
 			:active="active === tab.id"
 			:ctx="ctx"
 			:view="view"

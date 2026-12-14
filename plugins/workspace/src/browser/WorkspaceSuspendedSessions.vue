@@ -7,7 +7,6 @@
 
 	const props = defineProps<{
 		sessions: SessionInfo[];
-		addresses: Map<string, string>;
 		owned: ReadonlySet<string>;
 		i18n: WorkspaceI18n;
 	}>();
@@ -20,10 +19,15 @@
 	}>();
 	const { t } = props.i18n;
 	const search = ref('');
+
+	function address({ endpoint: { host, port } }: SessionInfo) {
+		return (host.includes(':') ? '[' + host + ']' : host) + ':' + port;
+	}
+
 	const matching = computed(() => {
 		const query = search.value.trim().toLocaleLowerCase();
-		return props.sessions.filter(({ name, connectionId }) =>
-			[name, props.addresses.get(connectionId) ?? ''].some((text) => text.toLocaleLowerCase().includes(query)),
+		return props.sessions.filter((session) =>
+			[session.name, address(session)].some((text) => text.toLocaleLowerCase().includes(query)),
 		);
 	});
 
@@ -54,7 +58,7 @@
 			v-for="session in matching"
 			:key="session.id"
 			:title="session.name"
-			:description="addresses.get(session.connectionId)"
+			:description="address(session)"
 			class="workspace-suspended-card"
 			:tone="session.terminal === 'lost' ? 'danger' : 'warning'"
 			:disabled="!canResume(session)"

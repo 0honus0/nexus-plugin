@@ -12,6 +12,7 @@ class Fixture {
 	preview = new AbortController();
 	lifecycle = { foreground: true, online: true };
 	opened = 0;
+	terminalRequests = [];
 	close = Promise.withResolvers();
 	save = Promise.withResolvers();
 	sockets = new Map();
@@ -40,7 +41,9 @@ class Fixture {
 							this.releasing?.resolve();
 							return this.release?.promise;
 						}
-						assert.equal(path, 'sessions');
+						if (path === 'terminal-sessions') {
+							this.terminalRequests.push(JSON.parse(options.body));
+						} else assert.equal(path, 'sessions');
 						if (options.method === 'GET') return schema.parse({ items: await this.live });
 						this.opened++;
 						const session = {
@@ -97,7 +100,7 @@ class Fixture {
 	}
 
 	async open(id) {
-		this.files.openSession(id, this.connectionId);
+		this.files.openFileSession(id, this.connectionId);
 		const entry = this.files.get(id);
 		await entry.opening;
 		const session = entry.session.id;
@@ -392,4 +395,27 @@ test('a newer resume waits for the pending release and opens just once', async (
 	await f.files.get('a').opening;
 	assert.equal(f.opened, 2);
 	assert.equal(f.removed.length, 1);
+});
+
+test('file retry and missing-session recovery stay bound to the original terminal', async (t) => {
+	const f = new Fixture(t);
+	const target = {
+		connectionId: f.connectionId,
+		endpoint: { host: 'alpha', port: 22, fingerprint: 'SHA256:' + 'a'.repeat(43), binding: 'c'.repeat(64) },
+	};
+	f.files.openSession('a', target);
+	const original = f.files.get('a');
+	await original.opening;
+	const socket = f.sockets.get('/file-session?sessionId=' + original.session.id);
+	socket.onConnected();
+	socket.onDisconnected();
+	await f.files.retry('a');
+	const retried = f.files.get('a');
+	await retried.opening;
+	f.sockets.get('/file-session?sessionId=' + retried.session.id).onConnected();
+	await f.files.resume(async () => new Set(), f.source.signal);
+	await f.files.get('a').opening;
+	assert.deepEqual(f.terminalRequests, [target, target, target]);
+	assert.equal(f.opened, 3);
+	assert.deepEqual(f.removed, ['sessions/' + original.session.id, 'sessions/' + retried.session.id]);
 });

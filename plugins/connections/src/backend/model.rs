@@ -15,10 +15,28 @@ pub fn within(text: &str, limit: usize) -> bool {
     text.encode_utf16().count() <= limit
 }
 
+// Host and port are separate fields. Only an IPv6 literal may contain
+// colons; a bracketed literal must not be followed by a second port.
+fn host_only(host: &str) -> bool {
+    if !host.contains([':', '[', ']']) {
+        return true;
+    }
+    let ip = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host);
+    let ip = match ip.split_once('%') {
+        Some((addr, zone)) if !zone.is_empty() && !zone.contains(['%', ':', '[', ']']) => addr,
+        _ => ip,
+    };
+    ip.parse::<std::net::Ipv6Addr>().is_ok()
+}
+
 fn endpoint(host: &str, port: u16) -> bool {
     port > 0
         && !host.is_empty()
         && within(host, 253)
+        && host_only(host)
         && !host
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || "/\\?#@".contains(c))

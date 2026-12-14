@@ -2,6 +2,8 @@ export const messages = {
 	zh: {
 		notices: {
 			CONNECTIONS_INVALID_REQUEST: '请检查填写的连接信息。',
+			CONNECTIONS_HOST_INVALID: '请检查主机地址，端口范围为 1 至 65535。',
+			CONNECTIONS_PROXY_HOST_INVALID: '请检查代理地址，端口请单独填写。',
 			CONNECTIONS_NOT_FOUND: '该连接已不存在。',
 			CONNECTIONS_TAG_NOT_FOUND: '该标签已不存在。',
 			CREDENTIALS_NOT_FOUND: '关联的认证信息已不存在。',
@@ -150,6 +152,8 @@ export const messages = {
 	en: {
 		notices: {
 			CONNECTIONS_INVALID_REQUEST: 'Check the connection details.',
+			CONNECTIONS_HOST_INVALID: 'Check the host address. Ports must be between 1 and 65535.',
+			CONNECTIONS_PROXY_HOST_INVALID: 'Check the proxy address and enter its port separately.',
 			CONNECTIONS_NOT_FOUND: 'This connection no longer exists.',
 			CONNECTIONS_TAG_NOT_FOUND: 'This tag no longer exists.',
 			CREDENTIALS_NOT_FOUND: 'The linked credential no longer exists.',

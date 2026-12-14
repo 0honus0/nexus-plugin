@@ -159,3 +159,18 @@ test('only connection inputs supply optional defaults, catalog entries must incl
 		assert.equal(ConnectionSchema.safeParse(partial).success, false, field);
 	}
 });
+
+test('profile and proxy input separate ports from hosts without rejecting IPv6 or breaking catalog reads', () => {
+	const profile = { type: 'ssh', name: 'host', port: 22, host: 'server.test' };
+	for (const host of ['server.test:65536', 'server.test:22', 'server.test:', '[::1]:0', '::1]', '[server]']) {
+		assert.equal(ConnectionInputSchema.safeParse({ ...profile, host }).success, false, host);
+		const route = { kind: 'proxy', protocol: 'socks5', host, port: 1080 };
+		assert.equal(ConnectionInputSchema.safeParse({ ...profile, route }).success, false, host);
+	}
+	for (const host of ['server.test', '::1', '[::1]', '2001:db8::1', 'fe80::1%eth0']) {
+		assert.equal(ConnectionInputSchema.safeParse({ ...profile, host }).success, true, host);
+	}
+	// Users must still be able to open the catalog and correct previously saved values.
+	const saved = { ...ConnectionInputSchema.parse(profile), id: crypto.randomUUID(), createdAt: 0, updatedAt: 0 };
+	assert.equal(ConnectionSchema.safeParse({ ...saved, host: 'server.test:65536' }).success, true);
+});

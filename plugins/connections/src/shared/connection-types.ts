@@ -31,6 +31,16 @@ const ConnectionProfileSchema = z.strictObject({
 	route: SshRouteSchema.optional(),
 });
 
+const ipv6 = z.ipv6();
+
+function hostOnly(host: string): boolean {
+	if (!/[:\[\]]/u.test(host)) return true;
+	const address = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+	return ipv6.safeParse(address.replace(/%[^%:\[\]]+$/u, '')).success;
+}
+
+// Reject embedded ports only on writes. A previously saved malformed address
+// must not make every entry in the catalog unreadable.
 export const ConnectionInputSchema = ConnectionProfileSchema.extend({
 	credentialId: ConnectionProfileSchema.shape.credentialId.default(null),
 	username: ConnectionProfileSchema.shape.username.default(''),
@@ -38,6 +48,9 @@ export const ConnectionInputSchema = ConnectionProfileSchema.extend({
 	notes: ConnectionProfileSchema.shape.notes.default(''),
 	tags: ConnectionProfileSchema.shape.tags.default([]),
 }).superRefine((value, ctx) => {
+	if (!hostOnly(value.host)) ctx.addIssue({ code: 'custom', path: ['host'], message: 'CONNECTION_HOST_INVALID' });
+	if (value.route?.kind === 'proxy' && !hostOnly(value.route.host))
+		ctx.addIssue({ code: 'custom', path: ['route', 'host'], message: 'CONNECTION_HOST_INVALID' });
 	if (value.type !== 'rdp' && value.domain)
 		ctx.addIssue({ code: 'custom', path: ['domain'], message: 'CONNECTION_DOMAIN_INVALID' });
 	if (value.type === 'vnc' && value.username)

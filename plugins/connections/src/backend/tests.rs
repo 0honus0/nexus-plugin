@@ -1008,3 +1008,22 @@ fn credential_edits_during_first_dial_and_reconnect_close_the_new_transport() {
         }
     }
 }
+
+#[test]
+fn endpoint_rejects_embedded_ports_without_rejecting_ipv6() {
+    let f = Fixture::default();
+    for host in ["host.test:65536", "host.test:22", "host.test:", "[::1]:0"] {
+        let mut proxy = conn("valid.test");
+        proxy["route"] = json!({"kind":"proxy","protocol":"socks5","host":host,"port":1080});
+        for draft in [conn(host), proxy] {
+            assert_eq!(
+                f.http("POST", "/connections", json!({"connection":draft})),
+                Err(BAD)
+            );
+        }
+    }
+    assert!(f.list()["connections"].as_array().unwrap().is_empty());
+    for host in ["localhost", "::1", "[::1]", "2001:db8::1"] {
+        f.create(conn(host));
+    }
+}

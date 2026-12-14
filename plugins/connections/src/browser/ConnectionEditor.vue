@@ -230,7 +230,13 @@
 			username: useInlineCredential || linkedId ? '' : draft.value.username,
 		});
 		if (!baseCheck.success) {
-			client.report(new Error('CONNECTIONS_INVALID_REQUEST'), signal);
+			const hostIssue = baseCheck.error.issues.find(({ path }) => path.at(-1) === 'host');
+			const code = hostIssue
+				? hostIssue.path[0] === 'route'
+					? 'CONNECTIONS_PROXY_HOST_INVALID'
+					: 'CONNECTIONS_HOST_INVALID'
+				: 'CONNECTIONS_INVALID_REQUEST';
+			client.report(new Error(code), signal);
 			return;
 		}
 

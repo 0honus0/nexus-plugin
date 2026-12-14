@@ -114,28 +114,42 @@ impl Task {
         dir: &str,
     ) -> Result<Self, Problem> {
         let stamp = now();
-        let label = filename(paths.first().map(String::as_str).unwrap_or(dir));
-        let shown = display_paths(paths, 1);
-        let mut view = json!({
-            "id":host.uuid()?,"kind":kind,"label":label,"state":"queued",
+        let view = json!({
+            "id":host.uuid()?,"kind":kind,"state":"queued",
             "source":if kind=="upload"{""}else{&s.name},
             "destination":if kind=="download"{""}else{&s.name},
             "sessionIds":[s.id],"sessionIdentity":{"connectionId":s.connection,"serverIdentity":s.identity},
-            "paths":shown,"destinationPath":dir,"bytes":0,"totalBytes":null,
-            "completedItems":0,"totalItems":paths.len(),"currentFile":"","speed":0,"method":"http",
+            "destinationPath":dir,"bytes":0,"totalBytes":null,
+            "completedItems":0,"currentFile":"","speed":0,"method":"http",
             "fallback":false,"createdAt":stamp,"updatedAt":stamp,"retryable":false
         });
-        if shown.len() < paths.len() {
-            view["pathCount"] = json!(paths.len())
-        }
-        Ok(Self {
+        let mut task = Self {
             owner: s.owner.clone(),
             view,
             job: None,
             retry: None,
             batch_key: String::new(),
-        })
+        };
+        task.set_selection(paths, paths.len());
+        Ok(task)
     }
+
+    pub(super) fn set_selection(&mut self, paths: &[String], items: usize) {
+        let shown = display_paths(paths, 1);
+        let first = paths
+            .first()
+            .map(String::as_str)
+            .unwrap_or_else(|| self.view["destinationPath"].as_str().unwrap_or_default());
+        self.view["label"] = json!(filename(first));
+        self.view["paths"] = json!(shown);
+        self.view["totalItems"] = json!(items);
+        if shown.len() < paths.len() {
+            self.view["pathCount"] = json!(paths.len());
+        } else {
+            self.view.as_object_mut().unwrap().remove("pathCount");
+        }
+    }
+
     pub fn id(&self) -> &str {
         self.view["id"].as_str().unwrap()
     }

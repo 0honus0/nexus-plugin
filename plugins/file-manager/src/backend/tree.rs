@@ -129,6 +129,7 @@ fn upload(
     s: &Session,
     req: &Request,
     dir: &str,
+    task_id: &str,
 ) -> Result<u64, Problem> {
     let boundary = req
         .headers
@@ -154,6 +155,27 @@ fn upload(
     if !manifest.conflicts(host, s, dir)?.is_empty() {
         return Err(EXISTS);
     }
+    // The upload is registered before its body can be read. Once validated,
+    // expose remote roots for the route and count all submitted entries.
+    let roots: Vec<_> = manifest
+        .entries
+        .iter()
+        .filter(|e| !e.path.contains('/'))
+        .map(|e| join(dir, &e.path))
+        .collect();
+    let total_bytes = manifest
+        .entries
+        .iter()
+        .try_fold(0u64, |n, e| n.checked_add(e.size.unwrap_or(0)))
+        .ok_or(SIZE_MISMATCH)?;
+    let task = state
+        .tasks
+        .iter_mut()
+        .find(|t| t.id() == task_id)
+        .ok_or(INTERNAL)?;
+    task.set_selection(&roots, manifest.entries.len());
+    task.view["totalBytes"] = json!(total_bytes);
+
     let tmp = join(dir, &format!(".nexus-upload-{}", host.uuid()?));
     if let Err(issue) = s.call(host, "sftp.mkdir", json!({"path":tmp,"stage":true})) {
         let issue = dispatch_error(issue);
@@ -280,7 +302,7 @@ impl State {
         }
         let id = task.id().to_string();
         self.enqueue(task)?;
-        let result = upload(self, host, s, req, dir);
+        let result = upload(self, host, s, req, dir, &id);
         if let Ok(n) = &result {
             if let Some(task) = self.tasks.iter_mut().find(|t| t.id() == id) {
                 task.progress(*n, "");

@@ -548,6 +548,15 @@ fn multipart_tree_and_one_use_zip_round_trip() {
     let dir = format!("/sessions/{id}/files");
     let upload = tree_upload(&id);
     assert_eq!(s.http(&h, upload).unwrap()["status"], 204);
+    let completed = &s.tasks[0].view;
+    assert_eq!(completed["state"], "completed");
+    assert_eq!(completed["label"], "dir");
+    assert_eq!(completed["paths"], json!(["/root/dir"]));
+    assert_eq!(completed["destinationPath"], "/root");
+    assert_eq!(completed["totalBytes"], 4);
+    assert_eq!(completed["bytes"], 4);
+    assert_eq!(completed["totalItems"], 2);
+    assert_eq!(completed["completedItems"], 2);
     let ticket = s
         .http(
             &h,

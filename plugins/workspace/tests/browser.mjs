@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium, expect } from '@playwright/test';
+import { verifyProxyPicker } from '../../connections/tests/browser.mjs';
 import { GoHost } from '../../../../host/tests/fixtures/go-host.ts';
 
 const catalog = process.env.NEXUS_TEST_CATALOG;
@@ -115,6 +116,8 @@ try {
 			connection: { type: 'ssh', name: 'Duplicate', host: fixture.host, port, credentialId: credential.id },
 		});
 	}
+
+	await verifyProxyPicker(page);
 
 	async function verifyConnectionLabels(view) {
 		for (const port of duplicatePorts) {

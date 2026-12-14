@@ -193,9 +193,10 @@ jobs:
         env:
           SDK: ${{ needs.source.outputs.sdk }}
           COMMIT: ${{ needs.source.outputs.host }}
+          TAG: ${{ needs.source.outputs.tag }}
         run: |
           if [[ -n "$SDK" ]]; then
-            image="ghcr.io/0honus0/nexus-terminal:sha-$COMMIT"
+            image="ghcr.io/0honus0/nexus-terminal:${TAG#v}"
             docker pull "$image"
             test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$COMMIT"
             docker tag "$image" "$NEXUS_TEST_IMAGE"

@@ -96,7 +96,7 @@ python3 scripts/release.py preview --artifacts dist/release > dist/catalog-previ
 
 ## CI 和手动发布
 
-[Plugin CI](.github/workflows/ci.yml) 在向 `dev`、`main` 推送、提交 PR 或手动运行时执行。选择目标渠道最新的兼容宿主 Release，按标签固定宿主提交，核对浏览器 SDK 的 SHA-256，并使用该提交的原生 SDK、测试代码与镜像。首次没有兼容 Release 时从同名宿主分支构建。手动指定 `host_ref` 可固定联调分支或提交。下载或摘要校验失败会终止流程。
+[Plugin CI](.github/workflows/ci.yml) 在向 `dev`、`main` 推送、提交 PR 或手动运行时执行。选择目标渠道最新的兼容宿主 Release，按标签固定宿主提交，核对浏览器 SDK 的 SHA-256，并使用该提交的原生 SDK 和测试代码。镜像按渠道对应的版本标签拉取，再复核提交，避免同一提交的开发和正式构建混用。首次没有兼容 Release 时从同名宿主分支构建。手动指定 `host_ref` 可固定联调分支或提交。下载或摘要校验失败会终止流程。
 
 - **检查** 校验版本与依赖顺序，运行离线发布测试、Rust 格式检查、Clippy、单测及桌面契约检查。
 - **构建** 浏览器资源只产出一次。amd64 和 arm64 分别在原生运行器上编译动态库与带竞态检测的宿主集成测试程序。

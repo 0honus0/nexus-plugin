@@ -459,6 +459,26 @@ class Release(unittest.TestCase):
                 publish.verify_run({**env, field: value})
         publish.verify_run({**env, 'GITHUB_EVENT_NAME': 'workflow_dispatch', 'RELEASE_PLUGIN': 'fixture-provider'})
 
+    def test_packaging_uses_only_the_supplied_libraries(self):
+        package = self.packages[self.provider]
+        selected = {self.provider: package}
+        libraries = self.root / 'libraries'
+        libraries.mkdir()
+        output = self.root / 'output'
+        stage = self.root / 'stage'
+        stage.mkdir()
+        with patch.object(package_all, 'plugins', return_value=selected), \
+                patch.object(package_all, 'native_target', return_value=('target', 'amd64')), \
+                patch.object(package_all, 'build', side_effect=AssertionError('unexpected rebuild')), \
+                patch('builtins.print'):
+            args = ('http://localhost', output, stage, None, None, libraries)
+            with self.assertRaises(FileNotFoundError):
+                package_all.main(*args)
+            (libraries / 'fixture-provider.so').write_bytes(b'\x7fELF' + bytes(14) + b'\x3e\x00')
+            package_all.main(*args)
+        item, = load(output / 'catalog.json')
+        release.validate_distribution(output, package, item['versions'][0], 'amd64')
+
     def test_host_selection_and_missing_digest(self):
         asset = {'name': 'nexus-terminal-0.1.1.tgz', 'digest': 'sha256:' + 'a' * 64}
         dev = {'draft': False, 'prerelease': True, 'tag_name': 'v0.1.1-dev.123', 'assets': [asset]}

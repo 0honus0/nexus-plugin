@@ -220,6 +220,30 @@ try {
 		if (record.state === 'failed') throw Error('Installation failed: ' + record.error);
 		await delay(100);
 	}
+	await page.goto('/');
+	await page.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().click();
+	const empty = page.locator('.remote-desktop-setup [data-ui="empty-state"]');
+	for (const [width, height] of [
+		[1440, 900],
+		[390, 844],
+		[320, 568],
+	]) {
+		await page.setViewportSize({ width, height });
+		await expect(empty).toBeVisible();
+		await expect
+			.poll(() =>
+				empty.evaluate((element) => {
+					const frame = element.closest('.remote-desktop-setup-frame');
+					const top = frame.querySelector('.remote-desktop-setup__toolbar').getBoundingClientRect().bottom;
+					const bottom = frame.getBoundingClientRect().bottom;
+					const icon = element.querySelector('[data-ui-part="empty-state-icon"]').getBoundingClientRect();
+					const button = element.querySelector('button').getBoundingClientRect();
+					return Math.abs((icon.top + button.bottom - top - bottom) / 2);
+				}),
+			)
+			.toBeLessThan(2);
+	}
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await request(plugin('connections') + '/connections', {
 		connection: { type: 'vnc', name: 'Local Fixture', host: '127.0.0.1', port: vnc.address().port },
 	});

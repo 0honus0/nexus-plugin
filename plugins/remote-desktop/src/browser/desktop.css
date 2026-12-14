@@ -384,17 +384,18 @@
 	font-weight: 650;
 }
 
-.remote-desktop-setup-frame:has(.remote-desktop-setup__loading) {
+.remote-desktop-setup-frame:has(.remote-desktop-setup__loading, .remote-desktop-setup > [data-ui='empty-state']) {
 	padding-block-end: 14px;
 	scrollbar-gutter: auto;
 }
 
-.remote-desktop-setup:has(> .remote-desktop-setup__loading) {
+.remote-desktop-setup:has(> .remote-desktop-setup__loading, > [data-ui='empty-state']) {
 	display: flex;
 	flex-direction: column;
 	min-block-size: 100%;
 }
 
+.remote-desktop-setup > [data-ui='empty-state'],
 .remote-desktop-setup__loading {
 	flex: 1 0 auto;
 	align-content: center;

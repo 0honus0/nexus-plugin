@@ -106,7 +106,7 @@ test('each editor owns one draft and one completion even across late catalog rea
 		nextSibling: () => null,
 	});
 
-	function mount() {
+	function mount(fresh = false) {
 		const owner = new AbortController();
 		const view = new AbortController();
 		const results = [];
@@ -127,14 +127,17 @@ test('each editor owns one draft and one completion even across late catalog rea
 					if (!node) return null;
 					return h({
 						setup() {
-							const editor = node.type.setup(node.props, {
-								expose() {},
+							const editor = node.type.setup(
+								fresh ? { ...node.props, connection: undefined } : node.props,
+								{
+									expose() {},
 
-								emit(event, item) {
-									if (event === 'saved') node.props.onSaved(item);
-									else node.props.onClose();
+									emit(event, item) {
+										if (event === 'saved') node.props.onSaved(item);
+										else node.props.onClose();
+									},
 								},
-							});
+							);
 							ready.resolve({ editor, props: node.props });
 							return () => null;
 						},
@@ -261,4 +264,35 @@ test('each editor owns one draft and one completion even across late catalog rea
 	assert.equal(lost.picker.value, undefined);
 	assert.equal(writes, 2);
 	assert.equal(persisted.credentialId, credentials.items.value.at(-1).id);
+
+	// A separate credentials window may change an unbound password to a
+	// key while this desktop draft is open. Only explicit None may unlink it.
+	for (const type of ['rdp', 'vnc']) {
+		const { editor: desktop } = await mount(true).ready;
+		desktop.draft.value.type = type;
+		desktop.draft.value.host = 'desktop.test';
+		desktop.credentialId.value = original.id;
+		credentials.items.value = [{ ...original, type: 'privateKey' }];
+		assert.equal(desktop.prepare(), undefined);
+		assert.equal(reports.at(-1), 'CREDENTIALS_KEY_TYPE_UNSUPPORTED');
+		desktop.credentialId.value = 'none';
+		assert.equal(desktop.prepare().connection.credentialId, null);
+		credentials.items.value = [original];
+	}
+	// A paste before the first catalog response must not save an empty
+	// association. Once loaded, ambiguity must still require a real choice.
+	credentials.loaded.value = false;
+	const { editor: pending } = await mount(true).ready;
+	pending.applyQuickAddress('user@target.test');
+	assert.equal(pending.prepare(), undefined);
+	assert.equal(reports.at(-1), 'CREDENTIALS_CATALOG_UNAVAILABLE');
+	credentials.items.value = [original, chosen];
+	credentials.loaded.value = true;
+	assert.equal(pending.prepare(), undefined);
+	assert.equal(pending.picker.value, 'target');
+	pending.finishPicker(chosen);
+	assert.equal(pending.prepare().connection.credentialId, chosen.id);
+	pending.credentialId.value = 'none';
+	credentials.loaded.value = false;
+	assert.equal(pending.prepare().connection.credentialId, null);
 });

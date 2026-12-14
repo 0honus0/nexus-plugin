@@ -65,6 +65,7 @@
 		catalog: credentialCatalog,
 		canInlineCreate,
 		addressUsername,
+		selectionIssue,
 		ambiguous,
 		credentialId,
 		credentialMode,
@@ -215,6 +216,10 @@
 
 	function prepare() {
 		applyQuickAddress(draft.value.host);
+		if (selectionIssue.value) {
+			client.report(new Error(selectionIssue.value), signal);
+			return;
+		}
 		if (ambiguous.value) {
 			picker.value = 'target';
 			return;

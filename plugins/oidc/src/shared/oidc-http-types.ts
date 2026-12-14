@@ -34,7 +34,8 @@ export const OidcSubjectSchema = z
 	.max(255)
 	.regex(/^[\x20-\x7E]+$/u);
 
-const OidcIssuerSchema = OidcHttpsUrlSchema.refine((value) => URL.parse(value)?.search === '');
+// URL.search and URL.hash also return an empty string for a bare '?' or '#'.
+const OidcIssuerSchema = OidcHttpsUrlSchema.refine((value) => !value.includes('?') && !value.includes('#'));
 
 const discoverySuffix = '/.well-known/openid-configuration';
 
@@ -58,7 +59,10 @@ export const OidcConfigSchema = z.strictObject({
 
 export const OidcBindingInputSchema = OidcConfigSchema.omit({ subject: true }).extend({
 	issuer: OidcIssuerInputSchema,
-	clientSecret: z.string().max(4096).optional(),
+	clientSecret: z
+		.string()
+		.refine((value) => new TextEncoder().encode(value).length <= 4096)
+		.optional(),
 });
 
 export type OidcBindingInput = z.infer<typeof OidcBindingInputSchema>;

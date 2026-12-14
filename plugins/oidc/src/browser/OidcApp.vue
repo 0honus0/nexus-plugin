@@ -74,6 +74,9 @@
 			form.value.authMethod === 'none' ? { ...form.value, clientSecret: undefined } : form.value,
 		),
 	);
+	const invalidSecret = computed(
+		() => bindingInput.value.error?.issues.some((issue) => issue.path[0] === 'clientSecret') ?? false,
+	);
 	const keepSecret = computed(() => {
 		const saved = status.value?.config;
 		return (
@@ -87,6 +90,11 @@
 	const needsSecret = computed(
 		() => form.value.authMethod !== 'none' && !keepSecret.value && !form.value.clientSecret,
 	);
+	const secretHint = computed(() => {
+		if (invalidSecret.value) return t('secretTooLong');
+		if (keepSecret.value) return t('keepSecret');
+		return needsSecret.value ? t('needsSecret') : undefined;
+	});
 	const canBind = computed(
 		() => !formDisabled.value && bindingInput.value.success && !otherOrigin.value && !needsSecret.value,
 	);
@@ -270,12 +278,13 @@
 						v-if="form.authMethod !== 'none'"
 						class="oidc-field-full"
 						:label="t('clientSecret')"
-						:hint="keepSecret ? t('keepSecret') : needsSecret ? t('needsSecret') : undefined"
+						:hint="secretHint"
 						v-slot="{ id, describedby }"
 					>
 						<UiInput
 							:id="id"
 							v-model="form.clientSecret"
+							:invalid="invalidSecret"
 							maxlength="4096"
 							:required="!keepSecret"
 							type="password"
@@ -546,7 +555,15 @@
 			--ui-button-padding-inline: 8px;
 			--ui-button-gap: 6px;
 		}
+
+		.oidc-footer--split :deep([data-ui-part='button-content']) {
+			min-inline-size: 0;
+			white-space: normal;
+			text-wrap: balance;
+			line-height: 1.2;
+		}
 	}
+
 	.oidc-clear-target {
 		display: grid;
 		gap: 4px;

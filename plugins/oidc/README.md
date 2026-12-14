@@ -9,7 +9,7 @@ Nexus 管理员可以绑定一个 OpenID Connect 身份。安装包含网页入�
 ## 配置
 
 1. 在身份提供方登记回调地址。例如 Nexus 的访问地址为 `https://nexus.example`，对应的回调地址为 `https://nexus.example/login/oidc/callback`。经 HTTPS 反向代理部署时，将宿主的 `PUBLIC_ORIGIN` 设为浏览器访问的源。
-2. 打开 OpenID Connect，填写签发方地址或该地址的 `/.well-known/openid-configuration` 发现文档、客户端 ID 和认证方式。支持 `client_secret_basic`、`client_secret_post` 和公开客户端 `none`。
+2. 打开 OpenID Connect，填写签发方地址或该地址的 `/.well-known/openid-configuration` 发现文档、客户端 ID 和认证方式。签发方地址不能包含查询参数或片段（包括末尾的 `?`、`#`）。客户端密钥按 UTF-8 计算，最长 4096 字节。支持 `client_secret_basic`、`client_secret_post` 和公开客户端 `none`。
 3. 点击验证并保存，在独立窗口完成身份提供方的授权。插件从验证通过的 ID Token 读取绑定主体。授权码采用 PKCE S256，绑定和登录均限时五分钟，回调与发起请求的浏览器和当前配置关联。
 4. 退出 Nexus 后可在绑定时的访问地址用同一身份登录。更换域名、协议或端口后，请通过密码登录，在身份提供方更新回调地址，并在 Nexus 重新验证和保存绑定。停用插件会隐藏登录入口并清除未完成的授权。启用后可继续使用已保存的绑定。清除配置会解除绑定。
 

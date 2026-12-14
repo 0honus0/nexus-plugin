@@ -20,6 +20,16 @@ def check_host(packages, host):
     manifest = load(host / 'package.json')
     if manifest.get('name') != 'nexus-terminal':
         raise ValueError('Expected the nexus-terminal host package')
+    # The legacy host can satisfy the version floor without providing the browser SDK.
+    scripts = manifest.get('scripts')
+    build = scripts.get('build:sdk') if isinstance(scripts, dict) else None
+    if not isinstance(build, str) or not build.strip():
+        raise ValueError('Host is missing the browser SDK build:sdk script; check the selected host ref')
+    exports = manifest.get('exports')
+    for name in ('./browser', './browser/ui'):
+        target = exports.get(name) if isinstance(exports, dict) else None
+        if not isinstance(target, str) or not target.startswith('./') or not target[2:].strip():
+            raise ValueError(f'Host is missing the browser SDK export {name}; check the selected host ref')
     sdk = manifest['version']
     for key in order(packages):
         if not compatible(sdk, packages[key]['peerDependencies']['nexus-terminal']):

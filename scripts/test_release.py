@@ -17,6 +17,14 @@ from package_all import encode, write_archive
 from plugin_sources import PREFIX, ROOT, load, plugins
 
 
+def host_manifest(version):
+    return encode({
+        'name': 'nexus-terminal', 'version': version,
+        'scripts': {'build:sdk': 'node build.mjs'},
+        'exports': {'./browser': './index.js', './browser/ui': './ui.js'},
+    })
+
+
 def write_plugin(root, package):
     name = package['name'].removeprefix(PREFIX)
     directory = root / 'plugins' / name
@@ -172,12 +180,26 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Cargo.lock'):
             plugins(directory.parent)
 
+    def test_host_version_without_sdk_contract_is_rejected(self):
+        for scripts, exports in [
+                ({}, {}),
+                ({'build:sdk': ''}, {'./browser': './index.js', './browser/ui': './ui.js'}),
+                ({'build:sdk': 'node build.mjs'}, {'./browser': './index.js'}),
+                ({'build:sdk': 'node build.mjs'}, {'./browser': None, './browser/ui': './ui.js'}),
+        ]:
+            with self.subTest(scripts=scripts, exports=exports):
+                (self.root / 'package.json').write_bytes(encode({
+                    'name': 'nexus-terminal', 'version': '1.1.0', 'scripts': scripts, 'exports': exports,
+                }))
+                with self.assertRaisesRegex(ValueError, 'SDK'):
+                    release.check_host(self.packages, self.root)
+
     def test_host_compatibility_uses_only_the_public_manifest(self):
         manifest = self.root / 'package.json'
         manifest.write_text('{"name":"unrelated","version":"0.0.2"}')
         with self.assertRaisesRegex(ValueError, 'nexus-terminal'):
             release.check_host(self.packages, self.root)
-        manifest.write_text('{"name":"nexus-terminal","version":"0.0.2"}')
+        manifest.write_bytes(host_manifest('0.0.2'))
         release.check_host(self.packages, self.root)
         self.packages[self.provider]['peerDependencies']['nexus-terminal'] = '>=0.0.3'
         with self.assertRaisesRegex(ValueError, 'incompatible'):
@@ -187,7 +209,7 @@ class Release(unittest.TestCase):
         plugin = self.root / 'plugin'
         host = self.root / 'host'
         host.mkdir()
-        (host / 'package.json').write_text('{"name":"nexus-terminal","version":"1.2.3"}')
+        (host / 'package.json').write_bytes(host_manifest('1.2.3'))
         copy_scripts(plugin)
         for package in self.packages.values():
             write_plugin(plugin, package)

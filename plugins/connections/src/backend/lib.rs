@@ -5,7 +5,7 @@ mod storage;
 
 use model::valid_id;
 use nexus_document::streams;
-use nexus_plugin::{export_plugin, Host, Problem, Request, Response, INVALID, NOT_FOUND};
+use nexus_plugin::{export_plugin, Host, Problem, Request, INVALID, NOT_FOUND};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use storage::Database;
@@ -15,6 +15,7 @@ export_plugin!(
     &[
         "http.handle",
         "rpc.handle",
+        "request.resume",
         "stream.handle",
         "plugin.tick",
         "plugin.stop"
@@ -25,7 +26,7 @@ export_plugin!(
 
 fn reset() -> bool {
     storage::reset_sync();
-    streams::reset()
+    streams::reset() && dial::idle()
 }
 
 const BAD: Problem = Problem(400, "CONNECTIONS_INVALID_REQUEST");
@@ -63,14 +64,18 @@ fn dispatch(host: &dyn Host, event: &str, input: Value) -> Result<Value, Problem
             storage::tick(host)?;
             Ok(json!({}))
         }
-        "plugin.stop" => reset().then(|| json!({})).ok_or(FAILED),
+        "plugin.stop" => {
+            dial::stop(host)?;
+            reset().then(|| json!({})).ok_or(FAILED)
+        }
+        "request.resume" => dial::resume(host, input),
         "http.handle" => http(host, serde_json::from_value(input).map_err(|_| INVALID)?),
         "rpc.handle" => {
             let req: Rpc = serde_json::from_value(input).map_err(|_| INVALID)?;
             if req.method.is_empty() || !(req.input.is_null() || req.input.is_object()) {
                 return Err(INVALID);
             }
-            rpc(host, &req.method, req.input).map(reply)
+            rpc(host, &req.method, req.input)
         }
         _ => Err(NOT_FOUND),
     }
@@ -107,7 +112,7 @@ fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
             db.publish(host);
             return streams::reply(host, &db.catalog).map_err(|e| Problem(e.0, FAILED.1));
         }
-        ("POST", "/connections/test") => db.test_connection(host, req.body),
+        ("POST", "/connections/test") => return db.test_connection(host, req.body),
         ("POST", "/connections") => db.save(host, None, req.body),
         ("DELETE", path) if path.starts_with("/tags/") => {
             let id = &path["/tags/".len()..];
@@ -133,7 +138,7 @@ fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
     .map(reply)
 }
 
-fn rpc(host: &dyn Host, method: &str, input: Value) -> Response {
+fn rpc(host: &dyn Host, method: &str, input: Value) -> Result<Value, Problem> {
     let mut db = Database::load(host)?;
     let read_id = if method == "get" {
         input["id"].as_str()
@@ -142,12 +147,12 @@ fn rpc(host: &dyn Host, method: &str, input: Value) -> Response {
     };
     db.ensure_ready(host, read_id)?;
     match method {
-        "list" => Ok((200, json!(db.catalog))),
+        "list" => Ok(reply((200, json!(db.catalog)))),
         "get" | "dial" => {
             let id = input["id"].as_str().filter(|id| valid_id(id)).ok_or(BAD)?;
             let i = db.find(id)?;
             if method == "get" {
-                return Ok((200, json!(db.catalog.connections[i])));
+                return Ok(reply((200, json!(db.catalog.connections[i]))));
             }
             db.dial_saved(host, i, input)
         }

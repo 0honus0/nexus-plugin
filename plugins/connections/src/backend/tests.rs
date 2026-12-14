@@ -1,6 +1,7 @@
 use super::*;
 use crate::model::{Connection, Profile};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use nexus_plugin::Response;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -53,6 +54,7 @@ struct Fixture {
     waiting: Cell<usize>,
     polls: Cell<usize>,
     closed_jobs: Cell<usize>,
+    released_jobs: RefCell<std::collections::HashSet<usize>>,
     malformed_poll: Cell<bool>,
     closed: RefCell<Vec<String>>,
     rotated: Cell<bool>,
@@ -210,18 +212,13 @@ impl Host for Fixture {
                         )
                     }
                     (SSH, "ssh.connect.close") => {
-                        assert_eq!(
-                            input,
-                            &json!({"job":format!("job-{}",self.attempts.borrow().len())})
-                        );
+                        let job = self.job(input);
+                        assert!(self.released_jobs.borrow_mut().insert(job));
                         self.closed_jobs.set(self.closed_jobs.get() + 1);
                         (200, json!({}))
                     }
                     (SSH, "ssh.connect.poll") => {
-                        assert_eq!(
-                            input,
-                            &json!({"job":format!("job-{}",self.attempts.borrow().len())})
-                        );
+                        let job = self.job(input);
                         self.polls.set(self.polls.get() + 1);
                         if self.malformed_poll.get() {
                             return Ok(json!({"status":202,"body":{"job":"unrelated"}}));
@@ -232,7 +229,7 @@ impl Host for Fixture {
                             self.waiting.set(self.waiting.get() - 1);
                             return Ok(json!({"status":202,"body":input}));
                         }
-                        let input = self.last();
+                        let input = self.attempts.borrow()[job - 1].clone();
                         let expected = if input["host"] == "jump.test" {
                             pin('B')
                         } else if self.rotated.get() {
@@ -248,7 +245,7 @@ impl Host for Fixture {
                                 json!({"code":"SSH_HOST_KEY_REJECTED","fingerprint":expected,"privateDetail":SECRET}),
                             )
                         } else {
-                            let mut response = json!({"handle":format!("transport-{}",self.attempts.borrow().len()),"fingerprint":expected,"username":input["username"]});
+                            let mut response = json!({"handle":format!("transport-{job}"),"fingerprint":expected,"username":input["username"]});
                             if input.get("terminal").is_some() && !self.omit_shell.get() {
                                 response["shell"] = json!("pty-handle");
                             }
@@ -268,13 +265,41 @@ fn conn(host: &str) -> Value {
     json!({"type":"ssh","host":host,"name":host,"port":22,"credentialId":LOGIN})
 }
 
+fn drive(f: &Fixture, mut result: Value) -> Result<Value, Problem> {
+    while let Some(ticket) = result.get("wait") {
+        assert_eq!(result, json!({"wait":ticket}));
+        result = dispatch(f, "request.resume", json!({"id":ticket}))?;
+    }
+    Ok(result)
+}
+
+fn rpc(f: &Fixture, method: &str, input: Value) -> Response {
+    let result = dispatch(f, "rpc.handle", json!({"method":method,"input":input}))?;
+    let mut done = drive(f, result)?;
+    Ok((done["status"].as_u64().unwrap() as u16, done["body"].take()))
+}
+
 impl Fixture {
+    fn job(&self, input: &Value) -> usize {
+        let job = input["job"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("job-")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        assert!((1..=self.attempts.borrow().len()).contains(&job));
+        assert_eq!(input, &json!({"job":format!("job-{job}")}));
+        assert!(!self.released_jobs.borrow().contains(&job));
+        job
+    }
     fn http(&self, method: &str, path: &str, body: Value) -> Result<Value, Problem> {
         let result = dispatch(
             self,
             "http.handle",
             json!({"method":method,"path":path,"body":body}),
         )?;
+        let result = drive(self, result)?;
         let text = result.to_string();
         for forbidden in [
             SECRET,
@@ -1300,4 +1325,183 @@ fn first_dial_rejects_superseded_connection_before_any_ssh_attempt() {
     let fresh = json!({"id":id,"expectedUpdatedAt":next["body"]["updatedAt"],"hostKeyFingerprint":pin('A')});
     assert_eq!(rpc(&f, "dial", fresh).unwrap().0, 200);
     assert_eq!(f.attempts.borrow().len(), 1);
+}
+
+fn begin(f: &Fixture, id: &str) -> Value {
+    let turn = dispatch(
+        f,
+        "rpc.handle",
+        json!({"method":"dial","input":{"id":id,"hostKeyFingerprint":pin('A')}}),
+    )
+    .unwrap();
+    assert!(turn["wait"].as_str().is_some_and(valid_id));
+    assert_eq!(turn, json!({"wait":turn["wait"]}));
+    turn
+}
+
+#[test]
+fn independent_edit_survives_a_later_trust_commit() {
+    let f = Fixture::default();
+    let target = f.create(conn("a.test"));
+    let other = f.create(conn("b.test"));
+    f.waiting.set(1);
+    let waiting = begin(&f, &target);
+    let reads = f.catalog_reads.get();
+    let more = dispatch(&f, "request.resume", json!({"id":waiting["wait"]})).unwrap();
+    assert_eq!(more, waiting);
+    assert_eq!(reads, f.catalog_reads.get());
+    let mut edited = conn("b.test");
+    edited["name"] = json!("other edit");
+    edited["tags"] = json!(["New group"]);
+    f.http(
+        "PUT",
+        &format!("/connections/{other}"),
+        json!({"connection":edited}),
+    )
+    .unwrap();
+    let while_waiting = f.list();
+    let result = drive(&f, more).unwrap();
+    assert_eq!(result["status"], 200);
+    assert_eq!(while_waiting, f.list());
+    assert_eq!(
+        rpc(&f, "get", json!({"id":other})).unwrap().1["name"],
+        "other edit"
+    );
+    assert_eq!(Database::load(&f).unwrap().target_pins[&target], pin('A'));
+    assert_eq!(f.closed_jobs.get(), 1);
+    assert!(dial::idle());
+}
+
+#[test]
+fn changed_or_removed_target_and_concurrent_pin_close_the_late_transport() {
+    for change in ["edit", "delete", "pin"] {
+        let f = Fixture::default();
+        let id = f.create(conn("a.test"));
+        let waiting = begin(&f, &id);
+        let path = format!("/connections/{id}");
+        match change {
+            "edit" => {
+                f.http("PUT", &path, json!({"connection":conn("moved.test")}))
+                    .unwrap();
+            }
+            "delete" => {
+                f.http("DELETE", &path, Value::Null).unwrap();
+            }
+            _ => {
+                let mut db = Database::load(&f).unwrap();
+                db.target_pins.insert(id.clone(), pin('C'));
+                db.store(&f).unwrap();
+            }
+        }
+        let before = f.list();
+        let result = drive(&f, waiting).unwrap();
+        assert_eq!(result["status"], 409);
+        assert_eq!(result["body"]["code"], "CONNECTIONS_TARGET_CHANGED");
+        assert_eq!(before, f.list());
+        assert_eq!(f.closed_jobs.get(), 1);
+        assert_eq!(*f.closed.borrow(), ["transport-1"]);
+        let actual = Database::load(&f).unwrap().target_pins.remove(&id);
+        assert_eq!(actual, (change == "pin").then(|| pin('C')));
+    }
+}
+
+#[test]
+fn a_draft_checks_jump_and_target_before_dialling_the_next_hop() {
+    for change_jump in [false, true] {
+        let f = Fixture::default();
+        let jump = f.create(conn("jump.test"));
+        let mut target = conn("a.test");
+        target["route"] = json!({"kind":"jump","connectionIds":[jump]});
+        let id = f.create(target.clone());
+        let waiting=dispatch(&f,"http.handle",json!({
+            "method":"POST","path":"/connections/test",
+            "body":{"connection":target,"connectionId":id,"jumpHostFingerprints":{&jump:pin('B')},
+                    "rememberJumpHosts":[jump],"targetFingerprint":pin('A')}
+        })).unwrap();
+        assert!(waiting["wait"].is_string());
+        let edit = if change_jump { &jump } else { &id };
+        f.http(
+            "PUT",
+            &format!("/connections/{edit}"),
+            json!({"connection":conn("moved.test")}),
+        )
+        .unwrap();
+        let result = drive(&f, waiting).unwrap();
+        assert_eq!(
+            result["body"]["result"]["issue"]["code"],
+            "CONNECTIONS_TARGET_CHANGED"
+        );
+        assert_eq!(f.attempts.borrow().len(), 1);
+        assert_eq!(*f.closed.borrow(), ["transport-1"]);
+        assert!(Database::load(&f).unwrap().jump_pins.is_empty());
+    }
+}
+
+#[test]
+fn cancel_and_stop_release_an_owned_jump_and_its_pending_successor_once() {
+    for stop in [false, true] {
+        let f = Fixture::default();
+        let jump = f.create(conn("jump.test"));
+        let mut target = conn("server.test");
+        target["route"] = json!({"kind":"jump","connectionIds":[jump]});
+        let id = f.create(target);
+        let pending=dispatch(&f,"rpc.handle",json!({
+            "method":"dial","input":{"id":id,"hostKeyFingerprint":pin('A'),"jumpHostFingerprints":{&jump:pin('B')}}
+        })).unwrap();
+        let ticket = &pending["wait"];
+        let next = dispatch(&f, "request.resume", json!({"id":ticket})).unwrap();
+        assert_eq!(next, pending);
+        assert_eq!(f.closed_jobs.get(), 1);
+        assert_eq!(f.attempts.borrow().len(), 2);
+        assert!(!dial::idle());
+        if stop {
+            dispatch(&f, "plugin.stop", json!({})).unwrap();
+        }
+        for _ in 0..2 {
+            dispatch(&f, "request.resume", json!({"id":ticket,"cancel":true})).unwrap();
+        }
+        assert!(dial::idle());
+        assert_eq!(f.closed_jobs.get(), 2);
+        assert_eq!(*f.closed.borrow(), ["transport-1"]);
+        assert_eq!(
+            dispatch(&f, "request.resume", json!({"id":ticket})),
+            Err(FAILED)
+        );
+        assert!(Database::load(&f).unwrap().target_pins.is_empty());
+    }
+}
+
+#[test]
+fn bounded_tickets_do_not_block_writes_or_cross_deliver() {
+    let f = Fixture::default();
+    let first = f.create(conn("first.test"));
+    let second = f.create(conn("second.test"));
+    let mut turns = vec![begin(&f, &first), begin(&f, &second)];
+    for _ in 2..32 {
+        turns.push(begin(&f, &first));
+    }
+    assert_eq!(
+        dispatch(
+            &f,
+            "rpc.handle",
+            json!({"method":"dial","input":{"id":first}})
+        ),
+        Err(Problem(503, "CONNECTIONS_OPERATION_FAILED"))
+    );
+    assert_eq!(f.attempts.borrow().len(), 32);
+    let third = f.create(conn("third.test"));
+    let second_result = drive(&f, turns.remove(1)).unwrap();
+    assert_eq!(second_result["body"]["connectionId"], second);
+    assert_eq!(second_result["body"]["handle"], "transport-2");
+    let first_result = drive(&f, turns.remove(0)).unwrap();
+    assert_eq!(first_result["body"]["connectionId"], first);
+    assert_eq!(first_result["body"]["handle"], "transport-1");
+    assert_eq!(
+        rpc(&f, "get", json!({"id":third})).unwrap().1["name"],
+        "third.test"
+    );
+    dispatch(&f, "plugin.stop", json!({})).unwrap();
+    assert!(dial::idle());
+    assert_eq!(f.closed_jobs.get(), 32);
+    assert!(f.closed.borrow().is_empty());
 }

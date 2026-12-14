@@ -47,7 +47,11 @@ SSH 可使用密码或私钥。RDP、VNC 和代理只允许绑定密码。切换
 
 SSH 支持直接连接、SOCKS5、HTTP CONNECT 或最多八个顺序跳板。跳板必须是已保存、直连的 SSH 配置。代理认证只能使用密码凭据。配置仅保存凭据引用。主机和代理地址与端口分开提交。表单可自动拆分合法的快捷地址；未解析的内嵌端口（如服务器名后跟 :65536）会被拒绝，IPv6 地址中的冒号不作为端口分隔符。测试和保存时会将带方括号的 IPv6 地址转换为裸地址，例如 `[::1]` 会转换为 `::1`。连接测试只确认目标端口可连接。测试在地址解析前后及每次连接返回时检查取消状态。已开始的系统解析或连接须等待调用返回，系统解析可能超过 5 秒的测试预算。
 
-内部 `dial` 对调用方保持同步。若调用方提供 `expectedUpdatedAt`，在用于拨号的同一目录快照内比对所选档案的更新时间，不一致时在打开任何网络连接前返回 409 `CONNECTIONS_TARGET_CHANGED`。未提供时以当前档案为准。目标没有绑定凭据时，插件在连接第一跳前返回 `CONNECTIONS_CREDENTIAL_REQUIRED`。连接测试可单独提交临时凭据。每一跳通过 `ssh.connect` 取得任务编号，等待期间定期调用 `ssh.connect.poll`，让 SSH 插件能同时处理已连接终端的输入和输出。请求取消、轮询失败或领取结果后，连接管理通过 `ssh.connect.close` 释放任务。新一跳建立成功后接管上一跳，交付前发生错误或取消时，连接管理关闭已取得的连接。
+内部 `dial` 和浏览器的 SSH 连接测试对调用方保持同步。每次 `ssh.connect.poll` 未完成时，通过原生 [`request.resume`](../../../host/docs/native-plugins.md) 让出连接管理的调用槽，其他窗口无需等待握手结束即可读取或修改连接。每实例最多保留 32 个拨号任务，超出时返回 503，不创建额外的 SSH 任务。本轮开发包须配套升级宿主和连接管理；发布时在清单中声明支持该事件的宿主最低版本。
+
+任务不保留目录副本或宿主回调。等待时只通过内部票据续调；已解析的认证材料不留在任务中。多跳测试的临时凭据仅在内存中保留到目标发起拨号或任务结束，不写入目录。每一跳完成后复核目标、跳板和信任记录。相关档案被编辑或删除、或指纹与当前信任冲突时，关闭已取得的资源，不再拨下一跳，也不返回旧连接。仅将确认过的指纹合并到最新目录，保留同期对其他档案、标签和指纹的修改。
+
+若调用方提供 `expectedUpdatedAt`，在用于拨号的同一目录快照内比对所选档案的更新时间，不一致时在打开任何网络连接前返回 409 `CONNECTIONS_TARGET_CHANGED`。未提供时以当前档案为准。目标没有绑定凭据时，插件在连接第一跳前返回 `CONNECTIONS_CREDENTIAL_REQUIRED`。连接测试可单独提交临时凭据。每一跳通过 `ssh.connect` 取得任务编号，等待期间定期调用 `ssh.connect.poll`，让 SSH 插件能同时处理已连接终端的输入和输出。请求取消、轮询失败或领取结果后，连接管理通过 `ssh.connect.close` 释放任务。新一跳建立成功后接管上一跳，交付前发生错误或取消时，连接管理关闭已取得的连接。
 
 `dial` 成功返回 `handle`、`connectionId`、`name`、`route`、`host`、`port`、`username`、`credentialId`、`credentialUpdatedAt` 和 `fingerprint`。直连的 `route` 为 `null`，其他路由只包含配置和凭据引用。
 
@@ -57,7 +61,7 @@ SSH 支持直接连接、SOCKS5、HTTP CONNECT 或最多八个顺序跳板。跳
 
 首次连接时应通过可信渠道核对主机指纹。跳板和目标分别记录信任关系，地址或端口变更时清除旧记录。连接测试不会保存临时凭据或目标指纹，只有用户明确选择记住的跳板指纹会在整个测试成功后写入。工作区和文件管理使用后端 `dial` 调用并自行释放返回的 SSH 连接。
 
-停用和 SDK 重置都会释放未读完的目录快照，并让下一次启动重新核对凭据引用。拨号轮询只在当前调用中运行，已交付的连接由使用方负责释放。只有确认快照和同步标志均已重置，宿主才可复用这份动态库映射。
+停用和 SDK 重置都会释放未读完的目录快照，并让下一次启动重新核对凭据引用。挂起的拨号任务随请求取消、暂停或停用而回收。已交付的连接由使用方负责释放。只有确认快照和同步标志均已重置，宿主才可复用这份动态库映射。
 
 ## 构建与验证
 
@@ -75,5 +79,5 @@ bash scripts/package-native.sh http://127.0.0.1:8765 dist/connections connection
 ```sh
 out=$(mktemp -d)
 bash scripts/package-native.sh http://127.0.0.1:8765 "$out"
-NEXUS_TEST_CATALOG="$out/catalog.json" go -C ../host test -count=1 -run '^TestNative(Connections|BackupAcrossHosts|WorkspaceConnection|WorkspaceSuspend)$' ./cmd/nexus
+NEXUS_TEST_CATALOG="$out/catalog.json" go -C ../host test -count=1 -run '^TestNative(Connections|ConnectionHandshakeLifecycle|BackupAcrossHosts|WorkspaceConnection|WorkspaceSuspend)$' ./cmd/nexus
 ```

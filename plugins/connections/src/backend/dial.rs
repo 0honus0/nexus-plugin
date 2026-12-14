@@ -1,16 +1,18 @@
 use crate::{
     call,
     model::{valid_id, within, Connection, Kind, Profile, Route},
+    reply,
     storage::Database,
-    BAD, CREDENTIALS, SSH,
+    BAD, CREDENTIALS, FAILED, SSH,
 };
-use nexus_plugin::{Host, Problem, Response};
+use nexus_plugin::{Host, Problem};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     io::ErrorKind,
     net::{TcpStream, ToSocketAddrs},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -268,85 +270,13 @@ fn ssh_failure(c: &Connection, stage: &str, expected: &str, body: &Value) -> Val
     issue(code, stage, &c.id, &p.host, p.port)
 }
 
-// The SSH instance owns the pending handshake. Close by job ID even on
-// malformed polls and cancelled requests. A delivered handle is independent.
-struct Handshake<'a> {
-    host: &'a dyn Host,
-    job: &'a str,
-}
-
-impl Drop for Handshake<'_> {
-    fn drop(&mut self) {
-        call(self.host, SSH, "ssh.connect.close", json!({"job":self.job}));
-    }
-}
-
-// A successful hop assumes ownership of its predecessor. Any early return
-// closes the newest handle, including failures after host-key verification.
-struct Transport<'a> {
-    host: &'a dyn Host,
-    handle: String,
-}
-
-impl Transport<'_> {
-    fn connect(&mut self, args: Value) -> Result<Value, Value> {
-        let aborted = || json!({"code":"SSH_OPERATION_CANCELLED"});
-        if self.host.cancelled() {
-            return Err(aborted());
-        }
-        let (status, started) = call(self.host, SSH, "ssh.connect", args);
-        if status != 202 {
-            return Err(started);
-        }
-        let job = started["job"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or(Value::Null)?;
-        let _pending = Handshake {
-            host: self.host,
-            job,
-        };
-        loop {
-            if self.host.cancelled() {
-                return Err(aborted());
-            }
-            // No SSH invocation is held while waiting on the network.
-            std::thread::sleep(Duration::from_millis(20));
-            if self.host.cancelled() {
-                return Err(aborted());
-            }
-            let (status, body) = call(self.host, SSH, "ssh.connect.poll", json!({"job":job}));
-            match status {
-                202 if body["job"] == job => continue,
-                200 => {
-                    // The provider transfers ownership on the successful poll,
-                    // even when cancellation raced with that reply.
-                    let handle = body["handle"]
-                        .as_str()
-                        .filter(|h| !h.is_empty())
-                        .ok_or(Value::Null)?;
-                    self.handle = handle.to_owned();
-                    if self.host.cancelled() {
-                        return Err(aborted());
-                    }
-                    return Ok(body);
-                }
-                _ => return Err(body),
-            }
-        }
-    }
-}
-
-impl Drop for Transport<'_> {
-    fn drop(&mut self) {
-        if !self.handle.is_empty() {
-            call(self.host, SSH, "ssh.close", json!({"handle":self.handle}));
-        }
-    }
-}
-
 impl Database {
-    pub fn dial_saved(&mut self, host: &dyn Host, i: usize, mut input: Value) -> Response {
+    pub fn dial_saved(
+        &mut self,
+        host: &dyn Host,
+        i: usize,
+        mut input: Value,
+    ) -> Result<Value, Problem> {
         if ["terminal", "expected"]
             .iter()
             .any(|field| input.get(*field).is_some_and(|value| !value.is_object()))
@@ -365,7 +295,7 @@ impl Database {
         // Compare inside the same catalog snapshot used for this dial. A
         // separate lookup in the caller could race the first network hop.
         if revision.is_some_and(|stamp| stamp != target.updated_at) {
-            return Ok((
+            return Ok(reply((
                 409,
                 issue(
                     TARGET_CHANGED,
@@ -374,12 +304,12 @@ impl Database {
                     &target.profile.host,
                     target.profile.port,
                 ),
-            ));
+            )));
         }
-        self.dial(host, &target, opts)
+        self.dial(host, target, opts)
     }
 
-    pub fn test_connection(&mut self, host: &dyn Host, input: Value) -> Response {
+    pub fn test_connection(&mut self, host: &dyn Host, input: Value) -> Result<Value, Problem> {
         if input
             .as_object()
             .is_none_or(|m| m.values().any(Value::is_null))
@@ -413,192 +343,451 @@ impl Database {
         if let Some(value) = &mut opts.credential {
             transient(value)?;
         }
-        let start = Instant::now();
-        let outcome = if target.profile.kind == Kind::Ssh {
-            self.dial(host, &target, opts)?
+
+        if target.profile.kind == Kind::Ssh {
+            self.dial(host, target, opts)
         } else {
-            test_desktop(host, &target)
-        };
-        let result = if outcome.0 == 200 {
-            json!({"ok":true,"durationMs":start.elapsed().as_millis()})
-        } else {
-            json!({"ok":false,"issue":outcome.1})
-        };
-        Ok((200, json!({"result":result})))
+            let start = Instant::now();
+            Ok(finish(Some(start), test_desktop(host, &target)))
+        }
     }
 
-    fn dial(&mut self, host: &dyn Host, target: &Connection, mut opts: Options) -> Response {
+    fn dial(&self, host: &dyn Host, target: Connection, opts: Options) -> Step {
         let p = &target.profile;
-        if p.kind != Kind::Ssh || !self.valid_jumps(target) {
-            let code = if p.kind != Kind::Ssh {
-                "CONNECTIONS_SSH_ROUTE_UNSUPPORTED"
-            } else {
-                "CONNECTIONS_JUMP_INVALID"
-            };
-            return Ok((409, issue(code, "route", &target.id, &p.host, p.port)));
+        let test = opts.test.then(Instant::now);
+        let fail = |code: &str, stage: &str| {
+            Ok(finish(
+                test,
+                (409, issue(code, stage, &target.id, &p.host, p.port)),
+            ))
+        };
+        if p.kind != Kind::Ssh {
+            return fail("CONNECTIONS_SSH_ROUTE_UNSUPPORTED", "route");
         }
-        let target_failure = |code: &str| (409, issue(code, "target", &target.id, &p.host, p.port));
+        if !self.valid_jumps(&target) {
+            return fail("CONNECTIONS_JUMP_INVALID", "route");
+        }
         if host.cancelled() {
-            return Ok(target_failure("SSH_OPERATION_CANCELLED"));
+            return fail("SSH_OPERATION_CANCELLED", "target");
         }
         if let Some(expected) = &opts.expected {
             if let Err(code) = expected.check(host, p) {
-                return Ok(target_failure(code));
+                return fail(code, "target");
             }
         }
         if p.credential_id.is_none() && opts.credential.is_none() {
-            return Ok(target_failure("CONNECTIONS_CREDENTIAL_REQUIRED"));
+            return fail("CONNECTIONS_CREDENTIAL_REQUIRED", "target");
         }
-        let automatic = opts.expected.as_ref().filter(|e| !e.manual);
-        let mut proxy = match proxy_options(host, p) {
-            Ok(proxy) => proxy,
-            Err(problem) => return Ok((409, problem)),
+        if pending()?.len() >= MAX_PENDING {
+            return Err(BUSY);
+        }
+        let proxy = match proxy_options(host, p) {
+            Ok(v) => v,
+            Err(problem) => return Ok(finish(test, (409, problem))),
         };
+        let mut hops = Vec::new();
+        for id in p.jumps() {
+            let jump = self.catalog.connections[self.find(id)?].clone();
+            let supplied = opts.jump_host_fingerprints.get(id);
+            let pin = self.jump_pins.get(id);
+            hops.push(Hop {
+                version: Some(jump.updated_at),
+                connection: jump,
+                expected: supplied.or(pin).cloned().unwrap_or_default(),
+                pin: pin.cloned(),
+                remember: opts.test
+                    && opts.remember_jump_hosts.contains(id)
+                    && supplied.is_some()
+                    && supplied != pin,
+            });
+        }
+        let saved = self
+            .find(&target.id)
+            .ok()
+            .map(|i| &self.catalog.connections[i]);
+        let pin = self.target_pins.get(&target.id);
+        let expected = if !opts.host_key_fingerprint.is_empty() {
+            opts.host_key_fingerprint.clone()
+        } else if opts.test
+            && !saved.is_some_and(|s| s.profile.host == p.host && s.profile.port == p.port)
+        {
+            String::new()
+        } else if !opts.previous_fingerprint.is_empty() {
+            opts.previous_fingerprint
+        } else {
+            pin.cloned().unwrap_or_default()
+        };
+        hops.push(Hop {
+            version: saved.map(|s| s.updated_at),
+            connection: target,
+            expected,
+            pin: pin.cloned(),
+            remember: !opts.test
+                && !opts.host_key_fingerprint.is_empty()
+                && Some(&opts.host_key_fingerprint) != pin,
+        });
+        let dial = Dial {
+            ticket: host.uuid().ok().filter(|id| valid_id(id)).ok_or(FAILED)?,
+            hops,
+            index: 0,
+            test,
+            terminal: opts.terminal,
+            previous: opts.expected.filter(|e| !e.manual),
+            transient: opts.credential,
+            identity: None,
+        };
+        dial.start(
+            Transport {
+                host,
+                owned: Default::default(),
+            },
+            proxy,
+        )
+    }
+}
 
-        let mut transport = Transport {
-            host,
-            handle: String::new(),
+type Step = Result<Value, Problem>;
+
+fn finish(test: Option<Instant>, response: (u16, Value)) -> Value {
+    let Some(start) = test else {
+        return reply(response);
+    };
+    let result = if response.0 == 200 {
+        json!({"ok":true,"durationMs":start.elapsed().as_millis()})
+    } else {
+        json!({"ok":false,"issue":response.1})
+    };
+    reply((200, json!({"result":result})))
+}
+
+// The host serializes each native turn, not the entire handshake. Keep
+// only bounded, owned state between turns, never a database snapshot,
+// host callback, request buffer or the resolved password / private key.
+const MAX_PENDING: usize = 32;
+const BUSY: Problem = Problem(503, "CONNECTIONS_OPERATION_FAILED");
+type Pending = BTreeMap<String, (Dial, Owned)>;
+static PENDING: Mutex<Pending> = Mutex::new(BTreeMap::new());
+
+fn pending() -> Result<std::sync::MutexGuard<'static, Pending>, Problem> {
+    PENDING.lock().map_err(|_| FAILED)
+}
+
+pub(super) fn idle() -> bool {
+    PENDING.lock().is_ok_and(|jobs| jobs.is_empty())
+}
+
+pub(super) fn stop(host: &dyn Host) -> Result<(), Problem> {
+    let jobs = std::mem::take(&mut *pending()?);
+    for (_, (_, owned)) in jobs {
+        drop(Transport { host, owned });
+    }
+    Ok(())
+}
+
+pub(super) fn resume(host: &dyn Host, input: Value) -> Step {
+    let id = input["id"].as_str().ok_or(BAD)?;
+    let cancelled = input["cancel"] == true;
+    let Some((dial, owned)) = pending()?.remove(id) else {
+        return if cancelled {
+            Ok(json!({}))
+        } else {
+            Err(FAILED)
         };
-        let mut output = Value::Null;
-        let mut pins = Vec::new();
-        let chain = p
-            .jumps()
-            .iter()
-            .map(|id| self.find(id).map(|i| &self.catalog.connections[i]))
-            .collect::<Result<Vec<_>, _>>()?;
-        for (i, c) in chain.into_iter().chain(std::iter::once(target)).enumerate() {
-            let jump = i < p.jumps().len();
-            let stage = if jump { "jump" } else { "target" };
-            let cp = &c.profile;
-            let failure = |code: &str| issue(code, stage, &c.id, &cp.host, cp.port);
-            let provided = if jump {
-                opts.jump_host_fingerprints
-                    .get(&c.id)
-                    .map_or("", String::as_str)
-            } else {
-                &opts.host_key_fingerprint
-            };
-            let saved = if jump {
-                self.jump_pins.get(&c.id)
-            } else if opts.test
-                && !self.find(&c.id).is_ok_and(|i| {
-                    let saved = &self.catalog.connections[i].profile;
-                    saved.host == cp.host && saved.port == cp.port
-                })
+    };
+    let transport = Transport { host, owned };
+    if cancelled {
+        return Ok(json!({}));
+    }
+    dial.poll(transport)
+}
+
+#[derive(Default)]
+struct Owned {
+    job: String,
+    handle: String,
+}
+
+// A successful poll transfers ownership even when cancellation races it.
+// On yield move both resources into the ticket. Every other exit drops them.
+struct Transport<'a> {
+    host: &'a dyn Host,
+    owned: Owned,
+}
+
+impl Transport<'_> {
+    fn close_job(&mut self) {
+        if !self.owned.job.is_empty() {
+            call(
+                self.host,
+                SSH,
+                "ssh.connect.close",
+                json!({"job":std::mem::take(&mut self.owned.job)}),
+            );
+        }
+    }
+}
+
+impl Drop for Transport<'_> {
+    fn drop(&mut self) {
+        self.close_job();
+        if !self.owned.handle.is_empty() {
+            call(
+                self.host,
+                SSH,
+                "ssh.close",
+                json!({"handle":self.owned.handle}),
+            );
+        }
+    }
+}
+
+struct Hop {
+    connection: Connection,
+    version: Option<i64>,
+    pin: Option<String>,
+    expected: String,
+    remember: bool,
+}
+
+struct Dial {
+    ticket: String,
+    hops: Vec<Hop>,
+    index: usize,
+    test: Option<Instant>,
+    terminal: Option<Terminal>,
+    previous: Option<Expected>,
+    transient: Option<Value>,
+    identity: Option<(String, i64)>,
+}
+
+impl Dial {
+    fn jump(&self) -> bool {
+        self.index + 1 < self.hops.len()
+    }
+
+    fn stage(&self) -> &'static str {
+        if self.jump() {
+            "jump"
+        } else {
+            "target"
+        }
+    }
+
+    fn failure(&self, code: &str) -> Step {
+        let c = &self.hops[self.index].connection;
+        Ok(finish(
+            self.test,
+            (
+                409,
+                issue(code, self.stage(), &c.id, &c.profile.host, c.profile.port),
+            ),
+        ))
+    }
+
+    fn ssh_failure(&self, body: &Value) -> Step {
+        let hop = &self.hops[self.index];
+        Ok(finish(
+            self.test,
+            (
+                409,
+                ssh_failure(&hop.connection, self.stage(), &hop.expected, body),
+            ),
+        ))
+    }
+
+    fn park(self, mut transport: Transport<'_>) -> Step {
+        if transport.host.cancelled() {
+            return self.failure("SSH_OPERATION_CANCELLED");
+        }
+        let mut jobs = pending()?;
+        if jobs.len() >= MAX_PENDING || jobs.contains_key(&self.ticket) {
+            return Err(BUSY);
+        }
+        let wait = json!({"wait":self.ticket});
+        jobs.insert(
+            self.ticket.clone(),
+            (self, std::mem::take(&mut transport.owned)),
+        );
+        Ok(wait)
+    }
+
+    fn start(mut self, mut transport: Transport<'_>, proxy: Option<Value>) -> Step {
+        let host = transport.host;
+        if host.cancelled() {
+            return self.failure("SSH_OPERATION_CANCELLED");
+        }
+        let hop = &self.hops[self.index];
+        let p = &hop.connection.profile;
+        let credential = if self.jump() {
+            None
+        } else {
+            self.transient.take()
+        };
+        let auth = match credential.map_or_else(|| resolve(host, p.credential_id.as_deref()), Ok) {
+            Ok(v) => v,
+            Err(code) => return self.failure(code),
+        };
+        let mut args = json!({"host":p.host,"port":p.port,"username":auth["username"],"hostKeyFingerprint":hop.expected});
+        if !self.jump() {
+            if self
+                .previous
+                .as_ref()
+                .is_some_and(|old| !old.matches_metadata(&auth))
             {
-                None
-            } else if !opts.previous_fingerprint.is_empty() {
-                Some(&opts.previous_fingerprint)
-            } else {
-                self.target_pins.get(&c.id)
-            };
-            let expected = if !provided.is_empty() {
-                provided
-            } else {
-                saved.map_or("", String::as_str)
-            };
-            let credential = if !jump { opts.credential.take() } else { None };
-            let auth =
-                match credential.map_or_else(|| resolve(host, cp.credential_id.as_deref()), Ok) {
-                    Ok(v) => v,
-                    Err(code) => return Ok((409, failure(code))),
+                return self.failure(CREDENTIAL_CHANGED);
+            }
+            if self.test.is_none() {
+                let (Some(name), Some(stamp)) =
+                    (auth["username"].as_str(), auth["updatedAt"].as_i64())
+                else {
+                    return self.failure("CREDENTIALS_OPERATION_FAILED");
                 };
-            let mut args = json!({"host":cp.host,"port":cp.port,"username":auth["username"],"hostKeyFingerprint":expected});
-            if !jump {
-                // The target credential can change while earlier hops connect.
-                if automatic.is_some_and(|old| !old.matches_metadata(&auth)) {
-                    return Ok(target_failure(CREDENTIAL_CHANGED));
-                }
-                if !opts.test
-                    && (auth["updatedAt"].as_i64().is_none() || !auth["username"].is_string())
-                {
-                    return Ok(target_failure("CREDENTIALS_OPERATION_FAILED"));
-                }
-                if let Some(terminal) = &opts.terminal {
-                    args["terminal"] = json!(terminal);
-                }
+                self.identity = Some((name.to_owned(), stamp));
             }
-            for key in ["password", "privateKey", "passphrase"] {
-                if auth[key].is_string() {
-                    args[key] = auth[key].clone();
-                }
+            if let Some(terminal) = &self.terminal {
+                args["terminal"] = json!(terminal);
             }
-            if !transport.handle.is_empty() {
-                args["jumpHandle"] = json!(transport.handle);
-                args["ownJump"] = json!(true);
+        }
+        for key in ["password", "privateKey", "passphrase"] {
+            if auth[key].is_string() {
+                args[key] = auth[key].clone();
             }
-            if let Some(proxy) = proxy.take() {
-                args["proxy"] = proxy;
-            }
-            let current = match transport.connect(args) {
-                Ok(body) => body,
-                Err(body) => return Ok((409, ssh_failure(c, stage, expected, &body))),
+        }
+        if !transport.owned.handle.is_empty() {
+            args["jumpHandle"] = json!(transport.owned.handle);
+            args["ownJump"] = json!(true);
+        }
+        if let Some(proxy) = proxy {
+            args["proxy"] = proxy;
+        }
+        if host.cancelled() {
+            return self.failure("SSH_OPERATION_CANCELLED");
+        }
+        let (status, started) = call(host, SSH, "ssh.connect", args);
+        if status != 202 {
+            return self.ssh_failure(&started);
+        }
+        let Some(job) = started["job"].as_str().filter(|s| !s.is_empty()) else {
+            return self.ssh_failure(&Value::Null);
+        };
+        transport.owned.job = job.to_owned();
+        self.park(transport)
+    }
+
+    // A turn performs at most one poll. No catalog read is needed for
+    // "still waiting". Before acting on a result, validate every dependency
+    // in the dial path and merge trust into the latest committed document.
+    fn poll(mut self, mut transport: Transport<'_>) -> Step {
+        let host = transport.host;
+        if host.cancelled() {
+            return self.failure("SSH_OPERATION_CANCELLED");
+        }
+        let (status, current) = call(
+            host,
+            SSH,
+            "ssh.connect.poll",
+            json!({"job":transport.owned.job}),
+        );
+        if status == 202 && current["job"] == transport.owned.job {
+            return self.park(transport);
+        }
+        if status == 200 {
+            let Some(handle) = current["handle"].as_str().filter(|s| !s.is_empty()) else {
+                return self.ssh_failure(&Value::Null);
             };
-            let observed = current["fingerprint"].as_str().unwrap_or_default();
-            if observed != expected || !fingerprint(observed) {
-                return Ok((409, failure("SSH_HOST_KEY_REJECTED")));
+            transport.owned.handle = handle.to_owned();
+        }
+        transport.close_job();
+        if host.cancelled() {
+            return self.failure("SSH_OPERATION_CANCELLED");
+        }
+        let mut db = Database::load(host)?;
+        db.ensure_ready(host, None)?;
+        if !self.matches(&db) {
+            return self.failure(TARGET_CHANGED);
+        }
+        if status != 200 {
+            return self.ssh_failure(&current);
+        }
+        let hop = &self.hops[self.index];
+        let observed = current["fingerprint"].as_str().unwrap_or_default();
+        if observed != hop.expected || !fingerprint(observed) {
+            return self.failure("SSH_HOST_KEY_REJECTED");
+        }
+        if self.jump() {
+            self.index += 1;
+            return self.start(transport, None);
+        }
+        let target = &hop.connection;
+        let p = &target.profile;
+        let mut output = Value::Null;
+        if self.test.is_none() {
+            let (name, stamp) = self.identity.as_ref().ok_or(FAILED)?;
+            let id = p.credential_id.as_ref().ok_or(FAILED)?;
+            let (status, metadata) = call(host, CREDENTIALS, "get", json!({"id":id}));
+            if host.cancelled() {
+                return self.failure("SSH_OPERATION_CANCELLED");
             }
-            if !jump && !opts.test {
-                let Some(id) = &p.credential_id else {
-                    return Ok(target_failure("CONNECTIONS_CREDENTIAL_REQUIRED"));
-                };
-                let (status, metadata) = call(host, CREDENTIALS, "get", json!({"id":id}));
-                if host.cancelled() {
-                    return Ok(target_failure("SSH_OPERATION_CANCELLED"));
-                }
-                if status != 200
-                    || metadata["updatedAt"] != auth["updatedAt"]
-                    || metadata["username"] != auth["username"]
-                    || current["username"] != auth["username"]
-                {
-                    return Ok(target_failure(CREDENTIAL_CHANGED));
-                }
-                output = json!({
-                    "connectionId":target.id,"name":p.name,"route":p.route,
-                    "username":current["username"],"fingerprint":observed,
-                    "credentialId":id,"credentialUpdatedAt":auth["updatedAt"],"host":p.host,"port":p.port
-                });
-                if opts.terminal.is_some() {
-                    let Some(shell) = current["shell"].as_str().filter(|s| !s.is_empty()) else {
-                        return Ok(target_failure("SSH_CHANNEL_FAILED"));
-                    };
-                    output["shell"] = json!(shell);
-                }
+            if status != 200
+                || metadata["updatedAt"] != *stamp
+                || metadata["username"] != *name
+                || current["username"] != *name
+            {
+                return self.failure(CREDENTIAL_CHANGED);
             }
-            if !provided.is_empty() {
-                let remember = if jump {
-                    opts.test
-                        && opts.remember_jump_hosts.contains(&c.id)
-                        && self.jump_pins.get(&c.id).map(String::as_str) != Some(observed)
-                } else {
-                    !opts.test && self.target_pins.get(&c.id).map(String::as_str) != Some(observed)
+            output = json!({
+                "connectionId":target.id,"name":p.name,"route":p.route,
+                "username":name,"fingerprint":observed,
+                "credentialId":id,"credentialUpdatedAt":stamp,"host":p.host,"port":p.port
+            });
+            if self.terminal.is_some() {
+                let Some(shell) = current["shell"].as_str().filter(|s| !s.is_empty()) else {
+                    return self.failure("SSH_CHANNEL_FAILED");
                 };
-                if remember {
-                    pins.push((jump, c.id.clone(), observed.to_owned()));
-                }
+                output["shell"] = json!(shell);
             }
         }
         if host.cancelled() {
-            return Ok(target_failure("SSH_OPERATION_CANCELLED"));
+            return self.failure("SSH_OPERATION_CANCELLED");
         }
-        if !pins.is_empty() {
-            for (jump, id, pin) in pins {
-                let table = if jump {
-                    &mut self.jump_pins
+        if self.hops.iter().any(|h| h.remember) {
+            for (i, stage) in self.hops.iter().enumerate().filter(|(_, h)| h.remember) {
+                let pins = if i == self.index {
+                    &mut db.target_pins
                 } else {
-                    &mut self.target_pins
+                    &mut db.jump_pins
                 };
-                table.insert(id, pin);
+                pins.insert(stage.connection.id.clone(), stage.expected.clone());
             }
-            self.store(host)?;
+            db.store(host)?;
         }
-        if !opts.test {
+        if self.test.is_none() {
             if host.cancelled() {
-                return Ok(target_failure("SSH_OPERATION_CANCELLED"));
+                return self.failure("SSH_OPERATION_CANCELLED");
             }
-            output["handle"] = json!(std::mem::take(&mut transport.handle));
+            output["handle"] = json!(std::mem::take(&mut transport.owned.handle));
         }
-        Ok((200, output))
+        Ok(finish(self.test, (200, output)))
+    }
+
+    fn matches(&self, db: &Database) -> bool {
+        self.hops.iter().enumerate().all(|(i, hop)| {
+            let id = &hop.connection.id;
+            let latest = db.find(id).ok().map(|j| &db.catalog.connections[j]);
+            let jump = i + 1 < self.hops.len();
+            let pin = if jump {
+                db.jump_pins.get(id)
+            } else {
+                db.target_pins.get(id)
+            };
+            latest.map(|c| c.updated_at) == hop.version
+                && (!jump && self.test.is_some()
+                    || latest.is_some_and(|c| {
+                        c.profile == hop.connection.profile
+                            && c.created_at == hop.connection.created_at
+                    }))
+                && (pin == hop.pin.as_ref() || pin == Some(&hop.expected))
+        })
     }
 }
 

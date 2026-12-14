@@ -275,6 +275,7 @@ export class ConnectionsClient implements ConnectionsClientApi {
 						this.#pendingCreates.set(owner, pending);
 					}
 				}
+				const atDispatch = this.#catalog.value;
 				const result = await this.#context.app.http.json(
 					id ? '/connections/' + encodeURIComponent(id) : '/connections',
 					ConnectionSchema,
@@ -288,13 +289,20 @@ export class ConnectionsClient implements ConnectionsClientApi {
 				activeSignal.throwIfAborted();
 				if (pending && this.#pendingCreates.get(owner) === pending) this.#pendingCreates.delete(owner);
 				this.#generation++;
-				// 来源可以在完成回调中立即使用保存结果，后台再核对目录与标签。
+				// A confirmed catalog read can overtake this receipt. Return the saved
+				// result to its caller, but never undo a later edit or restore a deleted row.
 				const catalog = this.#catalog.value;
-				const connections = [...catalog.connections];
-				const index = connections.findIndex(({ id }) => id === result.id);
-				if (index < 0) connections.push(result);
-				else connections[index] = result;
-				this.#catalog.value = { ...catalog, connections };
+				const index = catalog.connections.findIndex(({ id }) => id === result.id);
+				const current = catalog.connections[index];
+				const superseded = current
+					? current.updatedAt > result.updatedAt
+					: id !== undefined && catalog !== atDispatch;
+				if (!superseded) {
+					const connections = [...catalog.connections];
+					if (index < 0) connections.push(result);
+					else connections[index] = result;
+					this.#catalog.value = { ...catalog, connections };
+				}
 				void this.refresh().catch((cause) => this.report(cause, undefined, false));
 				this.#context.app.log.report({ level: 'info', code: 'CONNECTION_SAVED', userVisible: true });
 				return result;

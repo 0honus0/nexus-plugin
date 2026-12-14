@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ConnectionsClient } from '../src/browser/connections-client-api.ts';
 
-for (const state of ['edited', 'deleted', 'unchanged']) {
-	test('a delayed PUT preserves the ' + state + ' row observed in another catalog read', async () => {
+for (const state of ['edited', 'deleted', 'unchanged', 'previously unseen', 'recreated']) {
+	test('a delayed PUT respects a concurrent catalog read: ' + state, async () => {
 		const { signal } = new AbortController();
 		const id = crypto.randomUUID();
 		const initial = {
 			id,
-			createdAt: 1,
-			updatedAt: 1,
+			createdAt: 100,
+			updatedAt: 100,
 			name: 'initial',
 			host: 'example.test',
 			type: 'ssh',
@@ -20,13 +20,13 @@ for (const state of ['edited', 'deleted', 'unchanged']) {
 			domain: '',
 			notes: '',
 		};
-		const saved = { ...initial, name: 'first edit', updatedAt: 2 };
-		const newer = { ...initial, name: 'later edit', updatedAt: 3 };
+		const saved = { ...initial, name: 'first edit', updatedAt: 101 };
+		const newer = { ...initial, name: 'later edit', updatedAt: 102 };
 		const sent = Promise.withResolvers();
 		const receipt = Promise.withResolvers();
 		const reports = [];
 		let revision = 1;
-		let rows = [initial];
+		let rows = state === 'previously unseen' ? [] : [initial];
 		let offline = false;
 		let writes = 0;
 		const client = new ConnectionsClient({
@@ -58,10 +58,11 @@ for (const state of ['edited', 'deleted', 'unchanged']) {
 		const { id: _id, createdAt: _created, updatedAt: _updated, ...input } = saved;
 		const saving = client.save(input, id, { signal }, signal);
 		await sent.promise;
-		if (state !== 'unchanged') {
-			revision = 3;
-			rows = state === 'edited' ? [newer] : [];
-		}
+		if (state !== 'unchanged') revision = 3;
+		if (state === 'edited') rows = [newer];
+		if (state === 'deleted') rows = [];
+		if (state === 'previously unseen') rows = [{ ...initial, id: crypto.randomUUID() }];
+		if (state === 'recreated') rows = [{ ...newer, createdAt: 50, updatedAt: 50 }];
 		await client.refresh();
 
 		// A failed follow-up read must not leave a stale or resurrected row behind.
@@ -71,6 +72,7 @@ for (const state of ['edited', 'deleted', 'unchanged']) {
 		await assert.rejects(client.refresh(), /offline/);
 		assert.equal(writes, 1);
 		assert.equal(reports.filter((code) => code === 'CONNECTION_SAVED').length, 1);
-		assert.deepEqual(client.catalog.value.connections, state === 'unchanged' ? [saved] : rows);
+		const expected = state === 'unchanged' ? [saved] : state === 'previously unseen' ? [...rows, saved] : rows;
+		assert.deepEqual(client.catalog.value.connections, expected);
 	});
 }

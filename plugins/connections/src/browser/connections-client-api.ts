@@ -295,8 +295,9 @@ export class ConnectionsClient implements ConnectionsClientApi {
 				const index = catalog.connections.findIndex(({ id }) => id === result.id);
 				const current = catalog.connections[index];
 				const superseded = current
-					? current.updatedAt > result.updatedAt
-					: id !== undefined && catalog !== atDispatch;
+					? current.updatedAt > result.updatedAt ||
+						(catalog !== atDispatch && current.createdAt !== result.createdAt)
+					: id !== undefined && atDispatch.connections.some((entry) => entry.id === id);
 				if (!superseded) {
 					const connections = [...catalog.connections];
 					if (index < 0) connections.push(result);

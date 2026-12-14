@@ -46,8 +46,10 @@ fn dispatch(host: &dyn Host, method: &str, input: Value) -> Reply {
             if input != json!({"method":"auth.status","input":{"origin":origin}}) {
                 return Err(INVALID);
             }
-            let ready = read(host).is_ok_and(|config| {
-                config.is_some_and(|c| origin.is_empty() || c.origin == origin)
+            let ready = read(host).is_ok_and(|snapshot| {
+                snapshot
+                    .config
+                    .is_some_and(|c| origin.is_empty() || c.origin == origin)
             });
             Ok(reply(json!({"ready":ready})))
         }
@@ -136,10 +138,29 @@ impl Configuration {
     }
 }
 
-fn read(host: &dyn Host) -> Result<Option<Configuration>, Problem> {
-    let raw = host.get(CONFIG).map_err(|_| FAILED)?;
+// The same stored value owns the binding and its version. Clearing removes
+// everything except a counter so a later rebind cannot reuse an old version.
+#[derive(Clone, Default, PartialEq)]
+struct Snapshot {
+    config: Option<Configuration>,
+    revision: u64,
+}
+
+fn read(host: &dyn Host) -> Result<Snapshot, Problem> {
+    let mut raw = host.get(CONFIG).map_err(|_| FAILED)?;
     if raw.is_null() {
-        return Ok(None);
+        return Ok(Snapshot::default());
+    }
+    let fields = raw.as_object_mut().ok_or(FAILED)?;
+    let revision = match fields.remove("revision") {
+        Some(value) => value.as_u64().filter(|v| *v > 0).ok_or(FAILED)?,
+        None => 0,
+    };
+    if fields.is_empty() && revision > 0 {
+        return Ok(Snapshot {
+            config: None,
+            revision,
+        });
     }
     let config: Configuration = serde_json::from_value(raw).map_err(|_| FAILED)?;
     if !config.valid()
@@ -148,17 +169,62 @@ fn read(host: &dyn Host) -> Result<Option<Configuration>, Problem> {
     {
         return Err(FAILED);
     }
-    Ok(Some(config))
+    Ok(Snapshot {
+        config: Some(config),
+        revision,
+    })
 }
 
-fn status(value: Option<&Configuration>) -> Value {
-    let config = value.map(|c| {
-        json!({
-            "issuer":c.issuer, "origin":c.origin, "subject":c.subject,
-            "clientId":c.client_id, "authMethod":c.auth_method
-        })
-    });
-    reply(json!({"config":config,"callbackPath":CALLBACK}))
+impl Snapshot {
+    fn store(&self, host: &dyn Host, config: Option<Configuration>) -> Result<Self, Problem> {
+        let revision = self.revision.checked_add(1).ok_or(FAILED)?;
+        let mut record = config
+            .as_ref()
+            .map_or_else(|| json!({}), |item| json!(item));
+        record["revision"] = json!(revision);
+        host.set(CONFIG, &record).map_err(|_| FAILED)?;
+        Ok(Self { config, revision })
+    }
+
+    fn status(&self, versioned: bool) -> Value {
+        let config = self.config.as_ref().map(|c| {
+            json!({
+                "issuer":c.issuer, "origin":c.origin, "subject":c.subject,
+                "clientId":c.client_id, "authMethod":c.auth_method
+            })
+        });
+        let mut body = json!({"config":config,"callbackPath":CALLBACK});
+        if versioned {
+            body["revision"] = json!(self.revision.to_string());
+        }
+        reply(body)
+    }
+
+    // Unversioned direct requests keep their existing shape. The bundled
+    // editor always opts in, including before the first binding exists.
+    fn check(&self, req: &Request) -> Result<bool, Problem> {
+        if req.query.is_empty() {
+            return Ok(false);
+        }
+        if req.query.len() != 1 {
+            return Err(INVALID);
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/configuration")
+                if req.query.get("includeRevision").is_some_and(|v| v == "1") =>
+            {
+                Ok(true)
+            }
+            ("DELETE", "/configuration") | ("POST", "/binding/start" | "/binding/finish") => {
+                let expected = req.query.get("expectedRevision").ok_or(INVALID)?;
+                if *expected != self.revision.to_string() {
+                    return Err(Problem(409, "OIDC_CONFIGURATION_CHANGED"));
+                }
+                Ok(true)
+            }
+            _ => Err(INVALID),
+        }
+    }
 }
 
 fn secret(host: &dyn Host, method: &CStr, value: &str) -> Result<String, Problem> {
@@ -215,35 +281,39 @@ impl<C: SyncHttpClient> Service<C> {
         if req.session.is_empty() {
             return Err(Problem(401, "AUTH_REQUIRED"));
         }
-        if !req.query.is_empty() || !req.data.is_empty() || !req.upload.is_empty() {
+        if !req.data.is_empty() || !req.upload.is_empty() {
             return Err(INVALID);
         }
         let current = read(host)?;
+        let versioned = current.check(&req)?;
         match (req.method.as_str(), req.path.as_str()) {
             ("GET" | "DELETE", "/configuration") => {
                 if !req.body.is_null() && req.body != json!({}) {
                     return Err(INVALID);
                 }
                 if req.method == "DELETE" {
-                    host.set(CONFIG, &Value::Null).map_err(|_| FAILED)?;
+                    let cleared = current.store(host, None)?;
                     self.clear();
-                    return Ok(status(None));
+                    return Ok(cleared.status(versioned));
                 }
-                Ok(status(current.as_ref()))
+                Ok(current.status(versioned))
             }
             ("POST", "/binding/start") => {
-                let config = binding(host, req.body, &req.origin, current.as_ref())?;
+                let config = binding(host, req.body, &req.origin, current.config.as_ref())?;
                 self.start(req.session, current, config, Some(host.uuid()?))
             }
             ("POST", "/auth/start") => {
                 let config = current
+                    .config
                     .as_ref()
                     .filter(|c| req.origin == c.origin && req.body == json!({"origin":c.origin}))
                     .ok_or(ORIGIN)?
                     .clone();
                 self.start(req.session, current, config, None)
             }
-            ("POST", "/auth/finish" | "/binding/finish") => self.finish(host, req, current),
+            ("POST", "/auth/finish" | "/binding/finish") => {
+                self.finish(host, req, current, versioned)
+            }
             _ => Err(NOT_FOUND),
         }
     }

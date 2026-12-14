@@ -56,9 +56,13 @@ export async function withOidcDeadline<T>(
 	}
 }
 
-export function requestOidcConfiguration(http: PluginHttpClientApi, method: 'GET' | 'DELETE', signal: AbortSignal) {
+export function requestOidcConfiguration(
+	http: PluginHttpClientApi,
+	...[method, signal, revision]: ['GET', AbortSignal] | ['DELETE', AbortSignal, string]
+) {
+	const query = method === 'GET' ? 'includeRevision=1' : 'expectedRevision=' + encodeURIComponent(revision);
 	return withOidcDeadline(signal, (active) =>
-		http.json('/configuration', OidcStatusSchema, { method, signal: active }),
+		http.json('/configuration?' + query, OidcStatusSchema, { method, signal: active }),
 	);
 }
 
@@ -257,6 +261,7 @@ export async function bindOidcAccount(
 	context: PluginContextApi,
 	view: PluginWindowApi,
 	input: OidcBindingInput,
+	revision: string,
 	signal: AbortSignal,
 	setWaitingForProvider: (waiting: boolean) => void,
 ) {
@@ -266,12 +271,16 @@ export async function bindOidcAccount(
 		'binding',
 		() =>
 			withOidcDeadline(signal, (active) =>
-				context.app.http.json('/binding/start', OidcBindingAuthorizationSchema, {
-					method: 'POST',
-					signal: active,
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify(input),
-				}),
+				context.app.http.json(
+					'/binding/start?expectedRevision=' + encodeURIComponent(revision),
+					OidcBindingAuthorizationSchema,
+					{
+						method: 'POST',
+						signal: active,
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify(input),
+					},
+				),
 			),
 		(data, state) => {
 			const parsed = OidcFinishSchema.safeParse(data);
@@ -282,12 +291,16 @@ export async function bindOidcAccount(
 	return context.app.tasks.run(
 		(taskSignal) =>
 			withOidcDeadline(AbortSignal.any([signal, taskSignal]), (active) =>
-				context.app.http.json('/binding/finish', OidcStatusSchema, {
-					method: 'POST',
-					signal: active,
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({ transaction: authorization.transaction, ...callback }),
-				}),
+				context.app.http.json(
+					'/binding/finish?expectedRevision=' + encodeURIComponent(revision),
+					OidcStatusSchema,
+					{
+						method: 'POST',
+						signal: active,
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ transaction: authorization.transaction, ...callback }),
+					},
+				),
 			),
 		{ view },
 	);
@@ -316,7 +329,7 @@ export function finishOidcPopupCallback(context: PluginContextApi) {
 	}
 }
 
-function oidcFailureCode(cause: unknown) {
+export function oidcFailureCode(cause: unknown) {
 	return cause instanceof Error && /^OIDC_[A-Z_]+$/u.test(cause.message) ? cause.message : 'OIDC_OPERATION_FAILED';
 }
 

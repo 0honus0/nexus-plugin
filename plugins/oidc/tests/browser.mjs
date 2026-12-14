@@ -41,6 +41,34 @@ try {
 	await expect(save).toBeDisabled();
 	await app.getByLabel('Client ID', { exact: true }).fill('fixture-client');
 	await expect(save).toBeEnabled();
+
+	// A stale dialog must not remove a newly verified binding, even when both
+	// windows use the same client ID and change only the authentication method.
+	await app.getByRole('button', { name: 'Clear configuration', exact: true }).click();
+	const confirm = page.getByRole('button', { name: 'Clear', exact: true });
+	await expect(confirm).toBeVisible();
+	const second = await context.newPage();
+	second.setDefaultTimeout(8000);
+	await second.goto(origin);
+	await second.getByRole('button', { name: 'OpenID Connect', exact: true }).click();
+	const current = second.getByRole('region', { name: 'OpenID Connect', exact: true });
+	await current.getByRole('combobox').click();
+	const method = 'Client secret in request body';
+	await second.getByRole('option', { name: method, exact: true }).click();
+	const rebound = second.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/binding/finish'));
+	await current.getByRole('button', { name: 'Verify and save', exact: true }).click();
+	expect((await rebound).status()).toBe(200);
+	await second.close();
+	const stale = page.waitForResponse(
+		(r) => r.request().method() === 'DELETE' && new URL(r.url()).pathname.endsWith('/configuration'),
+	);
+	await confirm.click();
+	expect((await stale).status()).toBe(409);
+	await expect(confirm).toBeHidden();
+	await expect(app.getByRole('combobox')).toContainText(method);
+	await app.getByRole('button', { name: 'Clear configuration', exact: true }).click();
+	await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(app.getByText('Configured', { exact: true })).toBeVisible();
 	expect((await page.request.post(origin + '/api/auth/logout', { data: {} })).status()).toBe(204);
 	await page.goto(origin);
 	await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();

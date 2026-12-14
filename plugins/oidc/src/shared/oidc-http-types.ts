@@ -64,6 +64,7 @@ export const OidcBindingInputSchema = OidcConfigSchema.omit({ subject: true }).e
 export type OidcBindingInput = z.infer<typeof OidcBindingInputSchema>;
 
 export const OidcStatusSchema = z.strictObject({
+	revision: z.string().regex(/^(?:0|[1-9][0-9]{0,19})$/u),
 	config: OidcConfigSchema.nullable(),
 	callbackPath: z.literal(oidcCallbackPath),
 });

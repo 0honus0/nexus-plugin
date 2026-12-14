@@ -429,3 +429,115 @@ fn challenge_lifetime_and_ownership() {
         assert!(service.pending.is_empty());
     }
 }
+
+// Two settings windows, same signed-in owner. Normal provider responses only.
+#[test]
+fn configuration_revision_tracks_edits_clears_and_restarts() {
+    let host = Store::default();
+    let mut service = Service::new(Issuer::new("none"));
+    let request = |method: &str, path: &str, rev: &str, body: Value| Request {
+        method: method.into(),
+        path: path.into(),
+        session: "owner".into(),
+        origin: SITE.into(),
+        body,
+        query: if method == "GET" {
+            [("includeRevision".into(), "1".into())].into()
+        } else {
+            [("expectedRevision".into(), rev.into())].into()
+        },
+        ..Request::default()
+    };
+    let read = || request("GET", "/configuration", "", Value::Null);
+    let remove = |rev: &str| request("DELETE", "/configuration", rev, Value::Null);
+    let start = |rev: &str| request("POST", "/binding/start", rev, binding_body("none"));
+    let verify = |s: &mut Service<Issuer>, rev: &str| {
+        let response = s.handle(&host, start(rev)).unwrap();
+        let query = s.http.authorize(&response, "bind");
+        request(
+            "POST",
+            "/binding/finish",
+            rev,
+            json!({"transaction":response["body"]["transaction"],"query":query}),
+        )
+    };
+    let changed = Err(Problem(409, "OIDC_CONFIGURATION_CHANGED"));
+    assert_eq!(
+        service.handle(&host, read()).unwrap()["body"]["revision"],
+        "0"
+    );
+    let first = verify(&mut service, "0");
+    let saved = service.handle(&host, first).unwrap();
+    assert_eq!(saved["body"]["revision"], "1");
+    assert_eq!(service.handle(&host, start("0")), changed);
+    let awaiting = verify(&mut service, "1");
+    let second = verify(&mut service, "1");
+    let rebound = service.handle(&host, second).unwrap();
+    assert_eq!(rebound["body"]["revision"], "2");
+    assert_eq!(service.handle(&host, awaiting), changed);
+    assert_eq!(service.handle(&host, remove("1")), changed);
+    assert_eq!(service.handle(&host, start("1")), changed);
+    service = Service::new(Issuer::new("none"));
+    assert_eq!(service.handle(&host, read()).unwrap(), rebound);
+    let cleared = service.handle(&host, remove("2")).unwrap();
+    assert_eq!(cleared["body"]["revision"], "3");
+    assert!(cleared["body"]["config"].is_null());
+    assert!(!ready_at(&host, SITE));
+    service = Service::new(Issuer::new("none"));
+    assert_eq!(service.handle(&host, read()).unwrap(), cleared);
+    let third = verify(&mut service, "3");
+    let latest = service.handle(&host, third).unwrap();
+    assert_eq!(latest["body"]["revision"], "4");
+    assert_eq!(service.handle(&host, remove("2")), changed);
+    assert_eq!(service.handle(&host, read()).unwrap(), latest);
+    assert!(ready_at(&host, SITE));
+}
+
+#[test]
+fn configuration_revision_counts_direct_writes_not_reads() {
+    let host = Store::default();
+    let mut service = Service::new(Issuer::new("none"));
+    let mut bound = binding(&host, binding_body("none"), SITE, None).unwrap();
+    bound.subject = "fixture-owner".into();
+    let original = json!(bound);
+    host.set(CONFIG, &original).unwrap();
+    let get = || Request {
+        method: "GET".into(),
+        path: "/configuration".into(),
+        session: "owner".into(),
+        query: [("includeRevision".into(), "1".into())].into(),
+        ..Request::default()
+    };
+    let first = service.handle(&host, get()).unwrap();
+    assert_eq!(first["body"]["revision"], "0");
+    assert_eq!(first["body"]["config"]["subject"], "fixture-owner");
+    assert_eq!(host.get(CONFIG).unwrap(), original);
+    let response = post(
+        &mut service,
+        &host,
+        "/binding/start",
+        "owner",
+        binding_body("none"),
+    )
+    .unwrap();
+    let query = service.http.authorize(&response, "bind");
+    let finish = json!({"transaction":response["body"]["transaction"],"query":query});
+    let direct = post(&mut service, &host, "/binding/finish", "owner", finish).unwrap();
+    assert!(direct["body"].get("revision").is_none());
+    assert_eq!(
+        service.handle(&host, get()).unwrap()["body"]["revision"],
+        "1"
+    );
+    let remove = Request {
+        method: "DELETE".into(),
+        path: "/configuration".into(),
+        session: "owner".into(),
+        ..Request::default()
+    };
+    let cleared = service.handle(&host, remove).unwrap();
+    assert_eq!(
+        cleared["body"],
+        json!({"config":null,"callbackPath":CALLBACK})
+    );
+    assert_eq!(host.get(CONFIG).unwrap(), json!({"revision":2}));
+}

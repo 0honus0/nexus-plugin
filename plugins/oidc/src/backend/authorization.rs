@@ -21,7 +21,7 @@ type Provider = Arc<CoreProviderMetadata>;
 struct Flow {
     provider: Provider,
     config: Configuration,
-    previous: Option<Configuration>,
+    previous: Snapshot,
     session: String,
     transaction: Option<String>,
     nonce: Nonce,
@@ -83,7 +83,7 @@ impl<C: SyncHttpClient> Service<C> {
     pub(super) fn start(
         &mut self,
         session: String,
-        previous: Option<Configuration>,
+        previous: Snapshot,
         config: Configuration,
         transaction: Option<String>,
     ) -> Reply {
@@ -141,7 +141,8 @@ impl<C: SyncHttpClient> Service<C> {
         &mut self,
         host: &dyn Host,
         req: Request,
-        current: Option<Configuration>,
+        current: Snapshot,
+        versioned: bool,
     ) -> Reply {
         let bind = req.path == "/binding/finish";
         let fail = || {
@@ -229,9 +230,9 @@ impl<C: SyncHttpClient> Service<C> {
             return Ok(json!({"status":200,"body":{},"authenticated":true}));
         }
         config.subject = subject;
-        host.set(CONFIG, &json!(config)).map_err(|_| FAILED)?;
+        let saved = current.store(host, Some(config))?;
         self.pending.clear();
-        Ok(status(Some(&config)))
+        Ok(saved.status(versioned))
     }
 
     fn verify(

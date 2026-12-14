@@ -71,7 +71,8 @@ export const notices = {
 		OIDC_SECRET_UNAVAILABLE: 'Could not access the client secret.',
 		OIDC_DISCOVERY_FAILED: 'Could not load valid OpenID Connect metadata from the issuer.',
 		OIDC_ORIGIN_MISMATCH: 'Open Nexus at the origin configured for OpenID Connect.',
-		OIDC_CONFIGURATION_CHANGED: 'OpenID Connect configuration changed. Try again.',
+		OIDC_CONFIGURATION_CHANGED:
+			'OpenID Connect settings changed elsewhere. Review the current settings before trying again.',
 		OIDC_BUSY: 'Too many OpenID Connect requests. Try again shortly.',
 		OIDC_LOGIN_FAILED: 'OpenID Connect sign-in could not be verified.',
 		OIDC_BINDING_FAILED: 'OpenID Connect account binding could not be verified. Start again in settings.',
@@ -89,7 +90,7 @@ export const notices = {
 		OIDC_SECRET_UNAVAILABLE: '无法读取或保存客户端密钥。',
 		OIDC_DISCOVERY_FAILED: '无法从签发方读取有效的 OpenID Connect 元数据。',
 		OIDC_ORIGIN_MISMATCH: '请通过 OpenID Connect 配置中的 Nexus 地址访问。',
-		OIDC_CONFIGURATION_CHANGED: 'OpenID Connect 配置已变更，请重试。',
+		OIDC_CONFIGURATION_CHANGED: 'OpenID Connect 配置已在其他窗口变更，请核对最新配置后再操作。',
 		OIDC_BUSY: 'OpenID Connect 请求过多，请稍后再试。',
 		OIDC_LOGIN_FAILED: '无法验证 OpenID Connect 登录。',
 		OIDC_BINDING_FAILED: '无法验证 OpenID Connect 账号绑定，请在设置中重新发起。',

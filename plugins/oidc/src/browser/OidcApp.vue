@@ -21,7 +21,12 @@
 		type OidcBindingInput,
 	} from '../shared/oidc-http-types.js';
 	import { messages } from './messages.js';
-	import { bindOidcAccount, reportOidcFailure, requestOidcConfiguration } from './oidc-client-api.js';
+	import {
+		bindOidcAccount,
+		oidcFailureCode,
+		reportOidcFailure,
+		requestOidcConfiguration,
+	} from './oidc-client-api.js';
 
 	const { context, view } = defineProps<PluginWindowProps>();
 	const { t } = useI18n({ useScope: 'local', messages });
@@ -87,6 +92,8 @@
 	);
 
 	function apply(value: OidcStatus) {
+		// A popup can finish while a clear dialog for the old binding is open.
+		confirming.value = false;
 		checkedIssuer.value = false;
 		checkedOrigin.value = false;
 		status.value = value;
@@ -114,6 +121,18 @@
 
 	onMounted(refreshStatus);
 
+	async function mutationFailed(cause: unknown, signal: AbortSignal) {
+		if (signal.aborted || view.signal.aborted || context.signal.aborted) return;
+		reportOidcFailure(context, cause, signal);
+		if (oidcFailureCode(cause) !== 'OIDC_CONFIGURATION_CHANGED') return;
+		// Never reuse a stale confirmation after a competing save. An
+		// unsuccessful refresh leaves only the existing manual retry action.
+		confirming.value = false;
+		status.value = undefined;
+		form.value = { ...emptyForm };
+		await refreshStatus();
+	}
+
 	function cancelBinding() {
 		bindingRequest?.abort();
 		bindingRequest = undefined;
@@ -140,21 +159,22 @@
 
 	async function bind() {
 		const input = bindingInput.value;
-		if (!canBind.value || !input.success) return;
+		const snapshot = status.value;
+		if (!snapshot || !canBind.value || !input.success) return;
 		cancelBinding();
 		const request = new AbortController();
 		bindingRequest = request;
 		const signal = AbortSignal.any([view.signal, context.signal, request.signal]);
 		binding.value = true;
 		try {
-			const next = await bindOidcAccount(context, view, input.data, signal, (waiting) => {
+			const next = await bindOidcAccount(context, view, input.data, snapshot.revision, signal, (waiting) => {
 				if (bindingRequest === request) binding.value = !waiting;
 			});
 			signal.throwIfAborted();
 			apply(next);
 			context.app.log.report({ level: 'info', code: 'OIDC_ACCOUNT_BOUND', userVisible: true });
 		} catch (cause) {
-			reportOidcFailure(context, cause, signal);
+			await mutationFailed(cause, signal);
 		} finally {
 			if (bindingRequest === request) {
 				bindingRequest = undefined;
@@ -164,20 +184,20 @@
 	}
 
 	async function remove() {
-		if (!status.value?.config || working.value) return;
+		const snapshot = status.value;
+		if (!confirming.value || !snapshot?.config || working.value) return;
 		cancelBinding();
 		working.value = true;
 		try {
 			const next = await context.app.tasks.run(
-				(signal) => requestOidcConfiguration(context.app.http, 'DELETE', signal),
+				(signal) => requestOidcConfiguration(context.app.http, 'DELETE', signal, snapshot.revision),
 				{ view },
 			);
 			view.signal.throwIfAborted();
 			apply(next);
-			confirming.value = false;
 			context.app.log.report({ level: 'info', code: 'OIDC_CONFIG_REMOVED', userVisible: true });
 		} catch (cause) {
-			reportOidcFailure(context, cause, view.signal);
+			await mutationFailed(cause, view.signal);
 		} finally {
 			working.value = false;
 		}

@@ -80,9 +80,8 @@ fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
     if !req.data.is_empty() || !req.upload.is_empty() {
         return Err(Problem(415, "HTTP_UNSUPPORTED_MEDIA_TYPE"));
     }
-    if !req.query.is_empty()
-        || (matches!(req.method.as_str(), "GET" | "DELETE")
-            && req.body.as_object().is_some_and(|obj| !obj.is_empty()))
+    if matches!(req.method.as_str(), "GET" | "DELETE")
+        && req.body.as_object().is_some_and(|obj| !obj.is_empty())
     {
         return Err(BAD);
     }
@@ -92,8 +91,30 @@ fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
         None if req.path == "/credentials" => None,
         None => return Err(NOT_FOUND),
     };
+    let expected = if req.query.is_empty() {
+        None
+    } else {
+        if req.query.len() != 1
+            || id.is_none()
+            || !matches!(req.method.as_str(), "PATCH" | "DELETE")
+        {
+            return Err(BAD);
+        }
+        Some(
+            req.query
+                .get("expectedUpdatedAt")
+                .and_then(|s| s.parse::<i64>().ok())
+                .filter(|v| *v >= 0)
+                .ok_or(BAD)?,
+        )
+    };
     let mut vault = Vault::load(host)?;
     let index = id.map(|id| vault.find(id)).transpose()?;
+    if let (Some(i), Some(stamp)) = (index, expected) {
+        if vault.items[i].metadata.updated_at != stamp {
+            return Err(Problem(409, "CREDENTIALS_ITEM_CHANGED"));
+        }
+    }
     match (req.method.as_str(), index) {
         ("GET", None) => {
             vault.publish(host);

@@ -23,6 +23,13 @@ import type {
 	CredentialsClientApi,
 } from './credentials-client-contract.js';
 
+function itemPath(id: string, expectedUpdatedAt?: number) {
+	const path = '/credentials/' + encodeURIComponent(id);
+	return expectedUpdatedAt === undefined
+		? path
+		: path + '?expectedUpdatedAt=' + encodeURIComponent(expectedUpdatedAt);
+}
+
 export class CredentialsClient implements CredentialsClientApi {
 	readonly #items = shallowRef<readonly Credential[]>([]);
 	readonly #loaded = ref(false);
@@ -147,6 +154,18 @@ export class CredentialsClient implements CredentialsClientApi {
 					? cause.message
 					: 'CREDENTIALS_OPERATION_FAILED';
 		this.#context.app.log.report({ level: 'error', code, userVisible });
+		if (
+			code === 'CREDENTIALS_ITEM_CHANGED' ||
+			code === 'CREDENTIALS_CREATE_CHANGED' ||
+			code === 'CREDENTIALS_NOT_FOUND'
+		) {
+			// Refresh the catalog, never the stale draft or its precondition.
+			this.#generation++;
+			const lifetime = this.#context.signal;
+			void readWithRetry(this.#context.app.log, lifetime, 'CREDENTIALS_CATALOG_UNAVAILABLE', () =>
+				this.refresh(lifetime),
+			);
+		}
 	}
 
 	create(input: CredentialInput, options?: CredentialCreateOptions) {
@@ -204,13 +223,13 @@ export class CredentialsClient implements CredentialsClientApi {
 		value: CredentialInput | CredentialPatch,
 		id: string | undefined,
 		view?: PluginViewApi,
-		options?: { signal?: AbortSignal; silent?: boolean; creation?: CredentialCreation },
+		options?: { signal?: AbortSignal; silent?: boolean; creation?: CredentialCreation; expectedUpdatedAt?: number },
 	) {
 		return this.#context.app.tasks.run(
 			async (signal) => {
 				const items = this.#items.value;
 				const generation = this.#generation;
-				const url = id ? '/credentials/' + encodeURIComponent(id) : '/credentials';
+				const url = id ? itemPath(id, options?.expectedUpdatedAt) : '/credentials';
 				const timeout = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
 				const item =
 					!id && options?.creation
@@ -245,10 +264,10 @@ export class CredentialsClient implements CredentialsClientApi {
 		);
 	}
 
-	remove(id: string, view: PluginViewApi) {
+	remove(id: string, view: PluginViewApi, expectedUpdatedAt?: number) {
 		return this.#context.app.tasks.run(
 			async (signal) => {
-				await this.#context.app.http.json('/credentials/' + encodeURIComponent(id), z.undefined(), {
+				await this.#context.app.http.json(itemPath(id, expectedUpdatedAt), z.undefined(), {
 					method: 'DELETE',
 					signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
 				});

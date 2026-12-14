@@ -854,3 +854,44 @@ fn receipt_requires_both_ids_and_a_real_origin_revision() {
     assert_eq!(f.request("POST", "", first_write(&intent(1, -1))), Err(BAD));
     assert!(f.snapshot().is_null());
 }
+
+#[test]
+fn stale_update_and_delete_never_replace_a_newer_item() {
+    let f = Fixture::default();
+    let created = f.create("First");
+    let path = format!("/credentials/{}", created["id"].as_str().unwrap());
+    let version = created["updatedAt"].as_i64().unwrap().to_string();
+    let edit = |method: &str, query: Value| {
+        let body = if method == "PATCH" {
+            json!({"patch":{"username":"Newer"}})
+        } else {
+            Value::Null
+        };
+        dispatch(
+            &f,
+            "http.handle",
+            json!({"method":method,"path":path,"body":body,"query":query}),
+        )
+    };
+    let old = json!({"expectedUpdatedAt":version});
+    let current = edit("PATCH", old.clone()).unwrap();
+    let after = f.snapshot();
+    for method in ["PATCH", "DELETE"] {
+        assert_eq!(
+            edit(method, old.clone()),
+            Err(Problem(409, "CREDENTIALS_ITEM_CHANGED"))
+        );
+        assert_eq!(
+            edit(method, json!({"expectedUpdatedAt":"invalid"})),
+            Err(BAD)
+        );
+        assert_eq!(edit(method, json!({"unrelated":"1"})), Err(BAD));
+    }
+    assert_eq!(edit("GET", old), Err(BAD));
+    assert_eq!(after, f.snapshot());
+    let latest =
+        json!({"expectedUpdatedAt": current["body"]["updatedAt"].as_i64().unwrap().to_string()});
+    assert_eq!(edit("PATCH", latest.clone()).unwrap(), current);
+    assert_eq!(edit("DELETE", latest).unwrap()["status"], 204);
+    assert_eq!(f.snapshot()["revision"], 3);
+}

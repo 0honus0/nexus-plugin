@@ -71,6 +71,7 @@
 			if (!parsed.success) throw new Error('CREDENTIALS_INVALID_REQUEST');
 			const saved = await props.runtime.save(parsed.data, props.credential?.id, props.view, {
 				signal: active,
+				expectedUpdatedAt: props.credential?.updatedAt,
 				creation,
 			});
 			if (active.aborted) return;

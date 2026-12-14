@@ -67,7 +67,7 @@
 		if (!pending.value || deleting.value || props.view.signal.aborted) return;
 		deleting.value = true;
 		try {
-			await props.runtime.remove(pending.value.id, props.view);
+			await props.runtime.remove(pending.value.id, props.view, pending.value.updatedAt);
 			pending.value = undefined;
 		} catch (e) {
 			props.runtime.report(e, props.view.signal);

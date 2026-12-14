@@ -49,6 +49,7 @@ export const messages = {
 			CREDENTIALS_CREATE_UNCONFIRMED: '尚未确认保存结果。保持表单不变，再次保存即可核对。',
 			CREDENTIALS_CREATE_CHANGED: '请先核对认证列表，再重新打开表单。未重复创建认证。',
 			CREDENTIALS_DELETED: '认证已删除。',
+			CREDENTIALS_ITEM_CHANGED: '这条认证已在别处更改，请关闭弹窗，核对最新内容后重试。',
 		},
 	},
 	en: {
@@ -101,6 +102,8 @@ export const messages = {
 			CREDENTIALS_CREATE_UNCONFIRMED: 'Save not confirmed. Save this unchanged form again to check the result.',
 			CREDENTIALS_CREATE_CHANGED: 'Review the credential list and reopen the form. No duplicate was created.',
 			CREDENTIALS_DELETED: 'Credential deleted.',
+			CREDENTIALS_ITEM_CHANGED:
+				'This credential changed elsewhere. Close this dialog and review the latest details before trying again.',
 		},
 	},
 };

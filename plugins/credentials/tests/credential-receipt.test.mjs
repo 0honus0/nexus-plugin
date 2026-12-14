@@ -114,3 +114,39 @@ test('only an explicit unseen answer can resend a write; an ambiguous lookup can
 		}
 	}
 });
+
+test('editor sends its original version for edits and deletion, then refreshes data without retrying a conflict', async () => {
+	const signal = new AbortController().signal;
+	const requests = [];
+	const stale = new PluginHttpError(409, 'CREDENTIALS_ITEM_CHANGED');
+	let reads = 0;
+	const client = new CredentialsClient({
+		signal,
+		app: {
+			state: { subscribe() {} },
+			log: { report() {} },
+			tasks: { run: (fn) => fn(signal) },
+			http: {
+				async json(path, _schema, options) {
+					if (!options.method) {
+						reads++;
+						return { revision: 2, items: [{ ...summary, updatedAt: 2 }] };
+					}
+					requests.push([options.method, path]);
+					throw stale;
+				},
+			},
+		},
+	});
+	const view = { signal };
+	await assert.rejects(client.save({ name: 'Edit' }, summary.id, view, { expectedUpdatedAt: 1 }), (e) => e === stale);
+	client.report(stale, signal);
+	await client.refresh();
+	assert.equal(reads, 1);
+	assert.equal(client.items.value[0].updatedAt, 2);
+	await assert.rejects(client.remove(summary.id, view, 1), (e) => e === stale);
+	assert.deepEqual(
+		requests,
+		['PATCH', 'DELETE'].map((method) => [method, '/credentials/' + summary.id + '?expectedUpdatedAt=1']),
+	);
+});

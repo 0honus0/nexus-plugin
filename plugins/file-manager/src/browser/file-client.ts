@@ -62,20 +62,29 @@ export class FileClient {
 	async directory(sessionId: string, path: string, signal: AbortSignal): Promise<RemoteDirectory> {
 		const active = AbortSignal.any([this.signal, signal]);
 		const listing: RemoteDirectory = { path, entries: [] };
-		for (;;) {
-			active.throwIfAborted();
-			const query = new URLSearchParams({ path: listing.path, offset: String(listing.entries.length) });
-			const page = await this.ctx.app.http.json(
-				'sessions/' + sessionId + '/directory?' + query,
-				DirectoryPageSchema,
-				{ signal: active },
-			);
-			active.throwIfAborted();
-			if (listing.entries.length && listing.path !== page.path)
-				throw new PluginHttpError(502, 'WORKSPACE_OPERATION_FAILED');
-			listing.path = page.path;
-			for (const entry of page.entries) listing.entries.push(entry);
-			if (!page.truncated) return listing;
+		const url = 'sessions/' + sessionId + '/directory?';
+		let cursor: string | undefined;
+		try {
+			for (;;) {
+				active.throwIfAborted();
+				const query = new URLSearchParams({ path: listing.path, offset: String(listing.entries.length) });
+				if (cursor) query.set('cursor', cursor);
+				const page = await this.ctx.app.http.json(url + query, DirectoryPageSchema, { signal: active });
+				if (cursor && (listing.path !== page.path || (page.truncated && cursor !== page.cursor)))
+					throw new PluginHttpError(502, 'WORKSPACE_OPERATION_FAILED');
+				cursor = page.cursor;
+				active.throwIfAborted();
+				listing.path = page.path;
+				for (const entry of page.entries) listing.entries.push(entry);
+				if (!page.truncated) return listing;
+			}
+		} finally {
+			// A canceled read must not cancel its own release. If the browser
+			// disappears the server expires the abandoned cursor independently.
+			if (cursor)
+				void this.ctx.app.http
+					.json(url + new URLSearchParams({ cursor }), z.undefined(), { method: 'DELETE' })
+					.catch(() => {});
 		}
 	}
 

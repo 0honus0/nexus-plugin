@@ -1,6 +1,6 @@
 [package]
 name = "nexus-file-manager"
-version = "0.0.2"
+version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
 publish = false
@@ -16,6 +16,8 @@ serde_json = "1"
 uuid = { version = "1", default-features = false }
 
 base64 = "0.22"
+chardetng = "0.1"
+encoding_rs = { version = "0.8", features = ["less-slow-gb-hanzi-encode"] }
 sha2 = "0.10"
 zip = { version = "9.9", default-features = false }
 multipart_ng = { version = "0.18.2", default-features = false, features = ["server"] }

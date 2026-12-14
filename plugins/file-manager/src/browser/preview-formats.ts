@@ -1,4 +1,4 @@
-import type { TextEncoding } from './text-encoding.js';
+import type { ReadTextOptions } from '../shared/workspace-text-types.js';
 
 const MiB = 1024 * 1024;
 const textLimit = 16 * MiB;
@@ -55,7 +55,12 @@ const languages: Readonly<Record<string, string>> = {
 const gbExtensions = new Set(['gbk', 'gb2312', 'gb18030']);
 
 export type PreviewFormat =
-	| { kind: 'text' | 'markdown' | 'csv'; maxBytes: number; language: string; encodingHint?: TextEncoding }
+	| {
+			kind: 'text' | 'markdown' | 'csv';
+			maxBytes: number;
+			language: string;
+			encodingHint?: ReadTextOptions['fallback'];
+	  }
 	| { kind: 'image' | 'pdf'; maxBytes: number; mime: string }
 	| { kind: 'docx'; maxBytes: number }
 	| { kind: 'spreadsheet'; maxBytes: number; extension: 'xls' | 'xlsx' };

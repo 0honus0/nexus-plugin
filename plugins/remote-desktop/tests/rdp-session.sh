@@ -7,7 +7,7 @@ if [[ "$(ip -o link show | awk -F': ' '{print $2}')" != lo ]]; then
     echo 'Use a loopback-only network namespace' >&2
     exit 1
 fi
-ip link set lo up
+if [[ -z "$(ip -o link show up dev lo)" ]]; then ip link set lo up; fi
 export NEXUS_TEST_HOST="${NEXUS_TEST_HOST:-$PWD/../host/dist/nexus}"
 if [[ ! -x "$NEXUS_TEST_HOST" ]]; then
     echo 'Set NEXUS_TEST_HOST to the compiled native Nexus executable' >&2

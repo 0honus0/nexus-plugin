@@ -1,4 +1,5 @@
 import { computed, onScopeDispose, ref } from 'vue';
+import type { ScreenCheckpoint } from './terminal/terminal-checkpoint';
 import type { z } from 'zod';
 import type { PluginContextApi, PluginViewCloseEvent, PluginWsClientOptions } from 'nexus-terminal/browser';
 import { TerminalControlSchema } from '../shared/workspace-types';
@@ -44,6 +45,7 @@ export function useSessionTransport(
 	const canInput = computed(() => connected.value && !terminalClosed.value && rendered.value);
 	const latency = ref<{ clientMs: number; sshMs: number | null }>();
 	let snapshot: Output | undefined;
+	let paintedAttachment: string | undefined;
 	let remoteGeneration = 0;
 	const listeners = new Set<(message: Output) => void>();
 	let stream: ReturnType<typeof ctx.app.ws.connect> | undefined;
@@ -246,7 +248,23 @@ export function useSessionTransport(
 		},
 
 		ready(message: Output) {
-			if (snapshot === message) rendered.value = true;
+			if (snapshot !== message || message.type !== 'snapshot') return;
+			paintedAttachment = message.attachmentId;
+			// Drop the serialized screen after painting instead of pinning its scrollback per tab.
+			snapshot = undefined;
+			rendered.value = true;
+		},
+
+		checkpoint(screen: ScreenCheckpoint) {
+			if (
+				signal.aborted ||
+				!canInput.value ||
+				paintedAttachment !== screen.attachmentId ||
+				remoteGeneration !== screen.generation
+			)
+				return;
+			const payload = JSON.stringify(screen);
+			if (new TextEncoder().encode(payload).length <= 512 << 10) stream?.send(payload, false);
 		},
 
 		send(message: TerminalMessage) {

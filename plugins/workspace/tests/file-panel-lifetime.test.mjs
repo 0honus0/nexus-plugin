@@ -56,9 +56,10 @@ test('tab ownership survives panel remount while directory operations retain the
 	await fresh.change('/fixture', signal);
 	assert.equal(calls[1].url, 'sessions/tab/terminal-directory?expectedBinding=' + current);
 	files.value = undefined;
+	assert.equal(calls[1].signal.aborted, true);
+	assert.equal(next.terminalDirectory.value, undefined);
 	await nextTick();
 	assert.equal(next.opened.value, undefined);
-	assert.equal(calls[1].signal.aborted, true);
 	await assert.rejects(fresh.read(signal), { name: 'AbortError' });
 	remount.stop();
 });

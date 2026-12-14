@@ -1,10 +1,10 @@
 {
   "name": "@nexus-terminal/remote-tools",
-  "version": "0.0.2",
+  "version": "0.1.0",
   "type": "module",
   "description": "Run remote commands, manage archives and read server status",
   "peerDependencies": {
-    "nexus-terminal": ">=0.0.2"
+    "nexus-terminal": "~0.1.0"
   },
   "nexus": {
     "kind": "extension",
@@ -13,7 +13,7 @@
       "backend": "native/backend.so"
     },
     "dependsOn": {
-      "@nexus-terminal/ssh": "~0.0.2"
+      "@nexus-terminal/ssh": "~0.1.0"
     },
     "i18n": {
       "zh-CN": {

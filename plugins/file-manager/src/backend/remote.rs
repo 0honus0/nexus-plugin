@@ -64,6 +64,11 @@ pub struct Session {
     pub expires: u64,
 }
 
+pub struct Cursor {
+    pub id: String,
+    pub offset: usize,
+}
+
 pub enum Open {
     Ready(Session, Value),
     Trust(Value),
@@ -266,7 +271,19 @@ impl Session {
         close_handle(host, &self.handle)
     }
     pub fn attrs(&self, host: &dyn Host, p: &str) -> ResultValue {
-        let mut attrs = self.call(host, "sftp.stat", json!({"path":path(p)?}))?;
+        self.stat(host, p, false)
+    }
+
+    pub fn file_attrs(&self, host: &dyn Host, p: &str) -> ResultValue {
+        let attrs = self.stat(host, p, true)?;
+        if attrs["kind"] != "file" {
+            return Err(Problem(400, "WORKSPACE_NOT_A_FILE"));
+        }
+        Ok(attrs)
+    }
+
+    fn stat(&self, host: &dyn Host, p: &str, follow: bool) -> ResultValue {
+        let mut attrs = self.call(host, "sftp.stat", json!({"path":path(p)?,"follow":follow}))?;
         if attrs["path"] != p
             || !matches!(
                 attrs["kind"].as_str(),
@@ -380,27 +397,63 @@ impl Session {
         self.call(host, "sftp.remove", json!({"path":p,"recursive":recursive}))
             .map(|_| ())
     }
-    pub fn list_page(&self, host: &dyn Host, dir: &str, offset: usize) -> ResultValue {
-        let page = self.call(host, "sftp.list", json!({"path":dir,"offset":offset}))?;
-        let more = page["truncated"].as_bool().ok_or(FAILED)?;
-        if more && page["entries"].as_array().ok_or(FAILED)?.is_empty() {
-            return Err(FAILED);
+    pub fn close_listing(&self, host: &dyn Host, id: &str) {
+        let _ = self.call(host, "sftp.list.close", json!({"cursor":id}));
+    }
+
+    pub fn list_page(
+        &self,
+        host: &dyn Host,
+        dir: &str,
+        cursor: Option<Cursor>,
+    ) -> Result<(Value, Option<Cursor>), Problem> {
+        let mut cursor = match cursor {
+            Some(cursor) => cursor,
+            None => Cursor {
+                id: host.uuid()?,
+                offset: 0,
+            },
+        };
+        // Allocate the id before dispatch so a lost first reply is closable.
+        let (page, more) = self
+            .call(
+                host,
+                "sftp.list",
+                json!({"path":dir,"offset":cursor.offset,"cursor":cursor.id}),
+            )
+            .and_then(|page| {
+                let more = page["truncated"].as_bool().ok_or(FAILED)?;
+                let entries = page["entries"].as_array().ok_or(FAILED)?;
+                if more && entries.is_empty() {
+                    return Err(FAILED);
+                }
+                cursor.offset = cursor.offset.checked_add(entries.len()).ok_or(FAILED)?;
+                Ok((page, more))
+            })
+            .inspect_err(|_| self.close_listing(host, &cursor.id))?;
+        Ok((page, more.then_some(cursor)))
+    }
+
+    pub fn browser_directory(
+        &self,
+        host: &dyn Host,
+        dir: &str,
+        cursor: Option<Cursor>,
+    ) -> ResultValue {
+        let (page, next) = self.list_page(host, dir, cursor)?;
+        let mut result = browser_page(page, false).inspect_err(|_| {
+            if let Some(cursor) = &next {
+                self.close_listing(host, &cursor.id);
+            }
+        })?;
+        if let Some(cursor) = next {
+            result["cursor"] = Value::String(cursor.id);
         }
-        Ok(page)
+        Ok(result)
     }
     pub fn query(&self, host: &dyn Host, req: &Request, route: &[&str]) -> ResultValue {
         let p = path(req.query.get("path").ok_or(INVALID_FILE)?)?;
         let data = match route {
-            ["directory"] => {
-                let offset = req
-                    .query
-                    .get("offset")
-                    .map(|v| v.parse::<usize>())
-                    .transpose()
-                    .map_err(|_| INVALID_FILE)?
-                    .unwrap_or_default();
-                browser_page(self.list_page(host, p, offset)?, false)?
-            }
             ["files", "resolve"] => {
                 let resolved = self.resolved(host, p)?;
                 let mut entry = self.attrs(host, &resolved)?;

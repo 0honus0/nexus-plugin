@@ -2,10 +2,8 @@ import { shallowRef, type Ref } from 'vue';
 import type { PluginWindowApi } from 'nexus-terminal/browser';
 import type { FileManagerFile } from './file-document-types.js';
 import type { editor } from 'monaco-editor/editor/editor.api';
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex } from '@noble/hashes/utils.js';
 import type { PreviewFormat } from './preview-formats.js';
-import type { DecodedText, EncodingChoice, TextEncoding } from './text-encoding.js';
+import type { DecodedText, EncodingChoice, TextMetadata } from '../shared/workspace-text-types.js';
 
 const endings = /\r\n|\r|\n/gu;
 
@@ -13,39 +11,35 @@ export const lineEndings = { '\n': 'LF', '\r\n': 'CRLF', '\r': 'CR', mixed: 'Mix
 
 export type LineEnding = keyof typeof lineEndings;
 
-export interface TextDocument {
+export interface TextDocument extends TextMetadata {
 	original: string;
 	draft: string;
-	hash: string;
-	bom: boolean;
-	encoding: TextEncoding;
 	lineEnding: LineEnding;
 	originalLineEnding: LineEnding;
 	mixedLineEndings: readonly string[];
 }
 
-export function openText(decoded: DecodedText, bytes: ArrayBuffer): TextDocument {
-	const separators = decoded.text.match(endings) ?? [];
-	const first = separators[0];
-	const originalLineEnding = separators.some((separator) => separator !== first)
-		? 'mixed'
-		: first === '\r\n' || first === '\r'
-			? first
-			: '\n';
-	const text = decoded.text.replace(endings, '\n');
+function detectLineEnding(text: string): LineEnding {
+	if (!text.includes('\r')) return '\n';
+	if (!text.includes('\n')) return '\r';
+	return /\r(?!\n)|(?<!\r)\n/u.test(text) ? 'mixed' : '\r\n';
+}
+
+export function openText({ text, ...metadata }: DecodedText): TextDocument {
+	const originalLineEnding = detectLineEnding(text);
+	const draft = originalLineEnding === '\n' ? text : text.replace(/\r\n?/gu, '\n');
 	return {
-		original: text,
-		draft: text,
-		hash: bytesToHex(sha256(new Uint8Array(bytes))),
-		bom: decoded.bom,
-		encoding: decoded.encoding,
+		...metadata,
+		original: draft,
+		draft,
 		lineEnding: originalLineEnding,
 		originalLineEnding,
-		mixedLineEndings: originalLineEnding === 'mixed' ? separators : [],
+		mixedLineEndings: originalLineEnding === 'mixed' ? (text.match(endings) ?? []) : [],
 	};
 }
 
 export function applyLineEndings(draft: string, lineEnding: LineEnding, original: readonly string[]): string {
+	if (lineEnding === '\n') return draft;
 	if (lineEnding !== 'mixed') return draft.replaceAll('\n', lineEnding);
 	let index = 0;
 	return draft.replaceAll('\n', () => original[index++] ?? original[0] ?? '\n');
@@ -55,7 +49,7 @@ export class PreviewDocument {
 	id: string;
 	mode: 'preview' | 'edit' | 'split';
 	encodingChoice: EncodingChoice = 'auto';
-	bytes?: ArrayBuffer;
+	undecodedHash?: string;
 	text?: TextDocument;
 	editorViewState?: editor.ICodeEditorViewState;
 	saving = false;

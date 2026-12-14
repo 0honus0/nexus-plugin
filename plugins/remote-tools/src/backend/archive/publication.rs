@@ -6,6 +6,8 @@ use std::collections::{HashSet, VecDeque};
 #[derive(Default)]
 pub(super) struct Publication {
     pages: VecDeque<(String, usize)>,
+    // Continuations always precede child directories.
+    pub(super) cursor: Option<String>,
     members: Vec<Member>,
     seen: HashSet<String>,
     move_tree: HashSet<String>,
@@ -67,14 +69,19 @@ impl Task {
         let plan = &mut self.publication;
         let (relative, offset) = plan.pages.pop_front().ok_or(FAILED)?;
         let from = format!("{}{relative}", self.artifact);
+        if offset == 0 {
+            plan.cursor = Some(host.uuid()?);
+        }
         let result = call(
             host,
             "sftp.list",
-            json!({"handle":self.handle,"path":from,"offset":offset}),
+            json!({"handle":self.handle,"path":from,"offset":offset,"cursor":plan.cursor}),
         )?;
         let items = result["entries"].as_array().ok_or(FAILED)?;
         let truncated = result["truncated"].as_bool().ok_or(FAILED)?;
-        if truncated && items.is_empty() {
+        if !truncated {
+            plan.cursor = None;
+        } else if items.is_empty() {
             return Err(FAILED);
         }
         for item in items {

@@ -3,7 +3,19 @@
 	import { useI18n } from 'vue-i18n';
 	import { computed, onMounted, ref, shallowReactive, watch } from 'vue';
 	import { messages } from './messages.js';
-	import { Activity, Server, Terminal, Monitor, PanelsTopLeft, Search, Plus, Copy, Trash2 } from '@lucide/vue';
+	import {
+		Activity,
+		Server,
+		Terminal,
+		Monitor,
+		PanelsTopLeft,
+		Search,
+		Plus,
+		Copy,
+		Trash2,
+		ListChecks,
+		FileUp,
+	} from '@lucide/vue';
 	import { UiInput, UiButton, UiCard, UiEmptyState, UiDialog, UiLoadingTiles } from 'nexus-terminal/browser/ui';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
 	import { useCatalogFocus } from '../../../../shared/browser/catalog/catalog-focus.js';
@@ -13,6 +25,7 @@
 	import type { Connection } from '../shared/connection-types';
 	import { useConnections } from './connections-view.js';
 	import { connectionAddress, connectionEndpoint } from './connection-presentation';
+	import ConnectionBatch from './ConnectionBatch.vue';
 	import ConnectionEditor from './ConnectionEditor.vue';
 	import ConnectionTest from './ConnectionTest.vue';
 	import type { ConnectionTestInput } from '../shared/connection-http-types.js';
@@ -84,12 +97,10 @@
 			return { item, address, actionName, terms };
 		});
 	});
-	const groups = computed(() =>
-		groupConnections(
-			searchable.value.filter(({ terms }) => !query.value || terms.some((term) => term.includes(query.value))),
-			({ item }) => item.tags,
-		),
+	const filtered = computed(() =>
+		searchable.value.filter(({ terms }) => !query.value || terms.some((term) => term.includes(query.value))),
 	);
+	const groups = computed(() => groupConnections(filtered.value, ({ item }) => item.tags));
 
 	onMounted(() => {
 		if (!loaded.value) void refresh();
@@ -103,6 +114,13 @@
 	function edit(connection?: Connection, duplicate?: boolean) {
 		rememberOpener();
 		editor.value = { connection, duplicate };
+	}
+
+	const batch = ref<{ importing: boolean; items: Connection[] }>();
+
+	function openBatch(importing: boolean) {
+		rememberOpener();
+		batch.value = { importing, items: filtered.value.map(({ item }) => item) };
 	}
 
 	function confirmDelete(item: Connection) {
@@ -152,6 +170,27 @@
 				</div>
 			</div>
 			<div class="plugin-catalog__actions">
+				<UiButton
+					v-if="loaded"
+					appearance="soft"
+					icon-only
+					:aria-label="t('batch.import')"
+					:title="t('batch.import')"
+					@click="openBatch(true)"
+				>
+					<FileUp :size="18" aria-hidden="true" />
+				</UiButton>
+				<UiButton
+					v-if="loaded"
+					appearance="soft"
+					icon-only
+					:disabled="!filtered.length"
+					:aria-label="t('batch.title')"
+					:title="t('batch.title')"
+					@click="openBatch(false)"
+				>
+					<ListChecks :size="18" aria-hidden="true" />
+				</UiButton>
 				<UiButton
 					class="plugin-catalog__add"
 					tone="primary"
@@ -267,21 +306,28 @@
 				:icon="catalog.connections.length ? Search : Server"
 				:title="t(catalog.connections.length ? 'noResults' : 'empty')"
 			>
-				<UiButton
-					v-if="!catalog.connections.length"
-					tone="primary"
-					appearance="solid"
-					data-catalog-focus="add"
-					@click="edit()"
-				>
-					<template #leading><Plus :size="15" /></template>{{ t('add') }}
-				</UiButton>
+				<div v-if="!catalog.connections.length" class="connections-empty-actions">
+					<UiButton tone="primary" appearance="solid" data-catalog-focus="add" @click="edit()">
+						<template #leading><Plus :size="15" /></template>{{ t('add') }}
+					</UiButton>
+					<UiButton appearance="soft" @click="openBatch(true)">
+						<template #leading><FileUp :size="15" /></template>{{ t('batch.import') }}
+					</UiButton>
+				</div>
 				<UiButton v-else-if="query" appearance="soft" @click="clearSearch">
 					{{ t('clearSearch') }}
 				</UiButton>
 			</UiEmptyState>
 		</div>
 	</section>
+	<ConnectionBatch
+		v-if="batch"
+		:items="batch.items"
+		:importing="batch.importing"
+		:view="view"
+		@close="batch = undefined"
+		@close-auto-focus="onDialogCloseFocus"
+	/>
 	<ConnectionEditor
 		v-if="editor"
 		:key="editor.connection?.id ?? 'new'"

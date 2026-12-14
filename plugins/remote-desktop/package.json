@@ -1,11 +1,11 @@
 {
   "name": "@nexus-terminal/remote-desktop",
-  "version": "0.0.2",
+  "version": "0.1.0",
   "type": "module",
   "displayName": "Remote Desktop",
   "description": "RDP and VNC with native browser clients or a Guacamole gateway",
   "peerDependencies": {
-    "nexus-terminal": ">=0.0.2"
+    "nexus-terminal": "~0.1.0"
   },
   "nexus": {
     "kind": "application",
@@ -15,8 +15,8 @@
       "backend": "native/backend.so"
     },
     "dependsOn": {
-      "@nexus-terminal/connections": "~0.0.2",
-      "@nexus-terminal/credentials": "~0.0.2"
+      "@nexus-terminal/connections": "~0.1.0",
+      "@nexus-terminal/credentials": "~0.1.0"
     },
     "i18n": {
       "zh-CN": {

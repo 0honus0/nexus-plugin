@@ -112,6 +112,64 @@ class Release(unittest.TestCase):
             self.assertTrue(set(release.dependencies(package)) <= published, key)
             published.add(key)
 
+    def test_official_ranges_exclude_pre_go_host_and_legacy_providers(self):
+        packages = plugins()
+        release.plan(packages, load(ROOT / 'catalog.json'))
+        for key, package in packages.items():
+            host = package['peerDependencies']['nexus-terminal']
+            for previous in ('0.0.2', '1.1.0'):
+                self.assertFalse(release.compatible(previous, host), key)
+            optional = package['nexus'].get('optionalServices', {})
+            for dependency, required in (release.dependencies(package) | optional).items():
+                self.assertFalse(release.compatible('0.0.2', required), dependency)
+
+    def test_installed_sdk_matches_host_and_delivers_public_exports(self):
+        (self.root / 'package.json').write_bytes(host_manifest('0.0.2'))
+        sdk = self.root / 'sdk'
+        sdk.mkdir()
+        manifest = {'name': 'nexus-terminal', 'version': '0.0.2', 'exports': {}}
+        for name in ('browser', 'browser/ui'):
+            entry = {'types': './' + name + '.d.ts', 'import': './' + name + '.js'}
+            manifest['exports']['./' + name] = entry
+            for path in entry.values():
+                (sdk / path).parent.mkdir(exist_ok=True)
+                (sdk / path).write_text('export {};')
+
+        def check():
+            (sdk / 'package.json').write_bytes(encode(manifest))
+            release.check_host(self.packages, self.root, sdk)
+
+        check()
+        manifest['version'] = '0.0.1'
+        with self.assertRaisesRegex(ValueError, 'SDK'):
+            check()
+        manifest['version'] = '0.0.2'
+        ui = manifest['exports']['./browser/ui']
+        for target in ('./missing.d.ts', './../package.json', None):
+            ui['types'] = target
+            with self.assertRaisesRegex(ValueError, 'browser/ui types'):
+                check()
+        ui['types'] = './browser/ui.d.ts'
+        (sdk / 'browser.js').write_text('')
+        with self.assertRaisesRegex(ValueError, 'browser import'):
+            check()
+
+    def test_development_check_rejects_reusing_a_published_version(self):
+        plugin = self.root / 'plugin'
+        host = self.root / 'host'
+        host.mkdir()
+        (host / 'package.json').write_bytes(host_manifest('0.0.2'))
+        copy_scripts(plugin)
+        current = self.packages[self.provider]
+        write_plugin(plugin, current)
+        history = deepcopy(self.history)
+        release.index(history)[self.provider][0]['package']['version'] = current['version']
+        (plugin / 'catalog.json').write_bytes(encode(history))
+        result = subprocess.run([sys.executable, 'scripts/release.py', 'check'],
+                                cwd=plugin, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('published versions are immutable', result.stderr)
+
     def test_upgrade_preserves_published_history(self):
         previous = deepcopy(self.history)
         selected = release.plan(self.packages, self.history)
@@ -147,7 +205,11 @@ class Release(unittest.TestCase):
         updated = release.merge(self.history, release.assemble(selected, self.root))
         self.assertEqual(list(release.plan(self.packages, updated, 'fixture-consumer')), [self.consumer])
         self.assertEqual(release.plan(self.packages, updated, 'fixture-provider'), {})
-        release.index(updated)[self.provider][-1]['distributions'].pop()
+        targets = release.index(updated)[self.provider][-1]['distributions']
+        targets.append({'platform': {'os': 'windows'}})
+        with self.assertRaisesRegex(ValueError, 'publish compatible'):
+            release.plan(self.packages, updated, 'fixture-consumer')
+        del targets[1:]
         with self.assertRaisesRegex(ValueError, 'publish compatible'):
             release.plan(self.packages, updated, 'fixture-consumer')
         self.packages[self.provider]['version'] = '0.0.3'
@@ -157,6 +219,49 @@ class Release(unittest.TestCase):
                 package['nexus']['dependsOn'][self.provider] = '~0.0.2'
         with self.assertRaisesRegex(ValueError, 'publish compatible'):
             release.plan(self.packages, self.history, 'fixture-consumer')
+
+    def test_optional_services_are_not_release_prerequisites(self):
+        viewer = self.packages[self.viewer]
+        viewer['nexus']['optionalServices'] = {self.consumer: '~1.2.3'}
+        self.packages[self.consumer]['nexus']['optionalServices'] = {self.viewer: '~1.2.3'}
+        # Mutual optional services do not form a cycle in the dependency graph.
+        self.assertCountEqual(release.plan(self.packages, []), self.packages)
+        self.packages[self.consumer]['version'] = '2.0.0'
+        selected = release.plan(self.packages, self.history, 'fixture-viewer')
+        self.assertEqual(selected, {self.viewer: viewer})
+        self.assertEqual(release.plan(selected, []), selected)
+        bundles(self.root, selected)
+        item, = release.assemble(selected, self.root)
+        self.assertEqual(item['package'], viewer)
+        # Stripping a declaration from the directory alone leaves a mismatched archive.
+        altered = deepcopy(viewer)
+        del altered['nexus']['optionalServices']
+        archive = self.root / 'amd64' / release.filename(viewer, None)
+        with self.assertRaisesRegex(ValueError, 'inconsistent package contents'):
+            release.validate_archive(archive, altered, None)
+
+    def test_optional_services_require_valid_browser_contracts(self):
+        consumer = self.packages[self.consumer]
+        directory = write_plugin(self.root, consumer)
+        for invalid in (None, [], {self.consumer: '1.2.3'}, {self.provider: '1.2.3'}, {'bad': '1.2.3'},
+                        {self.viewer + '/private': '1.2.3'}, {self.viewer: '~1.2'}, {self.viewer: False}):
+            with self.subTest(optionalServices=invalid):
+                consumer['nexus']['optionalServices'] = invalid
+                (directory / 'package.json').write_bytes(encode(consumer))
+                with self.assertRaises(ValueError):
+                    plugins(directory.parent)
+        consumer['nexus']['optionalServices'] = {self.viewer: '~1.2.3'}
+        (directory / 'package.json').write_bytes(encode(consumer))
+        self.assertEqual(plugins(directory.parent)[self.consumer], consumer)
+        backend = self.packages[self.provider]
+        backend['nexus']['optionalServices'] = {self.viewer: '~1.2.3'}
+        write_plugin(self.root, backend)
+        with self.assertRaisesRegex(ValueError, 'optionalServices'):
+            plugins(directory.parent)
+        del backend['nexus']['optionalServices']
+        self.packages[self.viewer]['nexus']['optionalServices'] = {self.provider: '~1.2.3'}
+        with self.assertRaisesRegex(ValueError, 'no browser entry'):
+            release.order(self.packages)
 
     def test_version_checks(self):
         for value in ['01.0.0', '1.0', '1.2.3-dev', '1.2.3+meta', '1.0.9007199254740992']:
@@ -251,11 +356,14 @@ class Release(unittest.TestCase):
         root = deepcopy(self.packages[self.consumer])
         root['name'] = PREFIX + 'fixture-root'
         root['nexus']['dependsOn'] = {self.consumer: '~1.2.3'}
+        root['nexus']['optionalServices'] = {self.viewer: '~1.2.3'}
         self.packages[root['name']] = root
         selected = package_all.backend_packages(self.packages, ['fixture-root'], include_dependencies=True)
         self.assertEqual(set(selected), {root['name'], self.provider, self.consumer})
         self.assertTrue(all(set(p['nexus']['entry']) == {'backend'} for p in selected.values()))
         self.assertIn('frontend', root['nexus']['entry'])
+        self.assertNotIn('optionalServices', selected[root['name']]['nexus'])
+        self.assertIn('optionalServices', root['nexus'])
         explicit = package_all.backend_packages(self.packages, ['fixture-root'])
         self.assertEqual(set(explicit), {root['name']})
         with self.assertRaisesRegex(ValueError, 'missing native backend'):
@@ -264,6 +372,7 @@ class Release(unittest.TestCase):
     def test_browser_only_build_follows_sources_without_rust(self):
         copy_scripts(self.root)
         package = self.packages[self.viewer]
+        package['nexus']['optionalServices'] = {self.consumer: '~1.2.3'}
         directory = write_plugin(self.root, package)
         browser = directory / 'dist/browser'
         browser.mkdir(parents=True)

@@ -156,7 +156,8 @@
 			scrollBeyondLastLine: false,
 		});
 		instance.onDidChangeModelContent(() => {
-			const value = model?.getValue();
+			// The server already removed the file signature. Any leading U+FEFF is text.
+			const value = model?.getValue(undefined, true);
 			if (value !== undefined && value !== props.modelValue) emit('update:modelValue', value);
 		});
 		layout();
@@ -165,7 +166,7 @@
 	watch(
 		() => props.modelValue,
 		(value) => {
-			if (model && model.getValue() !== value) model.setValue(value);
+			if (model && model.getValue(undefined, true) !== value) model.setValue(value);
 		},
 	);
 	watch(

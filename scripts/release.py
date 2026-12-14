@@ -14,9 +14,10 @@ from plugin_sources import PLUGINS, PREFIX, ROOT, compatible, dependencies, load
 
 REPOSITORY = '0honus0/nexus-plugin'
 ARCHES = {'amd64': 62, 'arm64': 183}
+BROWSER_EXPORTS = ('./browser', './browser/ui')
 
 
-def check_host(packages, host):
+def check_host(packages, host, sdk=None):
     manifest = load(host / 'package.json')
     if manifest.get('name') != 'nexus-terminal':
         raise ValueError('Expected the nexus-terminal host package')
@@ -26,14 +27,35 @@ def check_host(packages, host):
     if not isinstance(build, str) or not build.strip():
         raise ValueError('Host is missing the browser SDK build:sdk script; check the selected host ref')
     exports = manifest.get('exports')
-    for name in ('./browser', './browser/ui'):
+    for name in BROWSER_EXPORTS:
         target = exports.get(name) if isinstance(exports, dict) else None
         if not isinstance(target, str) or not target.startswith('./') or not target[2:].strip():
             raise ValueError(f'Host is missing the browser SDK export {name}; check the selected host ref')
-    sdk = manifest['version']
     for key in order(packages):
-        if not compatible(sdk, packages[key]['peerDependencies']['nexus-terminal']):
-            raise ValueError(f'{key} is incompatible with host {sdk}')
+        peers = packages[key].get('peerDependencies')
+        required = peers.get('nexus-terminal') if isinstance(peers, dict) else None
+        if not required or not compatible(manifest['version'], required):
+            raise ValueError(f"{key} is incompatible with host {manifest['version']}")
+    if sdk is not None:
+        check_sdk(sdk, manifest['version'])
+
+
+def check_sdk(directory, expected):
+    # Check the installed package the plugin compiler sees, including links.
+    root = directory.resolve()
+    delivered = load(root / 'package.json')
+    if delivered.get('name') != 'nexus-terminal' or delivered.get('version') != expected:
+        raise ValueError(f'Expected the browser SDK for host {expected}')
+    exports = delivered.get('exports')
+    for name in BROWSER_EXPORTS:
+        entry = exports.get(name) if isinstance(exports, dict) else None
+        for kind in ('types', 'import'):
+            target = entry.get(kind) if isinstance(entry, dict) else None
+            if isinstance(target, str) and target.startswith('./'):
+                file = (root / target).resolve()
+                if file.is_relative_to(root) and file.is_file() and file.stat().st_size:
+                    continue
+            raise ValueError(f'Missing or invalid browser SDK {name} {kind}')
 
 
 def platform(arch):
@@ -48,7 +70,7 @@ def available(release, required):
         return False
     if 'backend' not in entries:
         return bool(entries.get('frontend')) and targets == [None]
-    return entries['backend'] == 'native/backend.so' and all(
+    return entries['backend'] == 'native/backend.so' and len(targets) == len(ARCHES) and all(
         targets.count(platform(arch)) == 1 for arch in ARCHES
     )
 
@@ -199,12 +221,13 @@ def main():
     parser.add_argument('--plugin', default='')
     parser.add_argument('--version', default='')
     parser.add_argument('--artifacts', type=Path)
+    parser.add_argument('--sdk', type=Path, help='Verify the installed browser SDK as well as the host manifest')
     args = parser.parse_args()
     packages = plugins()
-    check_host(packages, ROOT.parent / 'host')
+    check_host(packages, ROOT.parent / 'host', args.sdk)
     history = load(ROOT / 'catalog.json')
     if args.command == 'check':
-        index(history)
+        plan(packages, history)
         print(f'Validated {len(packages)} plugin manifests')
     else:
         chosen = plan(packages, history, args.plugin, args.version)

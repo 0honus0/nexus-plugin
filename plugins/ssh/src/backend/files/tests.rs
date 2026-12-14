@@ -202,19 +202,44 @@ async fn ordered_pages_and_search_do_not_follow_links() {
     )
     .await
     .unwrap();
-    let first = call(&session, "sftp.list", json!({"path":root}))
+    let mut files = Files::default();
+    let request = |id: &str, offset: u64| {
+        Request::parse_rpc(
+            "sftp.list",
+            json!({"path":root, "offset":offset,"cursor":id}),
+        )
+        .unwrap()
+    };
+    let first = listing::page(&session, request("one", 0), &mut files.listings)
         .await
         .unwrap();
     assert_eq!(first["entries"].as_array().unwrap().len(), 1000);
     assert_eq!(first["entries"][0]["name"], "0000");
     assert!(first["entries"][0].get("uid").is_none());
     assert_eq!(first["truncated"], true);
-    let last = call(&session, "sftp.list", json!({"path":root,"offset":1000}))
+    fs::write(root.join("0000a"), []).unwrap();
+    let fresh = listing::page(&session, request("two", 0), &mut files.listings)
+        .await
+        .unwrap();
+    assert_eq!(fresh["entries"][1]["name"], "0000a");
+    assert_eq!(files.listings.len(), 2);
+    let last = listing::page(&session, request("one", 1000), &mut files.listings)
         .await
         .unwrap();
     assert_eq!(last["entries"][0]["name"], "1000");
     assert_eq!(last["entries"][1]["kind"], "link");
     assert_eq!(last["truncated"], false);
+    assert!(!files.listings.contains_key("one"));
+    assert_eq!(
+        listing::page(&session, request("two", 999), &mut files.listings).await,
+        Err(INVALID)
+    );
+    assert!(files.listings.is_empty());
+    listing::page(&session, request("three", 0), &mut files.listings)
+        .await
+        .unwrap();
+    files.close().await;
+    assert!(files.listings.is_empty());
     let matches = call(
         &session,
         "sftp.search",
@@ -328,7 +353,7 @@ async fn cancellation_interrupts_an_unanswered_packet() {
     let request = Request::parse(json!({"path":"/test"})).unwrap();
     let result = timeout(
         Duration::from_secs(2),
-        dispatch(&session, "sftp.stat", request, &host, &mut HashMap::new()),
+        dispatch(&session, "sftp.stat", request, &host, &mut Files::default()),
     )
     .await
     .unwrap();

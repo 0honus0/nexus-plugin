@@ -1,11 +1,11 @@
 {
   "name": "@nexus-terminal/passkey",
-  "version": "0.0.2",
+  "version": "0.1.0",
   "type": "module",
   "displayName": "Passkeys",
   "description": "Sign in with WebAuthn passkeys",
   "peerDependencies": {
-    "nexus-terminal": ">=0.0.2"
+    "nexus-terminal": "~0.1.0"
   },
   "nexus": {
     "kind": "application",

@@ -381,6 +381,7 @@ impl Session {
                 "\x1b[?1049l\x1b[?2004l\x1b[0m\r\n",
                 self.info.marked_for_suspend,
             );
+            self.output.restart();
             self.generation = self.generation.wrapping_add(1);
             self.send_snapshot = true;
             Ok(result(json!({"state":"reconnected"})))

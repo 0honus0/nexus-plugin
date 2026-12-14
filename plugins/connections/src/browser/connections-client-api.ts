@@ -32,6 +32,7 @@ import {
 } from '../shared/connection-types.js';
 import type { ConnectionTestResult } from '../shared/ssh-route-types.js';
 
+import type { BatchRow } from './connection-batch.js';
 import { credentialTarget } from './credential-target.js';
 import { acceptsCredential } from './credential-selection.js';
 import { connectionsKey } from './connections-view.js';
@@ -312,12 +313,69 @@ export class ConnectionsClient {
 		return saved && this.#summary(saved);
 	}
 
+	async saveBatch(
+		rows: readonly BatchRow[],
+		view: PluginViewApi,
+		signal: AbortSignal,
+		saved: (index: number) => void,
+	) {
+		const active = AbortSignal.any([this.#context.signal, view.signal, signal]);
+		active.throwIfAborted();
+		if (rows.some((row) => row.existing)) {
+			await this.refresh(active);
+			for (const { existing } of rows) {
+				if (existing && this.#profiles.value.get(existing.id)?.updatedAt !== existing.updatedAt)
+					throw new Error('CONNECTIONS_EDIT_CHANGED');
+			}
+		}
+		const created = new Map<number, string>();
+		// Import the direct targets before any rows referring to them. The
+		// only IDs eligible for a jump are those returned by this import.
+		const order = Array.from(rows.entries()).sort(([, a], [, b]) => Number(!!a.jumps) - Number(!!b.jumps));
+		try {
+			for (const [index, { input, existing, jumps }] of order) {
+				active.throwIfAborted();
+				const connection = jumps
+					? {
+							...input,
+							route: {
+								kind: 'jump' as const,
+								connectionIds: jumps.map((number) => {
+									const id = created.get(number);
+									if (!id) throw new Error('CONNECTIONS_JUMP_INVALID');
+									return id;
+								}),
+							},
+						}
+					: input;
+				const result = await this.save(connection, existing?.id, view, active, {
+					expectedUpdatedAt: existing?.updatedAt,
+					batch: true,
+				});
+				active.throwIfAborted();
+				if (!result) throw new Error('CONNECTIONS_OPERATION_FAILED');
+				created.set(index + 1, result.id);
+				saved(index);
+			}
+		} finally {
+			if (!this.#context.signal.aborted)
+				void this.refresh().catch((cause) => this.report(cause, undefined, false));
+		}
+		if (!active.aborted)
+			this.#context.app.log.report({
+				level: 'info',
+				code: 'CONNECTIONS_BATCH_SAVED',
+				params: { count: rows.length },
+				userVisible: true,
+			});
+	}
+
 	save(
 		connection: ConnectionInput,
 		id: string | undefined,
 		view?: PluginViewApi,
 		signal?: AbortSignal,
-		options?: Pick<ConnectionSaveInput, 'inlineCredential' | 'expectedUpdatedAt'>,
+		options?: Pick<ConnectionSaveInput, 'inlineCredential' | 'expectedUpdatedAt'> & { batch?: boolean },
 	) {
 		return this.#context.app.tasks.run(
 			async (activeSignal) => {
@@ -346,7 +404,8 @@ export class ConnectionsClient {
 							body: JSON.stringify({
 								connection,
 								requestId: pending?.id,
-								...options,
+								inlineCredential: options?.inlineCredential,
+								expectedUpdatedAt: options?.expectedUpdatedAt,
 							} satisfies ConnectionSaveInput),
 						},
 					);
@@ -383,6 +442,7 @@ export class ConnectionsClient {
 					else connections[index] = result;
 					this.#catalog.value = { ...catalog, connections };
 				}
+				if (options?.batch) return result;
 				void this.refresh().catch((cause) => this.report(cause, undefined, false));
 				// The inline commit publishes a separate credential revision. Do not
 				// send the caller back to the editor because of a stale snapshot.

@@ -1,0 +1,211 @@
+{
+  "samples": [
+    {
+      "encoding": "utf-8",
+      "text": "汉字 Café こんにちは 한국 😀\r\n",
+      "hex": "e6b189e5ad9720436166c3a920e38193e38293e381abe381a1e381af20ed959ceab5ad20f09f98800d0a"
+    },
+    {
+      "encoding": "utf-16le",
+      "text": "ABCD 中文 😀\r\n",
+      "hex": "410042004300440020002d4e876520003dd800de0d000a00"
+    },
+    {
+      "encoding": "utf-16be",
+      "text": "ABCD 中文 😀\r\n",
+      "hex": "004100420043004400204e2d65870020d83dde00000d000a"
+    },
+    {
+      "encoding": "gb18030",
+      "text": "简体中文 国标 𠀀 😀\r\n",
+      "hex": "bcf2cce5d6d0cec420b9fab1ea2095328236209439fc360d0a"
+    },
+    {
+      "encoding": "gbk",
+      "text": "简体中文 汉字 扩展镕\r\n",
+      "hex": "bcf2cce5d6d0cec420babad7d620c0a9d5b9e9460d0a"
+    },
+    {
+      "encoding": "big5",
+      "text": "繁體中文 臺灣 測試\r\n",
+      "hex": "c163c5e9a4a4a4e520bb4fc65720b4fab8d50d0a"
+    },
+    {
+      "encoding": "shift_jis",
+      "text": "日本語 カタカナ ひらがな ｶﾅ\r\n",
+      "hex": "93fa967b8cea20834a835e834a83692082d082e782aa82c820b6c50d0a"
+    },
+    {
+      "encoding": "euc-jp",
+      "text": "日本語 カタカナ ひらがな ｶﾅ\r\n",
+      "hex": "c6fccbdcb8ec20a5aba5bfa5aba5ca20a4d2a4e9a4aca4ca208eb68ec50d0a"
+    },
+    {
+      "encoding": "euc-kr",
+      "text": "안녕하세요 한글 테스트\r\n",
+      "hex": "bec8b3e7c7cfbcbcbfe420c7d1b1db20c5d7bdbac6ae0d0a"
+    },
+    {
+      "encoding": "iso-8859-1",
+      "text": "Café Noël Straße £\r\n",
+      "hex": "436166e9204e6feb6c2053747261df6520a30d0a"
+    },
+    {
+      "encoding": "iso-8859-15",
+      "text": "Café Noël Œuvre €\r\n",
+      "hex": "436166e9204e6feb6c20bc7576726520a40d0a"
+    },
+    {
+      "encoding": "windows-1252",
+      "text": "“Café” – 20 €\r\n",
+      "hex": "93436166e994209620323020800d0a"
+    },
+    {
+      "encoding": "iso-8859-2",
+      "text": "Zażółć gęślą jaźń\r\n",
+      "hex": "5a61bff3b3e62067eab66cb1206a61bcf10d0a"
+    },
+    {
+      "encoding": "windows-1250",
+      "text": "Příliš žluťoučký kůň €\r\n",
+      "hex": "50f8ed6c699a209e6c759d6f75e86bfd206bf9f220800d0a"
+    },
+    {
+      "encoding": "iso-8859-5",
+      "text": "Привет мир Ёж\r\n",
+      "hex": "bfe0d8d2d5e220dcd8e020a1d60d0a"
+    },
+    {
+      "encoding": "windows-1251",
+      "text": "Привет мир Ёж №\r\n",
+      "hex": "cff0e8e2e5f220ece8f020a8e620b90d0a"
+    },
+    {
+      "encoding": "koi8-r",
+      "text": "Привет мир Ёж\r\n",
+      "hex": "f0d2c9d7c5d420cdc9d220b3d60d0a"
+    },
+    {
+      "encoding": "koi8-u",
+      "text": "Привіт Україно Ґанок Є\r\n",
+      "hex": "f0d2c9d7a6d420f5cbd2c1a7cecf20bdc1cecfcb20b40d0a"
+    },
+    {
+      "encoding": "iso-8859-7",
+      "text": "Καλημέρα κόσμε\r\n",
+      "hex": "cae1ebe7ecddf1e120eafcf3ece50d0a"
+    },
+    {
+      "encoding": "windows-1253",
+      "text": "Ελληνικά Ελλάδα €\r\n",
+      "hex": "c5ebebe7ede9eadc20c5ebebdce4e120800d0a"
+    },
+    {
+      "encoding": "iso-8859-9",
+      "text": "İstanbul Şişli ığüşçö\r\n",
+      "hex": "dd7374616e62756c20de69fe6c6920fdf0fcfee7f60d0a"
+    },
+    {
+      "encoding": "windows-1254",
+      "text": "İstanbul Şişli ığüşçö €\r\n",
+      "hex": "dd7374616e62756c20de69fe6c6920fdf0fcfee7f620800d0a"
+    },
+    {
+      "encoding": "iso-8859-8",
+      "text": "שלום עולם\r\n",
+      "hex": "f9ece5ed20f2e5eced0d0a"
+    },
+    {
+      "encoding": "windows-1255",
+      "text": "שָׁלוֹם עולם ₪\r\n",
+      "hex": "f9c8d1ece5c9ed20f2e5eced20a40d0a"
+    },
+    {
+      "encoding": "iso-8859-6",
+      "text": "مرحبا بالعالم\r\n",
+      "hex": "e5d1cdc8c720c8c7e4d9c7e4e50d0a"
+    },
+    {
+      "encoding": "windows-1256",
+      "text": "مرحبا بالعالم پژوهش\r\n",
+      "hex": "e3d1cdc8c720c8c7e1dac7e1e320818ee6e5d40d0a"
+    },
+    {
+      "encoding": "iso-8859-4",
+      "text": "Ābele Ķīlis Žodis\r\n",
+      "hex": "c062656c6520d3ef6c697320ae6f6469730d0a"
+    },
+    {
+      "encoding": "iso-8859-13",
+      "text": "Ābele Ķīlis Žodis Ė\r\n",
+      "hex": "c262656c6520cdee6c697320de6f64697320cb0d0a"
+    },
+    {
+      "encoding": "windows-1257",
+      "text": "Ābele Ķīlis Žodis Ė €\r\n",
+      "hex": "c262656c6520cdee6c697320de6f64697320cb20800d0a"
+    },
+    {
+      "encoding": "windows-1258",
+      "text": "Tiếng Việt Đắk\r\n",
+      "hex": "5469eaec6e67205669eaf27420d0e3ec6b0d0a"
+    },
+    {
+      "encoding": "tis-620",
+      "text": "สวัสดี ภาษาไทย\r\n",
+      "hex": "cac7d1cab4d520c0d2c9d2e4b7c20d0a"
+    },
+    {
+      "encoding": "windows-874",
+      "text": "“สวัสดี” ภาษาไทย €\r\n",
+      "hex": "93cac7d1cab4d59420c0d2c9d2e4b7c220800d0a"
+    }
+  ],
+  "paragraphs": [
+    {
+      "encoding": "gbk",
+      "text": "今天早晨，窗外的雨停了。我们一起走到河边，看着远处的山峰慢慢从云雾中露出来。回家以后，我把这段经历写在了日记里。\r\n",
+      "hex": "bdf1ccecd4e7b3bfa3acb4b0cde2b5c4d3eacda3c1cba1a3ced2c3c7d2bbc6f0d7dfb5bdbad3b1dfa3acbfb4d7c5d4b6b4a6b5c4c9bdb7e5c2fdc2fdb4d3d4c6ceedd6d0c2b6b3f6c0b4a1a3bbd8bcd2d2d4baf3a3acced2b0d1d5e2b6cebeadc0fad0b4d4dac1cbc8d5bcc7c0efa1a30d0a"
+    },
+    {
+      "encoding": "gb18030",
+      "text": "今天早晨，窗外的雨停了。我们一起走到河边，看着远处的山峰慢慢从云雾中露出来。回家以后，我把这段经历写在了日记里。𠀀😀\r\n",
+      "hex": "bdf1ccecd4e7b3bfa3acb4b0cde2b5c4d3eacda3c1cba1a3ced2c3c7d2bbc6f0d7dfb5bdbad3b1dfa3acbfb4d7c5d4b6b4a6b5c4c9bdb7e5c2fdc2fdb4d3d4c6ceedd6d0c2b6b3f6c0b4a1a3bbd8bcd2d2d4baf3a3acced2b0d1d5e2b6cebeadc0fad0b4d4dac1cbc8d5bcc7c0efa1a3953282369439fc360d0a"
+    },
+    {
+      "encoding": "big5",
+      "text": "今天早晨，窗外的雨停了。我們一起走到河邊，看著遠處的山峰慢慢從雲霧中露出來。回家以後，我把這段經歷寫在了日記裡。\r\n",
+      "hex": "a4b5a4d1a6adb1e1a141b5a1a57eaabaab42b0b1a446a143a7daadcca440b05fa8aba8ecaa65c3e4a141acddb5dbbbb7b342aabaa473ae70ba43ba43b171b6b3c3faa4a4c553a558a8d3a143a65eae61a548abe1a141a7daa7e2b36fac71b867befabc67a662a446a4e9b04fb8cca1430d0a"
+    },
+    {
+      "encoding": "shift_jis",
+      "text": "今朝、窓の外の雨がやみました。私たちは一緒に川まで歩き、遠くの山が雲の中から少しずつ姿を現すのを見ました。帰宅してから、このことを日記に書きました。\r\n",
+      "hex": "8da192a98141918b82cc8a4f82cc894a82aa82e282dd82dc82b582bd81428e8482bd82bf82cd88ea8f8f82c990ec82dc82c595e082ab8141899382ad82cc8e5282aa895f82cc928682a982e78fad82b582b882c28e7082f08cbb82b782cc82f08ca982dc82b582bd81428b4191ee82b582c482a982e7814182b182cc82b182c682f093fa8b4c82c98f9182ab82dc82b582bd81420d0a"
+    },
+    {
+      "encoding": "euc-jp",
+      "text": "今朝、窓の外の雨がやみました。私たちは一緒に川まで歩き、遠くの山が雲の中から少しずつ姿を現すのを見ました。帰宅してから、このことを日記に書きました。\r\n",
+      "hex": "baa3c4aba1a2c1eba4ceb3b0a4ceb1aba4aca4e4a4dfa4dea4b7a4bfa1a3bbe4a4bfa4c1a4cfb0ecbdefa4cbc0eea4dea4c7cae2a4ada1a2b1f3a4afa4cebbb3a4acb1c0a4cec3e6a4aba4e9beafa4b7a4baa4c4bbd1a4f2b8bda4b9a4cea4f2b8aba4dea4b7a4bfa1a3b5a2c2f0a4b7a4c6a4aba4e9a1a2a4b3a4cea4b3a4c8a4f2c6fcb5ada4cbbdf1a4ada4dea4b7a4bfa1a30d0a"
+    },
+    {
+      "encoding": "euc-kr",
+      "text": "오늘 아침에 비가 그쳤습니다. 우리는 함께 강가로 걸어가서 멀리 있는 산이 구름 사이로 천천히 모습을 드러내는 것을 보았습니다. 집에 돌아와서 일기에 이 이야기를 적었습니다.\r\n",
+      "hex": "bfc0b4c320bec6c4a7bfa120baf1b0a120b1d7c3c6bdc0b4cfb4d92e20bfecb8aeb4c220c7d4b2b220b0adb0a1b7ce20b0c9beeeb0a1bcad20b8d6b8ae20c0d6b4c220bbeac0cc20b1b8b8a720bbe7c0ccb7ce20c3b5c3b5c8f720b8f0bdc0c0bb20b5e5b7afb3bbb4c220b0cdc0bb20bab8bed2bdc0b4cfb4d92e20c1fdbfa120b5b9bec6bfcdbcad20c0cfb1e2bfa120c0cc20c0ccbedfb1e2b8a620c0fbbefabdc0b4cfb4d92e0d0a"
+    },
+    {
+      "encoding": "windows-1252",
+      "text": "Le printemps est arrivé à Paris. Les élèves très curieux ont traversé la rivière à pied derrière la forêt. Le café coûte 3 € à côté du marché.\r\n",
+      "hex": "4c65207072696e74656d707320657374206172726976e920e02050617269732e204c657320e96ce8766573207472e8732063757269657578206f6e742074726176657273e9206c612072697669e8726520e02070696564206465727269e87265206c6120666f72ea742e204c6520636166e920636ffb74652033208020e02063f474e9206475206d61726368e92e0d0a"
+    },
+    {
+      "encoding": "tis-620",
+      "text": "สวัสดีตอนเช้า วันนี้ฝนหยุดตกแล้ว เราเดินไปที่แม่น้ำด้วยกันและมองเห็นภูเขาไกลออกไป\r\n",
+      "hex": "cac7d1cab4d5b5cdb9e0aae9d220c7d1b9b9d5e9bdb9cbc2d8b4b5a1e1c5e9c720e0c3d2e0b4d4b9e4bbb7d5e8e1c1e8b9e9d3b4e9c7c2a1d1b9e1c5d0c1cda7e0cbe7b9c0d9e0a2d2e4a1c5cdcda1e4bb0d0a"
+    },
+    {
+      "encoding": "windows-1251",
+      "text": "Доброе утро, сегодня наконец перестал идти дождь. Мы решили вместе прогуляться вдоль реки, а потом вернулись домой.\r\n",
+      "hex": "c4eee1f0eee520f3f2f0ee2c20f1e5e3eee4edff20ede0eaeeede5f620efe5f0e5f1f2e0eb20e8e4f2e820e4eee6e4fc2e20ccfb20f0e5f8e8ebe820e2ece5f1f2e520eff0eee3f3ebfff2fcf1ff20e2e4eeebfc20f0e5eae82c20e020efeef2eeec20e2e5f0edf3ebe8f1fc20e4eeeceee92e0d0a"
+    }
+  ]
+}

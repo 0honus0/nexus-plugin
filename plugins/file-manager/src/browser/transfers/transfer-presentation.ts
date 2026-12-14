@@ -56,7 +56,7 @@ export function transferPaths(task: TransferTask, { t, n }: FileManagerI18n) {
 /** Group a browser upload batch before selecting active/history, so completed members
  * still contribute to its denominator and the progress never resets mid-batch.
  */
-export function groupTransferTasks(tasks: TransferTask[]) {
+export function indexTransferTasks(tasks: TransferTask[]) {
 	const membersById = new Map<string, TransferTask[]>();
 	for (const task of tasks) {
 		if (task.replacedBy) continue;
@@ -65,7 +65,17 @@ export function groupTransferTasks(tasks: TransferTask[]) {
 		if (members) members.push(task);
 		else membersById.set(key, [task]);
 	}
-	const groups = [...membersById.values()]
+	const active: TransferTask[][] = [];
+	const history: TransferTask[][] = [];
+	for (const members of membersById.values()) {
+		const list = members.every((task) => isTransferFinished(task.state)) ? history : active;
+		list.push(members);
+	}
+	return { membersById, active, history };
+}
+
+export function groupTransferTasks(batches: TransferTask[][], order: 'createdAt' | 'updatedAt' = 'createdAt') {
+	return batches
 		.map((members) => {
 			if (members.length === 1) return members[0];
 			const live = members.filter((task) => !isTransferFinished(task.state));
@@ -100,6 +110,5 @@ export function groupTransferTasks(tasks: TransferTask[]) {
 				updatedAt: members.reduce((latest, task) => Math.max(latest, task.updatedAt), 0),
 			};
 		})
-		.sort((a, b) => b.createdAt - a.createdAt);
-	return { groups, membersById };
+		.sort((a, b) => b[order] - a[order] || b.createdAt - a.createdAt);
 }

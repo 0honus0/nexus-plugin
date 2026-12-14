@@ -133,7 +133,12 @@ impl Host for Fixture {
                     json!({"code":if self.missing_method {"METHOD_NOT_FOUND"}else{"SSH_FILE_NOT_FOUND"}})
                 }
             }
+            "sftp.list.close" => {
+                assert_eq!(req["cursor"], "local");
+                json!({})
+            }
             "sftp.list" => {
+                assert_eq!(req["cursor"], "local");
                 assert!(req.get("page").is_none());
                 let relative = path.strip_prefix(&format!("{STAGE}/members")).unwrap();
                 let items = self
@@ -438,6 +443,19 @@ fn paged_metadata_and_checkpoint_progress() {
         assert_eq!(host.count("sftp.rename"), 1);
         assert_eq!(host.count("sftp.list"), 1 + count.div_ceil(767) as usize);
     }
+}
+
+#[test]
+fn rejected_entry_closes_remaining_directory_pages() {
+    let mut host = Fixture::default();
+    let mut service = Service::default();
+    host.listings
+        .insert("".into(), vec![entry("../bad", "file"); 768]);
+    service.rpc(&host, "archive.start", extract()).unwrap();
+    assert_eq!(host.finish(&mut service), Err(UNSAFE));
+    assert_eq!(host.count("sftp.list"), 1);
+    assert_eq!(host.count("sftp.list.close"), 1);
+    assert_eq!(host.count("sftp.rename"), 0);
 }
 
 #[test]

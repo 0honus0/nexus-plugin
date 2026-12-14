@@ -26,7 +26,12 @@ import type { WorkspacePane } from '../../shared/workspace-layout-types';
 import { useWorkspaceCatalog } from '../catalog/workspace-catalog';
 
 export function usePresentation(context: () => PresentationContext, predictionEnabled: () => boolean) {
+	const files = useWorkspaceFileWindow();
 	const layout = useWorkspaceLayout({
+		get filesAvailable() {
+			return !!files.value;
+		},
+
 		get ctx() {
 			return context().ctx;
 		},
@@ -90,7 +95,6 @@ export function usePresentation(context: () => PresentationContext, predictionEn
 	const coarsePointer = useMediaQuery('(pointer: coarse)');
 	const touched = ref(false);
 	const keyboardAvailable = computed(() => compact.value || coarsePointer.value || touched.value);
-	const files = useWorkspaceFileWindow();
 
 	function hideSheets() {
 		for (const [id, value] of Object.entries(config.value.tools))
@@ -148,13 +152,14 @@ export function usePresentation(context: () => PresentationContext, predictionEn
 			['commands', Zap],
 			['status', Server],
 		] as const) {
+			if (!config.value.regions.includes(id)) continue;
 			if (id !== 'files' && !compact.value && !config.value.tools[id]) continue;
 			buttons.push({
 				id,
 				icon,
 				label: t(id === 'commands' ? 'tools.commands' : id),
 				active: visible(id),
-				disabled: disabled || (id === 'files' && !files.value),
+				disabled,
 
 				run: () => toggle(id),
 			});

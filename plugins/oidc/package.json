@@ -1,11 +1,11 @@
 {
   "name": "@nexus-terminal/oidc",
-  "version": "0.0.2",
+  "version": "0.1.0",
   "type": "module",
   "displayName": "OpenID Connect",
   "description": "Sign in with an OpenID Connect provider",
   "peerDependencies": {
-    "nexus-terminal": ">=0.0.2"
+    "nexus-terminal": "~0.1.0"
   },
   "nexus": {
     "kind": "application",

@@ -5,11 +5,11 @@
 	import { useI18n } from 'vue-i18n';
 	import ServerIdentityDialog from '../../../../shared/browser/connections/ServerIdentityDialog.vue';
 	import type { ConnectionTestInput } from '../shared/connection-http-types.js';
-	import type { ConnectionTestIssue } from '../shared/ssh-route-types.js';
+	import type { ConnectionTestIssue, ConnectionTestResult } from '../shared/ssh-route-types.js';
 	import { useConnections } from './connections-view.js';
 
 	const props = defineProps<{ request: ConnectionTestInput; view: PluginWindowApi }>();
-	const emit = defineEmits<{ close: [] }>();
+	const emit = defineEmits<{ close: []; result: [result: ConnectionTestResult] }>();
 	const client = useConnections();
 	const { t } = useI18n({ useScope: 'parent' });
 	const controller = new AbortController();
@@ -56,12 +56,15 @@
 				issue.value = result.issue;
 				return;
 			}
+			emit('result', result);
 			client.reportTest(props.request.connection, result, signal);
 			emit('close');
 		} catch (cause) {
 			if (signal.aborted) return;
 			const code = cause instanceof PluginHttpError ? cause.code : 'CONNECTIONS_OPERATION_FAILED';
-			client.reportTest(props.request.connection, { ok: false, issue: { stage: 'route', code } }, signal);
+			const result = { ok: false, issue: { stage: 'route', code } } as const;
+			emit('result', result);
+			client.reportTest(props.request.connection, result, signal);
 			emit('close');
 		} finally {
 			if (!signal.aborted) working.value = false;

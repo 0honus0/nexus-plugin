@@ -12,7 +12,7 @@ import { describeWorkspaceError } from '../../../../../shared/browser/workspace/
 import type { WorkspaceFilesState } from '../files/workspace-files-state';
 import { FileClient } from '../file-client';
 import { workspaceUuid } from '../workspace-uuid';
-import { groupTransferTasks } from './transfer-presentation';
+import { groupTransferTasks, indexTransferTasks } from './transfer-presentation';
 import { ArchiveDownloadTicketSchema, FolderUploadConflictsSchema } from '../../shared/workspace-transfer-http-types';
 import { FileSessionListSchema, sameFileSessionIdentity, type FileSessionInfo } from '../../shared/file-session-types';
 import { treeForm, treeManifest, type UploadTreeEntry } from '../files/transfer-tree';
@@ -40,17 +40,15 @@ interface UploadConflict {
 
 /** One store per Workspace window. Panel visibility and tab changes never own task lifetimes. */
 export class WorkspaceTransfers {
-	readonly tasks = ref<TransferTask[]>([]);
+	readonly #tasks = ref(new Map<string, TransferTask>());
+	readonly tasks = computed(() => [...this.#tasks.value.values()]);
 	readonly open = ref(false);
 	readonly focusedBatch = ref<string>();
 	readonly connected = ref(false);
 	readonly active = computed(() => this.tasks.value.filter((task) => !isTransferFinished(task.state)));
-	readonly grouped = computed(() => groupTransferTasks(this.tasks.value));
-	readonly history = computed(() =>
-		this.grouped.value.groups
-			.filter((task) => isTransferFinished(task.state))
-			.sort((a, b) => b.updatedAt - a.updatedAt),
-	);
+	readonly batches = computed(() => indexTransferTasks(this.tasks.value));
+	readonly activeGroups = computed(() => groupTransferTasks(this.batches.value.active));
+	readonly history = computed(() => groupTransferTasks(this.batches.value.history, 'updatedAt'));
 	readonly #lifetime = new AbortController();
 	readonly #signal: AbortSignal;
 	readonly #client: FileClient;
@@ -143,7 +141,7 @@ export class WorkspaceTransfers {
 	trackCut(task: TransferTask, generation: string) {
 		if (this.#signal.aborted || this.files.clipboard.value?.generation !== generation) return;
 		// A short move can finish over the socket before HTTP confirms acceptance.
-		const current = this.tasks.value.find((item) => item.id === task.id) ?? task;
+		const current = this.#tasks.value.get(task.id) ?? task;
 		if (current.state === 'completed') this.files.consumed(generation);
 		else if (!isTransferFinished(current.state)) this.#pendingCuts.set(task.id, generation);
 	}
@@ -158,55 +156,47 @@ export class WorkspaceTransfers {
 				if (value.more) return;
 				value.tasks = this.#snapshot;
 				this.#snapshot = [];
-				const incoming = new Set(value.tasks.map((task) => task.id));
+				const incoming = new Map(value.tasks.map((task) => [task.id, task]));
 				for (const id of this.#backendIds) if (!incoming.has(id)) this.#forget(id);
-				const local = this.tasks.value.filter(
-					(task) => !this.#backendIds.has(task.id) && !incoming.has(task.id),
-				);
+				for (const [id, task] of this.#tasks.value) {
+					if (!this.#backendIds.has(id) && !incoming.has(id)) incoming.set(id, task);
+				}
 				this.#backendIds.clear();
 				for (const task of value.tasks) this.#backendIds.add(task.id);
-				this.tasks.value = [...value.tasks, ...local];
+				this.#tasks.value = incoming;
 				if (this.#hasSnapshot || this.#needsDirectorySync) this.files.changed();
 				this.#hasSnapshot = true;
 				this.#needsDirectorySync = false;
 			} else {
-				if (value.tasks.length || value.progress.length || value.removed.length) {
-					const current = new Map(this.tasks.value.map((task) => [task.id, task]));
-					for (const id of value.removed) {
-						current.delete(id);
-						this.#backendIds.delete(id);
-						this.#forget(id);
+				const current = this.#tasks.value;
+				for (const id of value.removed) {
+					current.delete(id);
+					this.#backendIds.delete(id);
+					this.#forget(id);
+				}
+				for (const task of value.tasks) {
+					// The aborted body can reach the socket before the explicit cancel.
+					// Never mask a real size mismatch, a commit, or an unknown outcome.
+					if (
+						task.state === 'failed' &&
+						task.error?.code === 'WORKSPACE_UPLOAD_INTERRUPTED' &&
+						(current.get(task.id)?.state === 'canceled' ||
+							this.#uploadOutcomes.get(task.id)?.state === 'canceled' ||
+							this.#controllers.get(task.id)?.signal.aborted)
+					) {
+						task.state = 'canceled';
+						delete task.error;
 					}
-					for (const task of value.tasks) {
-						// The aborted body can reach the socket before the explicit cancel.
-						// Never mask a real size mismatch, a commit, or an unknown outcome.
-						if (
-							task.state === 'failed' &&
-							task.error?.code === 'WORKSPACE_UPLOAD_INTERRUPTED' &&
-							(current.get(task.id)?.state === 'canceled' ||
-								this.#uploadOutcomes.get(task.id)?.state === 'canceled' ||
-								this.#controllers.get(task.id)?.signal.aborted)
-						) {
-							task.state = 'canceled';
-							delete task.error;
-						}
-						this.#backendIds.add(task.id);
-						current.set(task.id, task);
-					}
-					for (const progress of value.progress) {
-						const task = current.get(progress.id);
-						if (task && this.#backendIds.has(progress.id)) {
-							const { fileProgress, ...update } = progress;
-							current.set(progress.id, {
-								...task,
-								...update,
-								fileProgress: fileProgress
-									? { ...task.fileProgress, ...fileProgress }
-									: task.fileProgress,
-							});
-						}
-					}
-					this.tasks.value = [...current.values()];
+					this.#backendIds.add(task.id);
+					current.set(task.id, task);
+				}
+				// Progress never changes membership or state. Update the reactive row
+				// in place so unrelated batches and history retain their identity.
+				for (const { fileProgress, ...update } of value.progress) {
+					const task = current.get(update.id);
+					if (!task || !this.#backendIds.has(update.id) || isTransferFinished(task.state)) continue;
+					Object.assign(task, update);
+					if (fileProgress) task.fileProgress = { ...task.fileProgress, ...fileProgress };
 				}
 				if (value.directorySessions.length) this.files.changed(value.directorySessions);
 			}
@@ -253,7 +243,7 @@ export class WorkspaceTransfers {
 			this.#retryFiles.set(id, { file, directory });
 			this.#controllers.set(id, controller);
 			const path = directory.replace(/\/$/, '') + '/' + file.name;
-			this.tasks.value.push({
+			this.#tasks.value.set(id, {
 				id,
 				batchId: batch.id,
 				kind: 'upload',
@@ -283,7 +273,7 @@ export class WorkspaceTransfers {
 	async #askUpload(id: string, label: string, path: string, batch: UploadBatch, signal: AbortSignal) {
 		signal.throwIfAborted();
 		if (batch.decision) return batch.decision;
-		const task = this.tasks.value.find((item) => item.id === id);
+		const task = this.#tasks.value.get(id);
 		if (task) task.state = 'conflict';
 		const { promise, resolve, reject } = Promise.withResolvers<UploadDecision>();
 		const prompt = { id, label, path, batch, resolve };
@@ -312,7 +302,7 @@ export class WorkspaceTransfers {
 	}
 
 	#settleUpload(id: string, outcome: UploadOutcome) {
-		const task = this.tasks.value.find((item) => item.id === id);
+		const task = this.#tasks.value.get(id);
 		this.#uploadOutcomes.delete(id);
 		if (!task || isTransferFinished(task.state)) return;
 		const { state, error } = outcome;
@@ -456,7 +446,7 @@ export class WorkspaceTransfers {
 		const batch: UploadBatch = { id: taskId, tree: true };
 		const remote = directory.replace(/\/$/u, '') + '/';
 		this.#controllers.set(taskId, controller);
-		this.tasks.value.push({
+		this.#tasks.value.set(taskId, {
 			id: taskId,
 			kind: 'upload',
 			state: 'queued',
@@ -494,7 +484,7 @@ export class WorkspaceTransfers {
 			}
 			signal.throwIfAborted();
 			const selected = entries.filter(({ path, file }) => !file || !skip.has(path));
-			const task = this.tasks.value.find(({ id }) => id === taskId);
+			const task = this.#tasks.value.get(taskId);
 			if (task) {
 				task.state = 'queued';
 				if (skip.size) Object.assign(task, this.#treeSelection(taskId, remote, selected));
@@ -606,9 +596,14 @@ export class WorkspaceTransfers {
 		if (this.#signal.aborted) return;
 		try {
 			const requested = new Set(tasks.map(({ id }) => id));
-			const pending = this.tasks.value.filter((task) => requested.has(task.id) && canCancelTransfer(task));
-			for (const task of pending) this.#controllers.get(task.id)?.abort();
-			await this.#cancelBackend(pending.map(({ id }) => id));
+			const pending: string[] = [];
+			for (const id of requested) {
+				const task = this.#tasks.value.get(id);
+				if (!task || !canCancelTransfer(task)) continue;
+				pending.push(id);
+				this.#controllers.get(id)?.abort();
+			}
+			await this.#cancelBackend(pending);
 		} catch (cause) {
 			this.#client.report(cause);
 		}
@@ -627,12 +622,12 @@ export class WorkspaceTransfers {
 			if (this.#signal.aborted) return;
 			// Server-owned history is removed by its delta/snapshot. Discard only captured local records.
 			const live = new Set(this.active.value.map((task) => task.batchId ?? task.id));
-			this.tasks.value = this.tasks.value.filter((task) => {
-				if (!local.has(task.id) || this.#backendIds.has(task.id) || live.has(task.batchId ?? task.id))
-					return true;
-				this.#forget(task.id);
-				return false;
-			});
+			for (const id of local) {
+				const task = this.#tasks.value.get(id);
+				if (!task || this.#backendIds.has(id) || live.has(task.batchId ?? id)) continue;
+				this.#forget(id);
+				this.#tasks.value.delete(id);
+			}
 		} catch (cause) {
 			this.#client.report(cause);
 		}

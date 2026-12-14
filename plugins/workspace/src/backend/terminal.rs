@@ -41,6 +41,15 @@ enum Message {
         data: String,
         generation: u32,
     },
+    #[serde(rename_all = "camelCase")]
+    Checkpoint {
+        attachment_id: String,
+        generation: u32,
+        offset: usize,
+        cols: u32,
+        rows: u32,
+        data: String,
+    },
     Resize {
         cols: u32,
         rows: u32,
@@ -119,7 +128,7 @@ impl Registry {
                 let Ok(data) = STANDARD.decode(string(&req["data"])) else {
                     return Ok(close(1008));
                 };
-                if data.len() > 65536 {
+                if data.len() > 512 << 10 {
                     return Ok(close(1009));
                 }
                 if req["binary"] == true {
@@ -128,8 +137,28 @@ impl Registry {
                 let Ok(message) = serde_json::from_slice::<Message>(&data) else {
                     return Ok(close(1008));
                 };
+                if data.len() > 65536 && !matches!(message, Message::Checkpoint { .. }) {
+                    return Ok(close(1009));
+                }
                 let active = s.info.terminal == Terminal::Running && !s.send_snapshot;
                 match message {
+                    Message::Checkpoint {
+                        attachment_id,
+                        generation,
+                        offset,
+                        cols,
+                        rows,
+                        data,
+                    } => {
+                        if active
+                            && generation == s.generation
+                            && attachment_id == s.info.attachment_id
+                            && (cols, rows) == (s.cols, s.rows)
+                        {
+                            s.output.checkpoint(offset, cols, rows, data);
+                        }
+                        Ok(json!({}))
+                    }
                     Message::Close => {
                         let id = s.info.id.clone();
                         self.release(host, &id);
@@ -177,6 +206,9 @@ impl Registry {
                             if active && !resize(host, &s.handle, &s.shell, cols, rows) {
                                 return Ok(s.write_failed(host, &mut self.dirty));
                             }
+                            if (cols, rows) != (s.cols, s.rows) {
+                                s.output.resized((s.cols, s.rows), cols, rows);
+                            }
                             s.cols = cols;
                             s.rows = rows;
                         }
@@ -192,12 +224,13 @@ impl Registry {
 impl Session {
     fn snapshot(&mut self) -> Value {
         self.send_snapshot = false;
-        frame(
-            json!({"type":"snapshot","attachmentId":self.info.attachment_id,
-            "data":self.output.replay(),"generation":self.generation,
-            "closed":self.info.terminal!=Terminal::Running,"lost":self.info.terminal==Terminal::Lost,
-            "cols":self.cols,"rows":self.rows}),
-        )
+        let mut snapshot = self.output.restore(self.cols, self.rows);
+        snapshot["type"] = json!("snapshot");
+        snapshot["attachmentId"] = json!(self.info.attachment_id);
+        snapshot["generation"] = json!(self.generation);
+        snapshot["closed"] = json!(self.info.terminal != Terminal::Running);
+        snapshot["lost"] = json!(self.info.terminal == Terminal::Lost);
+        frame(snapshot)
     }
 
     pub fn write_input(&self, host: &dyn Host, text: &str) -> bool {

@@ -10,7 +10,18 @@ import { SessionHistoryPageSchema, SessionListResponseSchema } from '../src/shar
 const snapshotAttachment = crypto.randomUUID();
 
 function snapshotFrame(generation, attachmentId = snapshotAttachment) {
-	return JSON.stringify({ type: 'snapshot', attachmentId, data: '', cols: 80, rows: 24, closed: false, generation });
+	return JSON.stringify({
+		type: 'snapshot',
+		attachmentId,
+		data: '',
+		offset: 0,
+		tail: [],
+		incomplete: false,
+		cols: 80,
+		rows: 24,
+		closed: false,
+		generation,
+	});
 }
 
 test('workspace accepts 64 sessions and 256 KiB UTF-8 history pages', () => {

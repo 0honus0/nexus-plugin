@@ -20,19 +20,28 @@ test('preview toolbar keeps the editor and protects drafts during mode changes, 
 	const { default: FilePreview } = await server.ssrLoadModule('/src/browser/FilePreview.vue');
 	const saveStarted = Promise.withResolvers();
 	const receipt = Promise.withResolvers();
-	const save = t.mock.fn((body, hash) => {
+	const save = t.mock.fn((body, { expectedHash: hash }) => {
 		saveStarted.resolve({ body, hash });
 		return receipt.promise;
 	});
+	const readText = t.mock.fn(async () => {
+		throw Object.assign(new Error(), { code: 'WORKSPACE_TEXT_INVALID' });
+	});
+	const source = new AbortController();
 	const tab = reactive(
 		new PreviewDocument(
-			{ name: 'draft.md', path: '/draft.md', source: { readOnly: false }, save },
+			{
+				name: 'draft.md',
+				path: '/draft.md',
+				source: { readOnly: false, signal: source.signal },
+				saveText: save,
+				readText,
+			},
 			previewFormat('draft.md'),
 		),
 	);
 	const original = 'Old\r\n';
-	tab.bytes = new TextEncoder().encode(original).buffer;
-	tab.text = openText({ text: original, encoding: 'utf-8', bom: false }, tab.bytes);
+	tab.text = openText({ text: original, encoding: 'utf-8', bom: false, size: 5, hash: 'a'.repeat(64) });
 	const notices = [];
 	const props = reactive({
 		tab,
@@ -95,7 +104,7 @@ test('preview toolbar keeps the editor and protects drafts during mode changes, 
 	preview.chooseEncoding('gbk');
 	assert.equal(preview.reloadPrompt.value, false);
 	tab.text.draft = 'Later\n';
-	receipt.resolve();
+	receipt.resolve({ hash: 'b'.repeat(64), size: 5, encoding: 'utf-8', bom: false });
 	await saving;
 	assert.equal(tab.text.original, 'New\n');
 	assert.equal(tab.text.draft, 'Later\n');
@@ -110,4 +119,99 @@ test('preview toolbar keeps the editor and protects drafts during mode changes, 
 	assert.equal(tab.text.draft, 'Later\n');
 	assert.equal(tab.encodingChoice, 'auto');
 	assert.equal(notices.at(-1), 'FILE_PREVIEW_DECODE_FAILED');
+
+	assert.equal(readText.mock.calls[0].arguments[0].expectedHash, 'b'.repeat(64));
+	readText.mock.mockImplementation(async () => {
+		throw Object.assign(new Error(), { code: 'WORKSPACE_CONFLICT' });
+	});
+	await preview.load('gbk', true);
+	assert.equal(notices.at(-1), 'FILE_PREVIEW_CONFLICT');
+	assert.equal(tab.text, current);
+	tab.text.encoding = 'gbk';
+	tab.text.draft = 'Later😀\n';
+	save.mock.mockImplementation(async () => {
+		throw Object.assign(new Error(), { code: 'WORKSPACE_TEXT_UNREPRESENTABLE' });
+	});
+	await preview.save();
+	assert.equal(notices.at(-1), 'FILE_PREVIEW_UNREPRESENTABLE');
+	assert.equal(tab.text.draft, 'Later😀\n');
+	assert.equal(tab.text.encoding, 'gbk');
+	assert.equal(tab.text.hash, 'b'.repeat(64));
+	preview.runFileAction('saveEncoding');
+	assert.equal(preview.saveEncodingOpen.value, true);
+	assert.equal(preview.saveEncoding.value, 'utf-8');
+	const saved = { encoding: 'utf-8', hash: 'c'.repeat(64), size: 11, bom: false };
+	save.mock.mockImplementation(async () => saved);
+	await preview.save(preview.saveEncoding.value);
+	assert.equal(save.mock.calls.at(-1).arguments[1].encoding, 'utf-8');
+	assert.equal(tab.text.encoding, 'utf-8');
+	assert.equal(tab.text.hash, saved.hash);
+	assert.equal(tab.encodingChoice, 'utf-8');
+	assert.equal(isDirty(tab), false);
+	await preview.save();
+	await preview.save('gbk');
+	assert.equal(save.mock.callCount(), 3);
+	tab.text.bom = true;
+	tab.text.draft += '1';
+	save.mock.mockImplementation(async (_, { encoding, bom }) => ({ ...saved, encoding, bom }));
+	await preview.save('utf-16be');
+	assert.equal(tab.text.bom, true);
+	assert.equal(tab.text.encoding, 'utf-16be');
+	tab.text.draft += '2';
+	await preview.save('gb18030');
+	assert.equal(tab.text.bom, false);
+	assert.equal(tab.text.encoding, 'gb18030');
+	tab.text.draft += '\ud800';
+	await preview.save();
+	assert.equal(save.mock.callCount(), 5);
+	assert.equal(notices.at(-1), 'FILE_PREVIEW_INVALID_CHARACTERS');
+	tab.text.draft = 'ok';
+	for (const [code, notice] of [
+		['WORKSPACE_CONFLICT', 'FILE_PREVIEW_CONFLICT'],
+		['WORKSPACE_PREVIEW_TOO_LARGE', 'FILE_PREVIEW_TOO_LARGE'],
+		['WORKSPACE_ATOMIC_SAVE_UNAVAILABLE', 'FILE_PREVIEW_ATOMIC_SAVE_UNAVAILABLE'],
+		['WORKSPACE_TRANSFER_SIZE_MISMATCH', 'FILE_PREVIEW_SAVE_FAILED'],
+		['WORKSPACE_TRANSFER_UNKNOWN', 'FILE_PREVIEW_SAVE_UNKNOWN'],
+		['WORKSPACE_OPERATION_FAILED', 'FILE_PREVIEW_SAVE_FAILED'],
+	]) {
+		save.mock.mockImplementation(async () => {
+			throw Object.assign(new Error(), { code });
+		});
+		await preview.save('utf-8');
+		assert.equal(notices.at(-1), notice);
+		assert.equal(tab.text.encoding, 'gb18030');
+		assert.equal(tab.text.draft, 'ok');
+		assert.equal(isDirty(tab), true);
+		assert.equal(tab.saving, false);
+	}
+
+	const { TextFileError } = await server.ssrLoadModule('/src/browser/files/text-stream.ts');
+	tab.text = undefined;
+	for (const [code, state] of [
+		['WORKSPACE_TEXT_BINARY', 'binary'],
+		['WORKSPACE_TEXT_INVALID', 'invalidText'],
+	]) {
+		readText.mock.mockImplementation(async () => {
+			throw new TextFileError(code, saved.hash);
+		});
+		await preview.load('auto');
+		assert.equal(preview.state.value, state);
+		assert.equal(tab.undecodedHash, saved.hash);
+	}
+	tab.format = previewFormat('draft.gbk');
+	readText.mock.mockImplementation(async () => ({ ...saved, encoding: 'gbk', text: '中文' }));
+	await preview.load('gbk', true);
+	assert.equal(readText.mock.calls.at(-1).arguments[0].expectedHash, saved.hash);
+	assert.equal(readText.mock.calls.at(-1).arguments[0].fallback, 'gbk');
+	assert.equal(tab.text.draft, '中文');
+	assert.equal(tab.undecodedHash, undefined);
+
+	const delayed = Promise.withResolvers();
+	readText.mock.mockImplementation(async () => delayed.promise);
+	const pending = preview.load('utf-8', true);
+	source.abort();
+	delayed.resolve({ ...saved, text: 'stale' });
+	await pending;
+	assert.equal(tab.text.draft, '中文');
+	assert.equal(preview.state.value, 'ready');
 });

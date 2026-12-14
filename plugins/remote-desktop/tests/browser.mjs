@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import { chromium, expect } from '@playwright/test';
 import { applicationButton } from '../../../scripts/browser-fixtures.mjs';
+import { VncFixture } from './vnc-fixture.mjs';
 import manifest from '../package.json' with { type: 'json' };
 
 // Use only the freshly packaged catalog and local protocol fixtures. No external desktops.
@@ -30,66 +31,46 @@ const server = createServer((req, res) => {
 	res.setHeader('content-type', req.url.endsWith('.json') ? 'application/json' : 'application/octet-stream');
 	res.end(blobs[req.url]);
 });
-const vnc = tcp((socket) => {
-	let state = 0,
-		data = Buffer.alloc(0);
-	socket.on('error', () => {});
-	socket.write('RFB 003.008\n');
-	socket.on('data', (chunk) => {
-		if (state === 4) return;
-		data = Buffer.concat([data, chunk]);
-		if (state === 0 && data.length >= 12) {
-			if (data.subarray(0, 12).toString() !== 'RFB 003.008\n') return socket.destroy();
-			state++;
-			data = data.subarray(12);
-			socket.write(Buffer.from([1, 1]));
-		}
-		if (state === 1 && data.length >= 1) {
-			if (data[0] !== 1) return socket.destroy();
-			state++;
-			data = data.subarray(1);
-			socket.write(Buffer.alloc(4));
-		}
-		if (state === 2 && data.length >= 1) {
-			state++;
-			const name = 'VNC loopback';
-			const pixels = Buffer.from([
-				0,
-				64,
-				0,
-				48,
-				32,
-				24,
-				0,
-				1,
-				0,
-				255,
-				0,
-				255,
-				0,
-				255,
-				16,
-				8,
-				0,
-				0,
-				0,
-				0,
-				0,
-				0,
-				0,
-				name.length,
-			]);
-			socket.write(Buffer.concat([pixels, Buffer.from(name)]));
+const fixture = new VncFixture();
+const vnc = fixture.server;
+const guacdPort = process.env.NEXUS_TEST_GUACD_PORT;
 
-			data = data.subarray(1);
-		}
-		if (state === 3 && data.length >= 20) {
-			state++;
-			const hdr = Buffer.from([0, 0, 0, 1, 0, 0, 0, 0, 0, 64, 0, 48, 0, 0, 0, 0]);
-			socket.write(Buffer.concat([hdr, Buffer.alloc(64 * 48 * 4, Buffer.from([0x34, 0x63, 0xaa, 0]))]));
-		}
-	});
-});
+async function verifyInput(page, target, mode, socket) {
+	assert.ok(socket && !socket.isClosed());
+	const bounds = await target.boundingBox();
+	await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+	await page.keyboard.press('ArrowRight');
+	await expect
+		.poll(() => fixture.events.filter(([kind]) => kind === 'key'))
+		.toEqual([
+			['key', 1, 0xff53],
+			['key', 0, 0xff53],
+		]);
+	const pointer = fixture.events.filter(([kind]) => kind === 'pointer');
+	const press = pointer.findIndex(([, buttons]) => buttons === 1);
+	assert.ok(press >= 0 && pointer.slice(press + 1).some(([, buttons]) => buttons === 0));
+	assert.ok(Math.abs(pointer[press][2] - 32) <= 1 && Math.abs(pointer[press][3] - 24) <= 1);
+	const handle = page.locator('.remote-desktop-toolbar-handle');
+	if (await handle.count()) await handle.hover();
+	await page.getByRole('button', { name: 'Text clipboard', exact: true }).click();
+	const clipboard = page.getByRole('dialog', { name: 'Text clipboard' });
+	await clipboard.getByRole('textbox', { name: 'Local text' }).fill('local fixture');
+	await clipboard.getByRole('button', { name: 'Send to remote clipboard' }).click();
+	await expect.poll(() => fixture.events).toContainEqual(['text', 'local fixture']);
+	fixture.clipboard('remote fixture');
+	await expect(clipboard.getByRole('textbox', { name: 'Text from remote' })).toHaveValue('remote fixture');
+	await clipboard.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(clipboard).toHaveCount(0);
+	if (await handle.count()) await handle.hover();
+	await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+	await expect(target).toHaveCount(0);
+	await expect.poll(() => socket.isClosed()).toBe(true);
+	// A detached guacd worker may wait for its own idle timeout before
+	// closing the VNC socket. The browser WebSocket must already be closed.
+	await expect.poll(() => fixture.client.destroyed, { timeout: mode === 'guacd' ? 25000 : 5000 }).toBe(true);
+	console.log(mode + ' mouse, keyboard and bidirectional text clipboard verified');
+}
+
 const gateway = tcp((socket) => {
 	socket.on('error', () => {});
 	let data = '',
@@ -178,7 +159,7 @@ try {
 			PUBLIC_ORIGIN: '',
 			DATA_DIRECTORY: root,
 			NEXUS_GUACD_HOST: '127.0.0.1',
-			NEXUS_GUACD_PORT: String(gateway.address().port),
+			NEXUS_GUACD_PORT: guacdPort || String(gateway.address().port),
 		},
 	});
 	proc.stderr.resume();
@@ -194,6 +175,10 @@ try {
 	browser = await chromium.launch();
 	const page = await browser.newPage({ baseURL: origin, locale: 'en-US', viewport: { width: 1440, height: 900 } });
 	page.setDefaultTimeout(12000);
+	let desktopSocket;
+	page.on('websocket', (socket) => {
+		if (new URL(socket.url()).pathname.endsWith('/desktop')) desktopSocket = socket;
+	});
 
 	const plugin = (name) => '/api/plugins/' + encodeURIComponent('@nexus-terminal/' + name);
 
@@ -329,6 +314,7 @@ try {
 		),
 	);
 	console.log('Native noVNC framebuffer verified');
+	await verifyInput(page, page.locator('.remote-desktop-screen canvas').first(), 'noVNC', desktopSocket);
 	await page.reload();
 	await applicationButton(page, 'Remote Desktop').click();
 	await page.getByRole('button', { name: 'Guacd', exact: true }).click();
@@ -339,6 +325,7 @@ try {
 			document.querySelector('.remote-desktop-guacamole canvas'),
 	);
 	console.log('browser Guacamole connected');
+	if (guacdPort) await verifyInput(page, page.locator('.remote-desktop-guacamole'), 'guacd', desktopSocket);
 	await page.reload();
 	await applicationButton(page, 'Remote Desktop').click();
 	await page.getByRole('button', { name: 'Native', exact: true }).click();
@@ -356,7 +343,17 @@ try {
 	await edit.getByRole('button', { name: 'Cancel', exact: true }).click();
 	await expect(edit).toHaveCount(0);
 	await expect(missing).toBeVisible();
+
+	const requested = () =>
+		page.waitForRequest((req) =>
+			decodeURIComponent(new URL(req.url()).pathname).endsWith('/remote-desktop/sessions'),
+		);
+
+	const firstRequest = requested();
 	await page.locator('[data-protocol=rdp]').filter({ hasText: 'Local RDP' }).click();
+	const compact = (await firstRequest).postDataJSON().display;
+	assert.equal(compact.width, 320);
+	assert.equal(compact.dpi, 96);
 	const trust = page.getByRole('button', { name: 'Trust once', exact: true });
 	await expect(trust).toBeVisible();
 	const certificate = page.getByRole('dialog').filter({ has: trust });
@@ -364,7 +361,12 @@ try {
 	await expect(trust).toBeInViewport();
 	console.log('Compact credential repair cancellation and certificate actions verified');
 	await page.setViewportSize({ width: 1440, height: 900 });
+	const confirmed = requested();
 	await page.getByRole('button', { name: 'Trust once' }).click();
+	const expanded = (await confirmed).postDataJSON().display;
+	assert.ok(expanded.width > compact.width);
+	assert.equal(expanded.dpi, 96);
+	console.log('RDP follows the window size across certificate review');
 	if (fullSession) {
 		const screen = page.locator('.remote-desktop-viewport:not([data-setup]) canvas').first();
 		await screen.waitFor({ state: 'visible' });

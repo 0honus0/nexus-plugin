@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    remote::{dial, Open, Session},
+    remote::{dial, Cursor, Open, Session},
     stream::Download,
     transfer::Task,
     tree::Ticket,
@@ -28,10 +28,46 @@ fn reset_state(state: &Mutex<Option<State>>) -> bool {
     stopped && !state.is_poisoned() && !stream::worker_failed()
 }
 
+// Only these fields change while jobs run. Do not copy paths or build a
+// second JSON object per subscriber for every task in a large queue.
+const PHASE: [&str; 5] = ["state", "method", "fallback", "destination", "retryable"];
+const COUNTERS: [&str; 6] = [
+    "bytes",
+    "totalBytes",
+    "completedItems",
+    "totalItems",
+    "currentFile",
+    "speed",
+];
+
+#[derive(PartialEq)]
+struct Activity {
+    phase: [Value; PHASE.len()],
+    counters: [Value; COUNTERS.len()],
+}
+
+impl Activity {
+    fn read(task: &Task) -> Option<Self> {
+        (!task.done()).then(|| Self {
+            phase: PHASE.map(|key| task.view[key].clone()),
+            counters: COUNTERS.map(|key| task.view[key].clone()),
+        })
+    }
+
+    fn progress(&self, task: &Task) -> Value {
+        let mut update = json!({"id":task.id(), "updatedAt":task.view["updatedAt"]});
+        for (key, value) in COUNTERS.into_iter().zip(&self.counters) {
+            update[key] = value.clone();
+        }
+        update
+    }
+}
+
 #[derive(Default)]
 struct Observer {
     owner: String,
     snapshot: Option<HashSet<String>>,
+    active: HashMap<String, Activity>,
     tasks: HashSet<String>,
     removed: Vec<String>,
     directories: HashSet<String>,
@@ -40,10 +76,13 @@ struct Observer {
 #[derive(Default)]
 pub struct State {
     pub sessions: HashMap<String, Session>,
+    // HTTP clients can disappear before receiving or closing a page.
+    pub listings: HashMap<String, (String, u64)>,
     pub downloads: HashMap<String, Download>,
     pub json_streams: HashMap<String, stream::ChunkStream>,
     pub tickets: HashMap<String, Ticket>,
     pub tasks: VecDeque<Task>,
+    pub(super) job_search_end: usize,
     pub deferred: Vec<(String, String)>,
     pub(super) cleanup_unconfirmed: bool,
     observers: HashMap<String, Observer>,
@@ -96,6 +135,15 @@ impl State {
     pub fn tick(&mut self, host: &dyn Host) {
         let time = now();
         self.tickets.retain(|_, t| t.expires > time);
+        self.listings.retain(|cursor, (sid, expires)| {
+            if *expires > time {
+                return true;
+            }
+            if let Some(session) = self.sessions.get(sid) {
+                session.close_listing(host, cursor);
+            }
+            false
+        });
         self.json_streams.retain(|_, s| s.expires > time);
         for (sid, path) in std::mem::take(&mut self.deferred) {
             if let Some(s) = self.sessions.get(&sid) {
@@ -176,7 +224,10 @@ impl State {
                 .values_mut()
                 .filter(|o| o.owner == task.owner)
             {
-                o.tasks.insert(id.into());
+                // A pending snapshot entry will already contain this change.
+                if !o.snapshot.as_ref().is_some_and(|page| page.contains(id)) {
+                    o.tasks.insert(id.into());
+                }
             }
         }
     }
@@ -190,6 +241,7 @@ impl State {
                 if let Some(snapshot) = &mut o.snapshot {
                     snapshot.remove(task.id());
                 }
+                o.active.remove(task.id());
                 o.tasks.remove(task.id());
                 o.removed.push(task.id().into());
             }
@@ -214,6 +266,7 @@ impl State {
                 self.cleanup_unconfirmed |= self.cancel(host, &session.owner, &id, false).is_err();
             }
             self.tickets.retain(|_, t| t.session_id != id);
+            self.listings.retain(|_, (sid, _)| sid != id);
             self.downloads.retain(|_, d| d.session.id != id);
             self.cleanup_unconfirmed |= !session.close(host);
         }
@@ -232,6 +285,9 @@ impl State {
             })
             && !(req.method == "PUT" && req.path.ends_with("/file"))
         {
+            if req.method == "PUT" && req.path.ends_with("/text") {
+                return Err(INVALID_FILE);
+            }
             stream::json_input(host, &mut req)?;
         }
         let result = self.route(host, req)?;
@@ -280,8 +336,13 @@ impl State {
             (method, ["", "sessions", id, tail @ ..]) => {
                 let session = self.session(id, owner)?.clone();
                 match (method, tail) {
+                    ("GET" | "DELETE", ["directory"]) => self.directory(host, &session, &req),
                     ("GET" | "HEAD", ["file"]) => self.download(host, &session, &req),
-                    ("PUT", ["file"]) => self.upload(host, &session, &req),
+                    ("PUT", ["file"]) => self.upload(host, &session, &req, None),
+                    ("GET", ["text"]) => self.read_text(host, &session, &req),
+                    ("PUT", ["text"]) => {
+                        self.upload(host, &session, &req, Some(text_file::Save::parse(&req)?))
+                    }
                     ("POST", ["files", "upload-tree", "preview"]) => {
                         tree::preview(host, &session, req.body)
                     }
@@ -312,6 +373,66 @@ impl State {
         }
     }
 
+    fn directory(&mut self, host: &dyn Host, session: &Session, req: &Request) -> ResultValue {
+        let cursor = req.query.get("cursor");
+        let closing = req.method == "DELETE";
+        if let Some(id) = cursor {
+            if self
+                .listings
+                .get(id)
+                .is_none_or(|(sid, _)| sid != &session.id)
+            {
+                return if closing {
+                    Ok(empty_reply())
+                } else {
+                    Err(INVALID_FILE)
+                };
+            }
+            self.listings.remove(id);
+            if closing {
+                session.close_listing(host, id);
+                return Ok(empty_reply());
+            }
+        } else if closing {
+            return Err(INVALID_FILE);
+        }
+        let query = || {
+            let dir = path(req.query.get("path").ok_or(INVALID_FILE)?)?;
+            let offset = req
+                .query
+                .get("offset")
+                .map(|s| s.parse::<usize>())
+                .transpose()
+                .map_err(|_| INVALID_FILE)?
+                .unwrap_or_default();
+            if cursor.is_some() != (offset > 0) {
+                return Err(INVALID_FILE);
+            }
+            Ok((
+                dir,
+                cursor.map(|id| Cursor {
+                    id: id.clone(),
+                    offset,
+                }),
+            ))
+        };
+        let (dir, next) = query().inspect_err(|_| {
+            if let Some(id) = cursor {
+                session.close_listing(host, id);
+            }
+        })?;
+        let page = session.browser_directory(host, dir, next)?;
+        if let Some(id) = page["cursor"].as_str() {
+            if host.cancelled() {
+                session.close_listing(host, id);
+                return Err(FAILED);
+            }
+            self.listings
+                .insert(id.into(), (session.id.clone(), now() + 120000));
+        }
+        Ok(reply(200, page))
+    }
+
     pub fn ws(&mut self, host: &dyn Host, req: Value) -> ResultValue {
         let id = text(&req["id"])?;
         let owner = text(&req["session"])?;
@@ -325,8 +446,17 @@ impl State {
                     return Ok(json!({"close":1008}));
                 };
                 match event {
-                    "open" if session.socket.is_none() => {
+                    "open" => {
+                        // A reconnect can arrive before the old close event. Only the
+                        // holder of that attachment may replace a still active socket.
+                        let replaces = req["query"]["replaces"].as_str();
+                        if replaces.is_some_and(|value| valid_id(value).is_err())
+                            || (session.socket.is_some() && session.socket.as_deref() != replaces)
+                        {
+                            return Ok(json!({"close":1008}));
+                        }
                         session.socket = Some(id.into());
+                        return Ok(send(json!({"type":"attached","attachmentId":id})));
                     }
                     "close" if session.socket.as_deref() == Some(id) => {
                         if req["code"] == 1000 {
@@ -336,8 +466,7 @@ impl State {
                             session.expires = now() + 120000;
                         }
                     }
-                    // This socket only tracks attachment. Transfer events
-                    // use their own socket and keep the default poll rate.
+                    // This socket only tracks attachment.
                     "poll" if session.socket.as_deref() == Some(id) => {
                         return Ok(json!({"pollAfterMs":1000}));
                     }
@@ -377,7 +506,13 @@ impl State {
                     && o.directories.is_empty()
                     && o.removed.is_empty()
                 {
-                    return Ok(json!({}));
+                    // Keep watching for other windows. An active job uses
+                    // the host's low-latency backoff for progress and cancel.
+                    return Ok(if o.active.is_empty() {
+                        json!({"pollAfterMs":250})
+                    } else {
+                        json!({})
+                    });
                 }
                 // Changes queue separately so a busy transfer cannot keep
                 // earlier snapshot pages cycling ahead of the remaining IDs.
@@ -386,16 +521,42 @@ impl State {
                 // Leave room for Base64 and framing in the 4 MiB ABI call.
                 let mut budget = 2usize << 20;
                 let mut tasks = Vec::new();
-                for task in self.tasks.iter().filter(|t| t.owner == owner) {
-                    if !pending.contains(task.id()) {
+                let mut progress = Vec::new();
+                for task in &self.tasks {
+                    if pending.is_empty() {
+                        break;
+                    }
+                    if task.owner != owner || !pending.contains(task.id()) {
                         continue;
                     }
-                    let bytes = task.view.to_string().len() + 1;
-                    if bytes > budget && !tasks.is_empty() {
+                    let next = Activity::read(task);
+                    // A snapshot starts with an empty active map. Only
+                    // previously delivered jobs can use a progress patch.
+                    let patch = match (o.active.get(task.id()), &next) {
+                        (Some(last), Some(current)) if last == current => {
+                            pending.remove(task.id());
+                            continue;
+                        }
+                        (Some(last), Some(current)) if last.phase == current.phase => {
+                            Some(current.progress(task))
+                        }
+                        _ => None,
+                    };
+                    let bytes = patch.as_ref().unwrap_or(&task.view).to_string().len() + 1;
+                    if bytes > budget && (!tasks.is_empty() || !progress.is_empty()) {
                         break;
                     }
                     budget = budget.saturating_sub(bytes);
-                    tasks.push(&task.view);
+                    if let Some(update) = patch {
+                        progress.push(update);
+                    } else {
+                        tasks.push(&task.view);
+                    }
+                    if let Some(current) = next {
+                        o.active.insert(task.id().into(), current);
+                    } else {
+                        o.active.remove(task.id());
+                    }
                     pending.remove(task.id());
                 }
                 if snapshot {
@@ -414,8 +575,15 @@ impl State {
                 for id in &directories {
                     o.directories.remove(id);
                 }
+                if tasks.is_empty()
+                    && progress.is_empty()
+                    && removed.is_empty()
+                    && directories.is_empty()
+                {
+                    return Ok(json!({}));
+                }
                 return Ok(send(
-                    json!({"type":"changed","tasks":tasks,"progress":[],"removed":removed,"directorySessions":directories}),
+                    json!({"type":"changed","tasks":tasks,"progress":progress,"removed":removed,"directorySessions":directories}),
                 ));
             }
             _ => return Ok(json!({"close":1008})),

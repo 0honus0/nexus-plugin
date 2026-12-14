@@ -353,6 +353,13 @@ impl Task {
         // The publication result can be unknown even after SSH confirms
         // cleanup. Keep the latter independent until the task is discarded.
         self.cleanup_unconfirmed = true;
+        if let Some(cursor) = self.publication.cursor.take() {
+            let _ = call(
+                host,
+                "sftp.list.close",
+                json!({"handle":self.handle,"cursor":cursor}),
+            );
+        }
         let result = call(
             host,
             "archive.job.close",

@@ -24,6 +24,7 @@ pub(crate) struct Fixture {
     canceled: Cell<bool>,
     stopping: Cell<bool>,
     cancel_on_write: Cell<bool>,
+    cancel_on_read: Cell<bool>,
     dial_mode: Cell<&'static str>,
     stage_closes: Cell<u32>,
     candidate: Cell<Option<&'static str>>,
@@ -43,6 +44,8 @@ pub(crate) struct Fixture {
     lose_rename_reply: Cell<bool>,
     lose_stage_mkdir_reply: Cell<bool>,
     pub(crate) page_size: Cell<usize>,
+    listings: RefCell<BTreeMap<String, Vec<Value>>>,
+    lose_listing: Cell<bool>,
 }
 impl Host for Fixture {
     fn get(&self, _: &str) -> ResultValue {
@@ -269,20 +272,36 @@ impl Host for Fixture {
                     }
                 }
             }
+            "sftp.list.close" => {
+                self.listings.borrow_mut().remove(text(&args["cursor"])?);
+                json!({})
+            }
             "sftp.list" => {
-                let entries: Vec<_> = files
-                    .keys()
-                    .filter(|p| parent(p) == key)
-                    .map(|p| json!({"name":filename(p)}))
-                    .collect();
-                let offset = args["offset"].as_u64().unwrap_or_default() as usize;
+                let id = text(&args["cursor"])?;
+                let offset = args["offset"].as_u64().unwrap() as usize;
+                let entries: Vec<_> = if offset == 0 {
+                    files
+                        .keys()
+                        .filter(|p| parent(p) == key)
+                        .map(|p| json!({"name":filename(p)}))
+                        .collect()
+                } else {
+                    self.listings.borrow_mut().remove(id).unwrap()
+                };
                 let count = if self.page_size.get() == 0 {
                     entries.len()
                 } else {
                     self.page_size.get()
                 };
                 let end = (offset + count).min(entries.len());
-                json!({"path":path,"entries":entries[offset..end],"truncated":end<entries.len()})
+                let page = json!({"path":path,"entries":entries[offset..end],"truncated":end<entries.len()});
+                if end < entries.len() {
+                    self.listings.borrow_mut().insert(id.into(), entries);
+                }
+                if self.lose_listing.replace(false) {
+                    return Err(INTERNAL);
+                }
+                page
             }
             "sftp.symlink" => {
                 self.links
@@ -300,6 +319,9 @@ impl Host for Fixture {
                 Some(Some(file)) => json!({"kind":"file","path":path,"size":file.len(),"mode":420}),
             },
             "sftp.read" => {
+                if self.cancel_on_read.replace(false) {
+                    self.canceled.set(true);
+                }
                 let file = files[&key].as_ref().unwrap();
                 let off = args["offset"].as_u64().unwrap() as usize;
                 let n = args["length"].as_u64().unwrap() as usize;
@@ -629,6 +651,12 @@ fn dial_uses_the_authenticated_endpoint_and_releases_rejected_handles() {
     }
 }
 
+fn assert_attached(reply: Value, id: &str) {
+    let frame = text(&reply["frames"][0]["data"]).unwrap();
+    let payload: Value = serde_json::from_slice(&STANDARD.decode(frame).unwrap()).unwrap();
+    assert_eq!(payload, json!({"type":"attached","attachmentId":id}));
+}
+
 #[test]
 fn sessions_require_confirmation_and_are_bound_to_their_owner() {
     let h = Fixture::default();
@@ -645,10 +673,11 @@ fn sessions_require_confirmation_and_are_bound_to_their_owner() {
     );
     assert!(s.sessions.is_empty());
     let id = open(&h, &mut s);
-    let mut attach = json!({"event":"open","path":"/file-session","session":"other","id":"ws","query":{"sessionId":id}});
+    let socket = h.uuid().unwrap();
+    let mut attach = json!({"event":"open","path":"/file-session","session":"other","id":socket,"query":{"sessionId":id}});
     assert_eq!(s.ws(&h, attach.clone()).unwrap()["close"], 1008);
     attach["session"] = json!("tester");
-    assert_eq!(s.ws(&h, attach.clone()).unwrap(), json!({}));
+    assert_attached(s.ws(&h, attach.clone()).unwrap(), &socket);
     attach["event"] = json!("poll");
     assert_eq!(
         s.ws(&h, attach.clone()).unwrap(),
@@ -669,7 +698,7 @@ fn streamed_upload_range_edit_conflict_and_notification() {
     let ws =
         |event: &str| json!({"id":"monitor","session":"tester","path":"/transfers","event":event});
     s.ws(&h, ws("open")).unwrap();
-    assert_eq!(s.ws(&h, ws("poll")).unwrap(), json!({}));
+    assert_eq!(s.ws(&h, ws("poll")).unwrap(), json!({"pollAfterMs":250}));
     let mut put = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
     put.query = BTreeMap::from([("path".into(), "/file".into()), ("size".into(), "6".into())]);
     h.chunks
@@ -696,18 +725,55 @@ fn streamed_upload_range_edit_conflict_and_notification() {
         .stream(&h, json!({"event":"read","id":dl["stream"]}))
         .unwrap();
     assert_eq!(chunk, json!({"done":true,"data":STANDARD.encode("cde")}));
-    let mut edit = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
+    let mut edit = request("PUT", &format!("/sessions/{id}/text"), Value::Null);
     edit.query = BTreeMap::from([
         ("path".into(), "/file".into()),
         ("size".into(), "3".into()),
         ("expectedHash".into(), "0".repeat(64)),
-        ("overwrite".into(), "true".into()),
+        ("encoding".into(), "utf-8".into()),
+        ("bom".into(), "false".into()),
+        ("maxBytes".into(), "1024".into()),
     ]);
     edit.data = STANDARD.encode("xyz");
     assert_eq!(s.http(&h, edit), Err(CONFLICT));
     let files = h.files.borrow();
     assert_eq!(files.len(), 1);
     assert_eq!(files["priv/file"], Some(b"abcdef".to_vec()));
+}
+
+#[test]
+fn text_cancel_during_source_verification_only_releases_the_stage() {
+    use sha2::{Digest, Sha256};
+    let h = Fixture::default();
+    let mut s = State::default();
+    let id = open(&h, &mut s);
+    h.files
+        .borrow_mut()
+        .insert("priv/file".into(), Some(b"old".to_vec()));
+    let mut edit = request("PUT", &format!("/sessions/{id}/text"), Value::Null);
+    edit.query = BTreeMap::from([
+        ("path".into(), "/file".into()),
+        ("size".into(), "3".into()),
+        (
+            "expectedHash".into(),
+            format!("{:x}", Sha256::digest(b"old")),
+        ),
+        ("encoding".into(), "utf-16le".into()),
+        ("bom".into(), "true".into()),
+        ("maxBytes".into(), "1024".into()),
+    ]);
+    edit.data = STANDARD.encode("new");
+    h.cancel_on_read.set(true);
+    assert!(s.http(&h, edit).is_err());
+    assert!(h.canceled.get());
+    assert_eq!(h.renames.get(), 0);
+    assert_eq!(h.stage_closes.get(), 1);
+    assert_eq!(h.files.borrow().len(), 1);
+    assert_eq!(
+        h.files.borrow()["priv/file"].as_deref(),
+        Some(b"old".as_slice())
+    );
+    assert!(s.stop(&h));
 }
 
 fn tree_upload(id: &str) -> Request {
@@ -1309,6 +1375,112 @@ fn moved_files_are_retained_when_a_published_target_changes() {
 }
 
 #[test]
+fn job_fifo_survives_history_removal_and_new_records_between_steps() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let sid = open(&h, &mut s);
+    let record = |s: &mut State| {
+        let task =
+            transfer::Task::new(&h, &s.sessions[&sid], "download", &["/file".into()], "/").unwrap();
+        let id = task.id().to_owned();
+        s.enqueue(task).unwrap();
+        s.finish(&id, "completed", None);
+    };
+    for _ in 0..100 {
+        record(&mut s);
+    }
+    assert_eq!(s.job_search_end, 0);
+    assert!(!s.advance(&h));
+    let first = queue_move(&h, &mut s, "sftp");
+    record(&mut s);
+    let second = queue_move(&h, &mut s, "sftp");
+    assert_eq!(s.job_search_end, 3);
+    s.controls(&h, "tester", "DELETE", &["history"], &Value::Null)
+        .unwrap();
+    s.advance(&h);
+    assert_eq!(s.tasks[1].id(), first);
+    assert_ne!(s.tasks[1].view["state"], "queued");
+    assert_eq!(s.tasks[0].id(), second);
+    assert_eq!(s.tasks[0].view["state"], "queued");
+    assert_eq!(s.job_search_end, 2);
+    record(&mut s);
+    s.cancel(&h, "tester", &first, false).unwrap();
+    s.advance(&h);
+    assert_eq!(s.tasks[1].id(), second);
+    assert_ne!(s.tasks[1].view["state"], "queued");
+    s.cancel(&h, "tester", &second, false).unwrap();
+    assert!(!s.advance(&h));
+    assert_eq!(s.job_search_end, 0);
+}
+
+#[test]
+fn observers_receive_only_progress_until_metadata_changes_and_reconnect_independently() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let sid = open(&h, &mut s);
+    let event = |id: &str, event: &str| json!({"id":id,"session":"tester","path":"/transfers","event":event});
+    let frame = |s: &mut State, id: &str, kind: &str| {
+        let response = s.ws(&h, event(id, kind)).unwrap();
+        let bytes = STANDARD
+            .decode(response["frames"][0]["data"].as_str().unwrap())
+            .unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    assert_eq!(frame(&mut s, "first", "open")["tasks"], json!([]));
+    assert_eq!(
+        s.ws(&h, event("first", "poll")).unwrap(),
+        json!({"pollAfterMs":250})
+    );
+    let paths = (0..100)
+        .map(|i| format!("/selection/{i}"))
+        .collect::<Vec<_>>();
+    let mut task = transfer::Task::new(&h, &s.sessions[&sid], "download", &paths, "/").unwrap();
+    let id = task.id().to_owned();
+    task.progress(1, "file");
+    s.enqueue(task).unwrap();
+    let initial = frame(&mut s, "first", "poll");
+    assert_eq!(initial["tasks"][0]["paths"], json!(paths));
+    assert_eq!(s.ws(&h, event("first", "poll")).unwrap(), json!({}));
+    assert_eq!(frame(&mut s, "second", "open")["tasks"], initial["tasks"]);
+    s.notify(&id);
+    assert_eq!(s.ws(&h, event("first", "poll")).unwrap(), json!({}));
+    s.tasks[0].progress(2, "file");
+    s.notify(&id);
+    let delta = frame(&mut s, "first", "poll");
+    assert_eq!(delta["tasks"], json!([]));
+    assert_eq!(delta["progress"][0]["bytes"], 2);
+    assert_eq!(delta["progress"][0]["id"], id);
+    assert!(delta["progress"][0].get("paths").is_none());
+    assert!(delta.to_string().len() < initial.to_string().len() / 2);
+    s.tasks[0].view["method"] = json!("sftp");
+    s.notify(&id);
+    for window in ["first", "second"] {
+        let change = frame(&mut s, window, "poll");
+        assert_eq!(change["tasks"][0]["bytes"], 2);
+        assert_eq!(change["tasks"][0]["method"], "sftp");
+        assert_eq!(change["progress"], json!([]));
+    }
+    s.ws(&h, event("second", "close")).unwrap();
+    s.finish(&id, "canceled", None);
+    let result = frame(&mut s, "first", "poll");
+    assert_eq!(result["tasks"][0]["state"], "canceled");
+    assert_eq!(
+        s.ws(&h, event("first", "poll")).unwrap(),
+        json!({"pollAfterMs":250})
+    );
+    assert_eq!(frame(&mut s, "third", "open")["tasks"], result["tasks"]);
+    s.controls(&h, "tester", "DELETE", &["history"], &Value::Null)
+        .unwrap();
+    for window in ["first", "third"] {
+        assert_eq!(frame(&mut s, window, "poll")["removed"], json!([id]));
+        assert_eq!(
+            s.ws(&h, event(window, "poll")).unwrap(),
+            json!({"pollAfterMs":250})
+        );
+    }
+}
+
+#[test]
 fn large_batches_share_paths_and_stream_all_task_pages() {
     let h = Fixture::default();
     let mut s = State::default();
@@ -1350,7 +1522,13 @@ fn large_batches_share_paths_and_stream_all_task_pages() {
         assert_eq!(message["type"], "snapshot");
         if pages == 0 {
             // Updates to earlier pages arrive only after the last snapshot page.
-            s.notify(message["tasks"][0]["id"].as_str().unwrap());
+            let id = message["tasks"][0]["id"].as_str().unwrap();
+            s.tasks
+                .iter_mut()
+                .find(|t| t.id() == id)
+                .unwrap()
+                .progress(1, "file");
+            s.notify(id);
         }
         for task in message["tasks"].as_array().unwrap() {
             assert_eq!(task["pathCount"], 300);
@@ -1458,6 +1636,97 @@ fn local_move_only_uses_remote_copy_after_confirmed_rename_rejection() {
 }
 
 #[test]
+fn lost_abandoned_and_foreign_directory_pages() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let a = open(&h, &mut s);
+    let b = open(&h, &mut s);
+    h.page_size.set(1);
+    h.files.borrow_mut().extend([
+        ("priv/src/a".into(), Some(vec![1])),
+        ("priv/src/b".into(), Some(vec![2])),
+    ]);
+    let first = || {
+        let mut get = request("GET", &format!("/sessions/{a}/directory"), Value::Null);
+        get.query.insert("path".into(), "/src".into());
+        get
+    };
+    h.lose_listing.set(true);
+    assert!(s.http(&h, first()).is_err());
+    assert!(h.listings.borrow().is_empty());
+
+    let page = s.http(&h, first()).unwrap();
+    let id = text(&page["body"]["cursor"]).unwrap();
+    let mut foreign = request("DELETE", &format!("/sessions/{b}/directory"), Value::Null);
+    foreign.query.insert("cursor".into(), id.into());
+    s.http(&h, foreign).unwrap();
+    assert_eq!(h.listings.borrow().len(), 1);
+    s.listings.get_mut(id).unwrap().1 = 0;
+    s.tick(&h);
+    assert!(s.listings.is_empty());
+    assert!(h.listings.borrow().is_empty());
+}
+
+#[test]
+fn canceling_recursive_transfer_and_zip_closes_unread_pages() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let id = open(&h, &mut s);
+    h.page_size.set(1);
+    h.files.borrow_mut().extend([
+        ("priv/src".into(), None),
+        ("priv/src/a".into(), Some(vec![1; 512 << 10])),
+        ("priv/src/b".into(), Some(vec![2])),
+        ("priv/dst".into(), None),
+        ("priv/dst/src".into(), None),
+    ]);
+    let dir = format!("/sessions/{id}/files");
+    s.http(
+        &h,
+        request(
+            "POST",
+            &format!("{dir}/transfer"),
+            json!({"sourceSessionId":id,"destination":"/dst","paths":["/src"]}),
+        ),
+    )
+    .unwrap();
+    for _ in 0..6 {
+        if !h.listings.borrow().is_empty() {
+            break;
+        }
+        s.advance(&h);
+    }
+    assert_eq!(h.listings.borrow().len(), 1);
+    let task = s.tasks[0].id().to_owned();
+    s.cancel(&h, "tester", &task, false).unwrap();
+    assert!(h.listings.borrow().is_empty());
+
+    let ticket = s
+        .http(
+            &h,
+            request(
+                "POST",
+                &format!("{dir}/download-archive"),
+                json!({"paths":["/src"]}),
+            ),
+        )
+        .unwrap();
+    let download = s
+        .archive(
+            &h,
+            &s.sessions[&id].clone(),
+            text(&ticket["body"]["ticket"]).unwrap(),
+            false,
+        )
+        .unwrap();
+    let stream = &download["stream"];
+    s.stream(&h, json!({"event":"read","id":stream})).unwrap();
+    assert_eq!(h.listings.borrow().len(), 1);
+    s.stream(&h, json!({"event":"close","id":stream})).unwrap();
+    assert!(h.listings.borrow().is_empty());
+}
+
+#[test]
 fn paged_directory_and_recursive_move_include_last_page() {
     let h = Fixture::default();
     let mut s = State::default();
@@ -1474,12 +1743,23 @@ fn paged_directory_and_recursive_move_include_last_page() {
         ("priv/src/c".into(), Some(vec![3])),
         ("other/dst".into(), None),
     ]);
-    let mut get = request("GET", &format!("/sessions/{a}/directory"), Value::Null);
+    let url = format!("/sessions/{a}/directory");
+    let mut get = request("GET", &url, Value::Null);
+    get.query.insert("path".into(), "/src".into());
+    let first = s.http(&h, get).unwrap();
+    let cursor = text(&first["body"]["cursor"]).unwrap().to_owned();
+    let mut get = request("GET", &url, Value::Null);
     get.query = BTreeMap::from([
         ("path".into(), "/src".into()),
         ("offset".into(), "1".into()),
+        ("cursor".into(), cursor.clone()),
     ]);
     let result = s.http(&h, get).unwrap();
+    assert_eq!(result["body"]["cursor"], cursor);
+    let mut cancel = request("DELETE", &url, Value::Null);
+    cancel.query.insert("cursor".into(), cursor);
+    assert_eq!(s.http(&h, cancel).unwrap()["status"], 204);
+    assert!(h.listings.borrow().is_empty());
     assert_eq!(result["body"]["entries"][0]["name"], "b");
     assert!(result["body"]["entries"][0].get("extra").is_none());
     assert!(result["body"].get("internal").is_none());
@@ -1677,6 +1957,50 @@ fn archive_cancel_distinguishes_success_uncertainty_and_missing_tools() {
 }
 
 #[test]
+fn rapid_reattachment_requires_the_current_socket_and_ignores_late_closes() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let session = open(&h, &mut s);
+    let other = open(&h, &mut s);
+    let event = |name: &str, id: &str| json!({"id":id,"event":name,"session":"tester","path":"/file-session","code":1000,"query":{"sessionId":session}});
+    let mut current = h.uuid().unwrap();
+    assert_attached(s.ws(&h, event("open", &current)).unwrap(), &current);
+    let mut foreign = event("open", &h.uuid().unwrap());
+    foreign["query"]["sessionId"] = json!(other);
+    assert_attached(
+        s.ws(&h, foreign.clone()).unwrap(),
+        text(&foreign["id"]).unwrap(),
+    );
+    let rejected = json!({"close":1008});
+    for _ in 0..64 {
+        let next = h.uuid().unwrap();
+        let mut attach = event("open", &next);
+        assert_eq!(s.ws(&h, attach.clone()).unwrap(), rejected);
+        attach["query"]["replaces"] = foreign["id"].clone();
+        assert_eq!(s.ws(&h, attach.clone()).unwrap(), rejected);
+        attach["query"]["replaces"] = json!(current);
+        attach["session"] = json!("other");
+        assert_eq!(s.ws(&h, attach.clone()).unwrap(), rejected);
+        attach["session"] = json!("tester");
+        assert_attached(s.ws(&h, attach.clone()).unwrap(), &next);
+        attach["id"] = json!(h.uuid().unwrap());
+        assert_eq!(s.ws(&h, attach).unwrap(), rejected);
+        assert_eq!(s.ws(&h, event("poll", &current)).unwrap(), rejected);
+        assert_eq!(s.ws(&h, event("close", &current)).unwrap(), rejected);
+        assert_eq!(
+            s.ws(&h, event("poll", &next)).unwrap(),
+            json!({"pollAfterMs":1000})
+        );
+        assert_eq!(h.closed.get(), 0);
+        current = next;
+    }
+    s.ws(&h, event("close", &current)).unwrap();
+    assert_eq!(h.closed.get(), 1);
+    assert!(!s.sessions.contains_key(&session));
+    assert!(s.sessions.contains_key(&other));
+}
+
+#[test]
 fn sessions_allow_parallel_tabs_and_reconnect_for_two_minutes() {
     let h = Fixture::default();
     let mut s = State::default();
@@ -1685,21 +2009,25 @@ fn sessions_allow_parallel_tabs_and_reconnect_for_two_minutes() {
         last = open(&h, &mut s);
     }
     let event = |name: &str, id: &str| json!({"id":id,"event":name,"session":"tester","path":"/file-session","code":1006,"query":{"sessionId":last}});
-    s.ws(&h, event("open", "first")).unwrap();
+    let first = h.uuid().unwrap();
+    let second = h.uuid().unwrap();
+    assert_attached(s.ws(&h, event("open", &first)).unwrap(), &first);
     let start = now();
-    s.ws(&h, event("close", "first")).unwrap();
+    s.ws(&h, event("close", &first)).unwrap();
     assert!(s.sessions[&last].expires >= start + 120000);
-    assert_eq!(s.ws(&h, event("open", "second")).unwrap(), json!({}));
-    assert_eq!(s.sessions[&last].socket.as_deref(), Some("second"));
+    let mut attach = event("open", &second);
+    attach["query"]["replaces"] = json!(first);
+    assert_attached(s.ws(&h, attach).unwrap(), &second);
+    assert_eq!(s.sessions[&last].socket.as_deref(), Some(second.as_str()));
     assert_eq!(
-        s.ws(&h, event("poll", "first")).unwrap(),
+        s.ws(&h, event("poll", &first)).unwrap(),
         json!({"close":1008})
     );
     assert_eq!(
-        s.ws(&h, event("poll", "second")).unwrap(),
+        s.ws(&h, event("poll", &second)).unwrap(),
         json!({"pollAfterMs":1000})
     );
-    s.ws(&h, event("close", "second")).unwrap();
+    s.ws(&h, event("close", &second)).unwrap();
     s.sessions.get_mut(&last).unwrap().expires = now();
     s.tick(&h);
     assert!(!s.sessions.contains_key(&last));

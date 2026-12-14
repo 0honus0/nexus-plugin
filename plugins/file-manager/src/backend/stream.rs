@@ -1,7 +1,7 @@
 use super::*;
+use crate::text_file::{Save, TextStream};
 use crate::{remote::Session, runtime::State, transfer::Task, tree::Archive};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use sha2::{Digest, Sha256};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     fmt::Write as _,
@@ -187,6 +187,14 @@ pub struct Download {
     pub bytes: u64,
     pub expires: u64,
 }
+impl Download {
+    pub fn close_listings(&self, host: &dyn Host) {
+        if let Source::Archive(archive) = &self.source {
+            archive.close_listings(host, &self.session);
+        }
+    }
+}
+
 pub enum Source {
     File {
         path: String,
@@ -194,6 +202,7 @@ pub enum Source {
         length: u64,
     },
     Archive(Box<Archive>),
+    Text(Box<TextStream>),
 }
 
 fn range(header: &str, size: u64) -> Option<(u64, u64)> {
@@ -234,10 +243,7 @@ pub fn disposition(name: &str) -> String {
 impl State {
     pub fn download(&mut self, host: &dyn Host, session: &Session, req: &Request) -> ResultValue {
         let p = path(req.query.get("path").ok_or(INVALID_FILE)?)?;
-        let entry = session.call(host, "sftp.stat", json!({"path":p,"follow":true}))?;
-        if entry["kind"] != "file" {
-            return Err(Problem(400, "WORKSPACE_NOT_A_FILE"));
-        }
+        let entry = session.file_attrs(host, p)?;
         let size = entry["size"].as_u64().ok_or(FAILED)?;
         let mut headers = json!({"accept-ranges":"bytes","content-disposition":disposition(filename(p)),"content-type":"application/octet-stream"});
         let (status, start, length) = if let Some(header) = req
@@ -304,6 +310,7 @@ impl State {
             return Ok(json!({"done":true,"error":"WORKSPACE_TRANSFER_NOT_FOUND"}));
         };
         if req["event"] == "close" {
+            d.close_listings(host);
             if let Some(task) = d.task {
                 self.finish(&task, "canceled", None);
             }
@@ -328,6 +335,7 @@ impl State {
                 }
             }
             Source::Archive(archive) => archive.next(host, &d.session),
+            Source::Text(stream) => stream.next(host, &d.session),
         };
         match result.and_then(|(data, done)| {
             d.bytes = d
@@ -337,6 +345,7 @@ impl State {
             Ok((data, done))
         }) {
             Err(err) => {
+                d.close_listings(host);
                 if let Some(task) = d.task {
                     self.finish(&task, "failed", Some(&err));
                 }
@@ -362,7 +371,13 @@ impl State {
         }
     }
 
-    pub fn upload(&mut self, host: &dyn Host, s: &Session, req: &Request) -> ResultValue {
+    pub fn upload(
+        &mut self,
+        host: &dyn Host,
+        s: &Session,
+        req: &Request,
+        mut edit: Option<Save>,
+    ) -> ResultValue {
         let q = &req.query;
         let p = path(q.get("path").ok_or(INVALID_FILE)?)?;
         let size = |v: &String| {
@@ -377,34 +392,35 @@ impl State {
             return Err(SIZE_MISMATCH);
         }
         let total = declared.or(requested);
-        let overwrite = match q.get("overwrite").map(String::as_str) {
-            Some("true") => true,
-            None | Some("false") => false,
-            _ => return Err(INVALID_FILE),
-        };
-        let expected = q.get("expectedHash");
-        if let Some(hash) = expected {
-            if !overwrite
-                || total.is_none()
-                || hash.len() != 64
-                || !hash
-                    .bytes()
-                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-            {
-                return Err(INVALID_FILE);
-            }
+        if edit.is_none()
+            && q.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "path" | "size" | "overwrite" | "conflict" | "taskId" | "batchId"
+                )
+            })
+        {
+            return Err(INVALID_FILE);
         }
+        let overwrite = edit.is_some()
+            || match q.get("overwrite").map(String::as_str) {
+                Some("true") => true,
+                None | Some("false") => false,
+                _ => return Err(INVALID_FILE),
+            };
         let prompt = q.get("conflict").is_some_and(|v| v == "prompt");
         if q.contains_key("conflict")
             && (!prompt
                 || !q.contains_key("taskId")
                 || !q.contains_key("batchId")
-                || expected.is_some())
+                || edit.is_some())
         {
             return Err(INVALID_FILE);
         }
         let mut task = Task::new(host, s, "upload", &[p.into()], parent(p))?;
-        task.view["totalBytes"] = json!(total);
+        if edit.is_none() {
+            task.view["totalBytes"] = json!(total);
+        }
         for (field, key) in [("taskId", "id"), ("batchId", "batchId")] {
             if let Some(v) = q.get(field) {
                 valid_id(v)?;
@@ -432,19 +448,27 @@ impl State {
         } else {
             self.enqueue(task)?;
         }
-        let mut attempted = false;
-        let result = upload_one(host, s, p, req, &destination, total, &mut attempted);
-        if attempted && result.is_err() {
-            self.cleanup_upload(host, s, destination);
+        let mut stage = Stage {
+            path: destination,
+            attempted: false,
+            bytes: 0,
+            overwrite,
+        };
+        let result = stage.upload(host, s, p, req, total, edit.as_mut());
+        if stage.attempted && result.is_err() {
+            self.cleanup_upload(host, s, stage.path);
         }
         match result {
             Ok(bytes) => {
                 if let Some(task) = self.tasks.iter_mut().find(|t| t.id() == id) {
+                    if edit.is_some() {
+                        task.view["totalBytes"] = json!(bytes);
+                    }
                     task.progress(bytes, filename(p));
                 }
                 self.finish(&id, "completed", None);
                 self.changed(s);
-                Ok(empty_reply())
+                Ok(edit.map_or_else(empty_reply, |save| save.response(bytes)))
             }
             Err(e) => {
                 if prompt && !overwrite && e == EXISTS {
@@ -466,78 +490,90 @@ pub fn check_staged(host: &dyn Host, s: &Session, path: &str, expected: u64) -> 
     Ok(attrs)
 }
 
-fn upload_one(
-    host: &dyn Host,
-    s: &Session,
-    p: &str,
-    req: &Request,
-    tmp: &str,
-    total: Option<u64>,
-    attempted: &mut bool,
-) -> Result<u64, Problem> {
-    let overwrite = req.query.get("overwrite").is_some_and(|s| s == "true");
-    let expected = req.query.get("expectedHash");
-    if !overwrite && s.optional(host, p)?.is_some() {
-        return Err(EXISTS);
-    }
-    let mut reader = Upload::new(host, req)?;
+struct Stage {
+    path: String,
+    attempted: bool,
+    bytes: u64,
+    overwrite: bool,
+}
 
-    let mut buf = vec![0; CHUNK as usize];
-    let mut offset = 0u64;
-    loop {
-        let count = reader.read(&mut buf).map_err(|_| SIZE_MISMATCH)?;
-        let next = offset.checked_add(count as u64).ok_or(SIZE_MISMATCH)?;
-        if total.is_some_and(|n| next > n) {
-            return Err(SIZE_MISMATCH);
+impl Stage {
+    fn upload(
+        &mut self,
+        host: &dyn Host,
+        s: &Session,
+        p: &str,
+        req: &Request,
+        total: Option<u64>,
+        mut edit: Option<&mut Save>,
+    ) -> Result<u64, Problem> {
+        if !self.overwrite && s.optional(host, p)?.is_some() {
+            return Err(EXISTS);
         }
-        if count != 0 || offset == 0 {
-            // SSH records the exclusive create before writing the first byte.
-            let write = s.write(host, tmp, offset, &buf[..count], true);
-            *attempted = offset != 0 || write != Err(EXISTS);
-            write?;
+        let mut reader = Upload::new(host, req)?;
+        let mut buf = vec![
+            0;
+            if edit.is_some() {
+                64 * 1024
+            } else {
+                CHUNK as usize
+            }
+        ];
+        let mut encoded = Vec::new();
+        let mut received = 0u64;
+        loop {
+            if host.cancelled() {
+                return Err(FAILED);
+            }
+            let count = reader.read(&mut buf).map_err(|_| SIZE_MISMATCH)?;
+            received = received.checked_add(count as u64).ok_or(SIZE_MISMATCH)?;
+            if total.is_some_and(|n| received > n || count == 0 && received != n) {
+                return Err(SIZE_MISMATCH);
+            }
+            let bytes = if let Some(save) = edit.as_deref_mut() {
+                save.encode(&buf[..count], self.bytes, &mut encoded)?;
+                encoded.as_slice()
+            } else {
+                &buf[..count]
+            };
+            // A codec may buffer an incomplete character without producing
+            // output. Only EOF of an empty file requires an empty create.
+            if bytes.is_empty() && self.bytes == 0 && count == 0 {
+                self.write(host, s, &[])?;
+            }
+            for chunk in bytes.chunks(CHUNK as usize) {
+                self.write(host, s, chunk)?;
+            }
+            if count == 0 {
+                break;
+            }
         }
-        if count == 0 {
-            break;
+        let staged = check_staged(host, s, &self.path, self.bytes)?;
+        if let Some(save) = edit {
+            save.verify(host, s, p, &self.path, &staged)?;
         }
-        offset = next;
+        if host.cancelled() {
+            return Err(FAILED);
+        }
+        s.rename(host, &self.path, p, self.overwrite)?;
+        Ok(self.bytes)
     }
-    if total.is_some_and(|n| offset != n) {
-        return Err(SIZE_MISMATCH);
+
+    fn write(&mut self, host: &dyn Host, s: &Session, data: &[u8]) -> Result<(), Problem> {
+        if host.cancelled() {
+            return Err(FAILED);
+        }
+        let next = self
+            .bytes
+            .checked_add(data.len() as u64)
+            .ok_or(SIZE_MISMATCH)?;
+        // SSH registers a successful exclusive create before writing the first byte.
+        let write = s.write(host, &self.path, self.bytes, data, true);
+        self.attempted = self.bytes != 0 || write != Err(EXISTS);
+        write?;
+        self.bytes = next;
+        Ok(())
     }
-    let staged = check_staged(host, s, tmp, offset)?;
-    if let Some(expected) = expected {
-        let info = s.optional(host, p)?.ok_or(CONFLICT)?;
-        let old_size = info["size"].as_u64().ok_or(CONFLICT)?;
-        if info["kind"] != "file" {
-            return Err(CONFLICT);
-        }
-        if info["uid"] != staged["uid"] || info["gid"] != staged["gid"] {
-            s.call(
-                host,
-                "sftp.chown",
-                json!({"path":tmp,"uid":info["uid"],"gid":info["gid"]}),
-            )?;
-        }
-        let mode = info["mode"].as_u64().ok_or(FAILED)? & 0o777;
-        s.call(host, "sftp.chmod", json!({"path":tmp,"mode":mode}))?;
-        let mut hash = Sha256::new();
-        let mut pos = 0;
-        while pos < old_size {
-            let bytes = s.read(host, p, pos, CHUNK.min(old_size - pos))?;
-            pos += bytes.len() as u64;
-            hash.update(bytes);
-        }
-        let current = s.optional(host, p)?.ok_or(CONFLICT)?;
-        if format!("{:x}", hash.finalize()) != *expected
-            || ["kind", "size", "modifiedAt", "mode", "uid", "gid"]
-                .iter()
-                .any(|key| current[*key] != info[*key])
-        {
-            return Err(CONFLICT);
-        }
-    }
-    s.rename(host, tmp, p, overwrite)?;
-    Ok(offset)
 }
 
 pub struct Upload<'a> {
@@ -605,6 +641,7 @@ fn byte_ranges() {
 mod tests {
     use super::*;
     use crate::integration::{open, request, Fixture};
+    use sha2::{Digest, Sha256};
 
     #[test]
     fn large_json_round_trip_and_disconnect() {
@@ -675,18 +712,26 @@ mod tests {
         host.files
             .borrow_mut()
             .insert("priv/file".into(), Some(old));
-        let mut req = request("PUT", &format!("/sessions/{session}/file"), Value::Null);
+        let mut req = request("PUT", &format!("/sessions/{session}/text"), Value::Null);
         req.query.extend([
             ("path".into(), "/file".into()),
             ("size".into(), length.to_string()),
             ("expectedHash".into(), hash),
-            ("overwrite".into(), "true".into()),
+            ("encoding".into(), "utf-8".into()),
+            ("bom".into(), "false".into()),
+            ("maxBytes".into(), length.to_string()),
         ]);
         req.upload = "saved".into();
         host.chunks
             .borrow_mut()
             .extend((0..length / CHUNK as usize).map(|_| vec![b'A'; CHUNK as usize]));
-        assert_eq!(state.http(&host, req).unwrap()["status"], 204);
+        let saved = state.http(&host, req).unwrap();
+        assert_eq!(saved["status"], 200);
+        assert_eq!(saved["body"]["size"], length);
+        assert_eq!(
+            saved["body"]["hash"],
+            format!("{:x}", Sha256::digest(vec![b'A'; length]))
+        );
         let files = host.files.borrow();
         assert_eq!(files.len(), 1);
         assert_eq!(files["priv/file"].as_deref().unwrap(), vec![b'A'; length]);

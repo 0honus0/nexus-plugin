@@ -7,6 +7,13 @@ import { FileManagerWindow } from '../src/browser/file-manager-window.ts';
 import { PreviewDocument } from '../src/browser/preview-document.ts';
 import { previewFormat } from '../src/browser/preview-formats.ts';
 
+const options = { expectedHash: 'a'.repeat(64), encoding: 'utf-8', bom: false, maxBytes: 16777216 };
+
+function acknowledge(socket, attachmentId = randomUUID()) {
+	socket.onMessage(undefined, { data: JSON.stringify({ type: 'attached', attachmentId }) });
+	return attachmentId;
+}
+
 class Fixture {
 	source = new AbortController();
 	preview = new AbortController();
@@ -34,7 +41,11 @@ class Fixture {
 				ws: {
 					connect: (url, options) => {
 						this.sockets.set(url, options);
-						return { close() {} };
+						return {
+							close(code) {
+								options.closed = code;
+							},
+						};
 					},
 				},
 				http: {
@@ -109,7 +120,7 @@ class Fixture {
 		const entry = this.files.get(id);
 		await entry.opening;
 		const session = entry.session.id;
-		this.sockets.get('/file-session?sessionId=' + session).onConnected();
+		acknowledge(this.sockets.get('/file-session?sessionId=' + session));
 		assert.equal(this.files.openFile(id, session, { name: 'note', path: '/note', size: 1 }, 'new'), true);
 		return this.documents.at(-1).tab;
 	}
@@ -200,7 +211,7 @@ test('source stays usable through a pending save and a failed save, then release
 	const f = new Fixture(t);
 	const tab = await f.open('a');
 	tab.saving = true;
-	const saving = tab.file.save(new Blob(['draft']), 'a'.repeat(64), f.preview.signal);
+	const saving = tab.file.saveText(new Blob(['draft']), options, f.preview.signal);
 	assert.equal(f.files.prepareClose('a', f.source.signal), false);
 	assert.equal(f.closeWindow(), false);
 	assert.equal(f.request.signal.aborted, false);
@@ -210,8 +221,8 @@ test('source stays usable through a pending save and a failed save, then release
 	tab.text = { original: 'old', draft: 'draft' };
 	assert.equal(f.closeWindow(), false);
 	f.save = Promise.withResolvers();
-	const retry = tab.file.save(new Blob(['draft']), 'a'.repeat(64), f.preview.signal);
-	f.save.resolve(new Response(null, { status: 204 }));
+	const retry = tab.file.saveText(new Blob(['draft']), options, f.preview.signal);
+	f.save.resolve(Response.json({ hash: 'b'.repeat(64), encoding: 'utf-8', bom: false, size: 5 }));
 	await retry;
 	tab.text.original = tab.text.draft;
 	assert.equal(f.closeWindow(), true);
@@ -220,7 +231,7 @@ test('source stays usable through a pending save and a failed save, then release
 	await f.files.dispose();
 	assert.equal(f.guard, undefined);
 	assert.equal(tab.file.source.readOnly, true);
-	await assert.rejects(tab.file.save(new Blob(), 'hash', f.preview.signal), { name: 'AbortError' });
+	await assert.rejects(tab.file.saveText(new Blob(), options, f.preview.signal), { name: 'AbortError' });
 	assert.deepEqual(f.removed, ['sessions/' + tab.file.sessionId]);
 });
 
@@ -280,11 +291,11 @@ test('two windows editing the same path protect their drafts independently', asy
 test('revoking a source during a save keeps a late response from marking the draft as saved', async (t) => {
 	const f = new Fixture(t);
 	const tab = await f.open('a');
-	const saving = tab.file.save(new Blob(['draft']), 'a'.repeat(64), f.preview.signal);
+	const saving = tab.file.saveText(new Blob(['draft']), options, f.preview.signal);
 	f.source.abort();
 	assert.equal(f.request.signal.aborted, true);
 	assert.equal(tab.file.source.readOnly, true);
-	f.save.resolve(new Response(null, { status: 204 }));
+	f.save.resolve(Response.json({ hash: 'b'.repeat(64), encoding: 'utf-8', bom: false, size: 5 }));
 	await assert.rejects(saving, { name: 'AbortError' });
 });
 
@@ -315,6 +326,103 @@ test('a disconnected session cannot be replaced while its preview is dirty, savi
 	assert.equal(tab.file.source.readOnly, true);
 });
 
+test('an HTTP upgrade without a valid first attachment is never usable and times out', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const f = new Fixture(t);
+	f.files.openFileSession('a', f.connectionId);
+	const entry = f.files.get('a');
+	await entry.opening;
+	const socket = f.sockets.get('/file-session?sessionId=' + entry.session.id);
+	socket.onConnected?.();
+	assert.equal(entry.state, 'opening');
+	assert.equal(f.files.openFile('a', entry.session.id, { name: 'note', path: '/note', size: 1 }, 'new'), false);
+	t.mock.timers.tick(15_000);
+	assert.equal(socket.closed, 1000);
+	assert.equal(entry.state, 'disconnected');
+	acknowledge(socket);
+	assert.equal(entry.state, 'disconnected');
+	assert.equal(entry.attachmentId, undefined);
+	assert.deepEqual(f.removed, []);
+});
+
+test('rejected or invalid attachments never trigger redial or release a live session', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const f = new Fixture(t);
+	const tab = await f.open('a');
+	tab.text = { original: 'old', draft: 'changed' };
+	const entry = f.files.get('a');
+	const path = '/file-session?sessionId=' + entry.session.id;
+	const attachment = entry.attachmentId;
+	f.sockets.get(path).onDisconnected();
+	for (const mode of ['rejected', 'invalid', 'timeout', 'accepted']) {
+		await f.files.resume(async () => new Set([entry.session.id]), f.source.signal);
+		const next = f.sockets.get(path + '&replaces=' + attachment);
+		assert.equal(entry.state, 'opening');
+		if (mode === 'rejected') next.onDisconnected(undefined, { code: 1008 });
+		if (mode === 'invalid') acknowledge(next, 'invalid');
+		if (mode === 'accepted') acknowledge(next);
+		t.mock.timers.tick(20_000);
+		if (mode === 'accepted') {
+			assert.equal(entry.state, 'connected');
+			assert.notEqual(entry.attachmentId, attachment);
+			assert.equal(next.closed, undefined);
+		} else {
+			acknowledge(next);
+			assert.equal(entry.state, 'disconnected');
+			assert.equal(entry.attachmentId, attachment);
+			assert.equal(next.closed, mode === 'rejected' ? undefined : 4000);
+		}
+		assert.equal(f.opened, 1);
+		assert.deepEqual(f.removed, []);
+		assert.equal(tab.text.draft, 'changed');
+	}
+});
+
+for (const recovered of [false, true]) {
+	test(
+		'closing a rejected panel releases only a subsequently confirmed attachment, recovered=' + recovered,
+		async (t) => {
+			const f = new Fixture(t);
+			await f.open('a');
+			const entry = f.files.get('a');
+			const path = '/file-session?sessionId=' + entry.session.id;
+			f.live = [entry.session];
+			f.sockets.get(path).onDisconnected();
+			await f.files.retry('a');
+			const url = path + '&replaces=' + entry.attachmentId;
+			f.sockets.get(url).onDisconnected(undefined, { code: 1008 });
+			if (recovered) {
+				await f.files.retry('a');
+				acknowledge(f.sockets.get(url));
+			}
+			await f.files.closeSession('a');
+			assert.deepEqual(f.removed, recovered ? ['sessions/' + entry.session.id] : []);
+		},
+	);
+}
+
+test('a live-session check can recover a disconnect during the read and ignores superseded sockets', async (t) => {
+	const f = new Fixture(t);
+	const tab = await f.open('a');
+	const entry = f.files.get('a');
+	const path = '/file-session?sessionId=' + tab.file.sessionId;
+	const previous = f.sockets.get(path);
+	const pending = Promise.withResolvers();
+	const resume = f.files.resume(() => pending.promise, f.source.signal);
+	previous.onDisconnected();
+	pending.resolve(new Set([entry.session.id]));
+	await resume;
+	const current = f.sockets.get(path + '&replaces=' + entry.attachmentId);
+	assert.equal(entry.state, 'opening');
+	acknowledge(previous);
+	assert.equal(entry.state, 'opening');
+	const receipt = acknowledge(current);
+	acknowledge(current);
+	assert.equal(entry.attachmentId, receipt);
+	assert.equal(entry.state, 'connected');
+	assert.equal(f.opened, 1);
+});
+
 test('manual retry reattaches the live file session and preserves its preview draft', async (t) => {
 	const f = new Fixture(t);
 	const tab = await f.open('a');
@@ -327,9 +435,13 @@ test('manual retry reattaches the live file session and preserves its preview dr
 	const pending = Promise.withResolvers();
 	const resume = f.files.resume(() => pending.promise, f.source.signal);
 	await f.files.retry('a');
-	const current = f.sockets.get(path);
+	const current = f.sockets.get(path + '&replaces=' + entry.attachmentId);
 	assert.notEqual(current, previous);
-	current.onConnected();
+	current.onConnected?.();
+	assert.equal(entry.state, 'opening');
+	const attachment = acknowledge(current);
+	acknowledge(previous);
+	assert.equal(entry.attachmentId, attachment);
 	previous.onDisconnected();
 	pending.resolve(new Set());
 	await resume;
@@ -414,12 +526,12 @@ test('file retry and missing-session recovery stay bound to the original termina
 	const original = f.files.get('a');
 	await original.opening;
 	const socket = f.sockets.get('/file-session?sessionId=' + original.session.id);
-	socket.onConnected();
+	acknowledge(socket);
 	socket.onDisconnected();
 	await f.files.retry('a');
 	const retried = f.files.get('a');
 	await retried.opening;
-	f.sockets.get('/file-session?sessionId=' + retried.session.id).onConnected();
+	acknowledge(f.sockets.get('/file-session?sessionId=' + retried.session.id));
 	await f.files.resume(async () => new Set(), f.source.signal);
 	await f.files.get('a').opening;
 	assert.deepEqual(f.terminalRequests, [target, target, target]);
@@ -490,8 +602,10 @@ for (const mode of ['foreground', 'manual']) {
 		socket.onDisconnected();
 		f.live = [session];
 		await f.files.retry('a');
-		const rebound = f.sockets.get('/file-session?sessionId=' + session.id);
-		rebound.onConnected();
+		const rebound = f.sockets.get(
+			'/file-session?sessionId=' + session.id + '&replaces=' + f.files.get('a').attachmentId,
+		);
+		acknowledge(rebound);
 		assert.equal(f.opened, 1);
 		assert.equal(f.files.get('a').session, session);
 		f.live = [];

@@ -58,7 +58,13 @@ pnpm exec tsx --test plugins/remote-desktop/tests/*.test.mjs
 NEXUS_TEST_CATALOG=/path/to/catalog.json node plugins/remote-desktop/tests/browser.mjs
 ```
 
-该测试启动独立宿主和回环协议服务，验证市场安装、noVNC 像素显示、Guacamole 握手与 IronRDP 证书确认。默认 RDP 测试验证到 TLS 连接内的首个 CredSSP 消息。也可指定 `NEXUS_TEST_HOST` 使用已构建的宿主。
+该测试启动独立宿主和回环协议服务，验证市场安装、noVNC 像素显示、Guacamole 握手与 IronRDP 证书确认。回环 VNC 服务核对鼠标点击的按下和抬起、缩放后坐标、方向键及文本剪贴板双向传输。主动断开时分别检查浏览器 WebSocket 和 VNC 连接释放。默认 RDP 测试验证窗口变化后重新测量显示尺寸，并检查 TLS 连接内的首个 CredSSP 消息。也可指定 `NEXUS_TEST_HOST` 使用已构建的宿主。
+
+默认用模拟网关验证握手。若要使用真实 guacd，在仅含回环接口的隔离网络中启动独立 guacd，并在同一网络中运行下列命令。不要接入生产网关。此项验证通过 guacd 连接本地 VNC 夹具，检查相同的键鼠和剪贴板动作。部分 guacd 工作进程会等到自身空闲超时才释放 VNC 连接。
+
+```sh
+NEXUS_TEST_GUACD_PORT=4822 NEXUS_TEST_CATALOG=/path/to/catalog.json node plugins/remote-desktop/tests/browser.mjs
+```
 
 浏览器测试另在 320 CSS px 宽度下检查缺少认证时仅在原窗口打开编辑器，取消后仍可选择目标。证书弹窗需无横向溢出且单次信任按钮可见。
 
@@ -72,4 +78,4 @@ export NEXUS_TEST_HOST="$PWD/../host/dist/nexus"
 unshare --net --mount --propagation private bash plugins/remote-desktop/tests/rdp-session.sh
 ```
 
-测试使用独立的临时账户和虚拟显示器，通过 Nexus 市场加载插件，执行证书确认与 NLA 登录。浏览器验证首帧为蓝色，点击和键盘输入使对端窗口依次变绿、变红，最后断开。测试结束后清理临时数据。微软 Windows 桌面、真实 guacd 服务和剪贴板传输需另做验证。
+测试使用独立的临时账户和虚拟显示器，通过 Nexus 市场加载插件，执行证书确认与 NLA 登录。浏览器验证首帧为蓝色，点击和键盘输入使对端窗口依次变绿、变红，最后断开。测试结束后清理临时数据。微软 Windows 桌面、RDP 文件和文本剪贴板、通过 guacd 连接 RDP 仍需另做验证。

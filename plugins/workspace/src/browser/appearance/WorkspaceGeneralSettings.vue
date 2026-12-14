@@ -30,6 +30,7 @@
 			/>
 		</UiFormRow>
 		<UiFormRow
+			v-if="files"
 			class="workspace-general-row"
 			:label="i18n.t('general.confirmFileDeletion')"
 			:icon="Trash2"
@@ -37,8 +38,8 @@
 		>
 			<UiSwitch
 				:id="field.id"
-				:model-value="files?.confirmDeletion.value ?? true"
-				:disabled="!files?.preferencesLoaded.value"
+				:model-value="files.confirmDeletion.value"
+				:disabled="!files.preferencesLoaded.value"
 				@update:model-value="files?.setConfirmDeletion($event)"
 			/>
 		</UiFormRow>

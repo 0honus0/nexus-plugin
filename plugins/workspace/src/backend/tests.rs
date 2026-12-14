@@ -1035,3 +1035,65 @@ fn dial_errors_use_declared_categories_and_project_only_public_fields() {
     );
     assert!(r.items.is_empty());
 }
+
+#[test]
+fn cross_device_checkpoint_replays_only_contiguous_output_from_the_attached_owner() {
+    let host = Local::default();
+    let mut registry = Registry::default();
+    let id = create(&mut registry, &host).unwrap();
+    let initial = frame(&open(&mut registry, &host, &id, "ws", false));
+    let attachment = &initial["attachmentId"];
+    let submit = |registry: &mut Registry,
+                  owner: &Value,
+                  generation: u32,
+                  offset: usize,
+                  cols: u32,
+                  screen: &str| {
+        send(
+            registry,
+            &host,
+            json!({"type":"checkpoint","attachmentId":owner,"generation":generation,
+            "offset":offset,"cols":cols,"rows":24,"data":screen}),
+        )
+    };
+    let first = "中\x1b[?2004h";
+    host.output.replace(first.as_bytes().to_vec());
+    poll(&mut registry, &host, "ws");
+    let screen = "中\x1b[?2004h\x1b[1;3H";
+    assert_eq!(
+        submit(&mut registry, attachment, 0, first.len(), 80, screen),
+        json!({})
+    );
+    host.output.replace("界".as_bytes().to_vec());
+    poll(&mut registry, &host, "ws");
+    let pos = first.len() + "界".len();
+    submit(&mut registry, &json!(CONNECTION), 0, pos, 80, "wrong owner");
+    submit(&mut registry, attachment, 1, pos, 80, "wrong generation");
+    submit(&mut registry, attachment, 0, pos, 100, "wrong size");
+    send(
+        &mut registry,
+        &host,
+        json!({"type":"resize","cols":120,"rows":27,"generation":0}),
+    );
+    registry
+        .socket(&host, json!({"id":"ws","event":"close","code":1006}))
+        .unwrap();
+    host.output.replace(b"offline".to_vec());
+    registry.tick(&host);
+    let resumed = frame(&open(&mut registry, &host, &id, "device2", false));
+    assert_ne!(&resumed["attachmentId"], attachment);
+    assert_eq!(resumed["offset"], pos + 7);
+    assert_eq!(resumed["data"], screen);
+    assert_eq!(
+        resumed["tail"],
+        json!([
+            {"data":"界","cols":80,"rows":24},
+            {"data":"offline","cols":120,"rows":27}
+        ])
+    );
+    assert_eq!(
+        submit(&mut registry, attachment, 0, pos, 80, "retired")["close"],
+        1000
+    );
+    assert!(host.input.borrow().is_empty());
+}

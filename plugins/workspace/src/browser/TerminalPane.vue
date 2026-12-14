@@ -23,6 +23,7 @@
 	import type { TerminalInput } from './terminal/terminal-input';
 	import { useTerminalInteractions } from './terminal/use-terminal-interactions';
 	import { useRemoteClipboard } from './terminal/remote-clipboard';
+	import { TerminalCheckpoints } from './terminal/terminal-checkpoint';
 	import { TerminalEchoLayer } from './terminal/terminal-echo-layer';
 	import TerminalSelectionTools from './terminal/TerminalSelectionTools.vue';
 	import TerminalSearch from './terminal/TerminalSearch.vue';
@@ -97,6 +98,7 @@
 	let unbindInput: (() => void) | undefined;
 	let unbindEcho: (() => void) | undefined;
 	let echo: TerminalEchoLayer | undefined;
+	let checkpoints: TerminalCheckpoints | undefined;
 
 	function updateHistoryBoundary() {
 		const buffer = terminal?.buffer.active;
@@ -124,7 +126,8 @@
 			if (terminal.cols === dimensions.cols && terminal.rows === dimensions.rows) return;
 			echo?.reset();
 			terminal.resize(dimensions.cols, dimensions.rows);
-			props.transport.send({ type: 'resize', cols: terminal.cols, rows: terminal.rows });
+			if (props.transport.send({ type: 'resize', cols: terminal.cols, rows: terminal.rows }))
+				checkpoints?.update();
 		});
 	}
 
@@ -155,7 +158,14 @@
 		() => catalog.state.value.preferences.localEcho,
 		() => echo?.reset(),
 	);
-	watch([props.transport.connected, props.transport.terminalClosed], () => echo?.reset(), { flush: 'sync' });
+	watch(
+		[props.transport.connected, props.transport.terminalClosed],
+		() => {
+			echo?.reset();
+			checkpoints?.clear();
+		},
+		{ flush: 'sync' },
+	);
 	watch(
 		() => props.active,
 		async (shown) => {
@@ -229,20 +239,41 @@
 			(enabled) => emit('predictionChange', enabled),
 		);
 		unbindEcho = props.input.onSent((data, predict) => echo?.input(data, predict && ready));
+		checkpoints = new TerminalCheckpoints(
+			terminal,
+			() => !!echo?.settled && props.transport.canInput.value,
+			props.transport.checkpoint,
+		);
 		unsubscribe = props.transport.subscribe((message) => {
 			if (message.type === 'snapshot') {
 				ready = false;
-				echo!.snapshot(message.data, message.cols, message.rows, () => {
-					if (!terminal) return;
-					ready = true;
-					updateHistoryBoundary();
-					props.transport.ready(message);
-					resize();
-					if (interactive.value && props.transport.canInput.value && matchMedia('(pointer: fine)').matches)
-						terminal.focus();
-				});
-			} else if (message.type === 'output') echo!.write(message.data);
-			else echo!.reset();
+				if (message.incomplete)
+					props.ctx.app.log.report({ level: 'warn', code: 'WORKSPACE_REPLAY_INCOMPLETE', userVisible: true });
+				if (!message.closed && !message.lost) checkpoints!.restore(message);
+				echo!.snapshot(
+					message.data,
+					message.cols,
+					message.rows,
+					() => {
+						if (!terminal) return;
+						ready = true;
+						updateHistoryBoundary();
+						props.transport.ready(message);
+						checkpoints?.update();
+						resize();
+						if (
+							interactive.value &&
+							props.transport.canInput.value &&
+							matchMedia('(pointer: fine)').matches
+						)
+							terminal.focus();
+					},
+					message.tail,
+				);
+			} else if (message.type === 'output') {
+				echo!.write(message.data);
+				checkpoints!.update(message.data.byteLength);
+			} else echo!.reset();
 		});
 		terminal.onData((data) => {
 			if (ready) props.input.send(data);
@@ -312,6 +343,7 @@
 		unsubscribe?.();
 		unbindInput?.();
 		unbindEcho?.();
+		checkpoints?.clear();
 		echo?.dispose();
 		observer?.disconnect();
 		terminal?.dispose();

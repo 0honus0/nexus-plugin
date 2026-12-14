@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-ssh"
-version = "0.0.2"
+version = "0.1.0"
 dependencies = [
  "base64",
  "getrandom 0.4.4",

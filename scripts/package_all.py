@@ -38,6 +38,7 @@ def backend_packages(packages, names, include_dependencies=False):
             raise ValueError(f'{key}: missing native backend')
         package = deepcopy(packages[key])
         package['nexus']['entry'].pop('frontend', None)
+        package['nexus'].pop('optionalServices', None)
         selected[key] = package
     return selected
 

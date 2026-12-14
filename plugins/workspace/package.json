@@ -1,11 +1,11 @@
 {
   "name": "@nexus-terminal/workspace",
-  "version": "0.0.2",
+  "version": "0.1.0",
   "type": "module",
   "displayName": "Remote Terminal",
-  "description": "SSH terminals, files, server status and quick commands",
+  "description": "SSH terminals, server status, quick commands and optional file management",
   "peerDependencies": {
-    "nexus-terminal": ">=0.0.2"
+    "nexus-terminal": "~0.1.0"
   },
   "nexus": {
     "kind": "application",
@@ -15,16 +15,18 @@
       "backend": "native/backend.so"
     },
     "dependsOn": {
-      "@nexus-terminal/credentials": "~0.0.2",
-      "@nexus-terminal/connections": "~0.0.2",
-      "@nexus-terminal/remote-tools": "~0.0.2",
-      "@nexus-terminal/file-manager": "~0.0.2",
-      "@nexus-terminal/ssh": "~0.0.2"
+      "@nexus-terminal/credentials": "~0.1.0",
+      "@nexus-terminal/connections": "~0.1.0",
+      "@nexus-terminal/remote-tools": "~0.1.0",
+      "@nexus-terminal/ssh": "~0.1.0"
+    },
+    "optionalServices": {
+      "@nexus-terminal/file-manager": "~0.1.0"
     },
     "i18n": {
       "zh-CN": {
         "displayName": "远程终端",
-        "description": "SSH 终端、文件管理、服务器状态和快捷指令"
+        "description": "SSH 终端、服务器状态和快捷指令，可选文件管理"
       }
     }
   }

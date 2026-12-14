@@ -26,6 +26,7 @@ export function useWorkspaceLayout(props: {
 	view: PluginWindowApi;
 	i18n: WorkspaceI18n;
 	active: boolean;
+	filesAvailable: boolean;
 	session: SessionInfo;
 }) {
 	const api = shallowRef<DockviewApi>();
@@ -76,7 +77,18 @@ export function useWorkspaceLayout(props: {
 	}
 
 	const profile = ref<LayoutProfile>('compact');
-	const config = computed<PresentationProfile>(() => presentationProfiles[profile.value]);
+	const config = computed<PresentationProfile>(() => {
+		const base: PresentationProfile = presentationProfiles[profile.value];
+		if (props.filesAvailable) return base;
+		const tools = { ...base.tools };
+		delete tools.files;
+		return {
+			...base,
+			regions: base.regions.filter((id) => id !== 'files'),
+			initialRegions: base.initialRegions?.filter((id) => id !== 'files'),
+			tools,
+		};
+	});
 	provide(panePresentationKey, {
 		scales,
 
@@ -99,6 +111,7 @@ export function useWorkspaceLayout(props: {
 		applyingConstraints = false,
 		disposed = false;
 	let currentProfile: LayoutProfile | undefined;
+	let appliedConfig: PresentationProfile | undefined;
 	let currentStructure: string | undefined;
 	let currentSizes: Record<string, number> = {};
 	let lastGridBounds = { width: 0, height: 0 };
@@ -231,8 +244,20 @@ export function useWorkspaceLayout(props: {
 		if (!api.value || disposed || !props.active || !viewport.width || !viewport.height) return;
 		const target = profile.value;
 		const existingEntry = shared.values.get(target);
-		if (loaded.value && currentProfile === target && appliedStructureRevision === existingEntry?.structureRevision)
-			return;
+		const sameLayout =
+			loaded.value && currentProfile === target && appliedStructureRevision === existingEntry?.structureRevision;
+		if (sameLayout) {
+			if (appliedConfig === config.value) return;
+			// An optional sheet can appear or disappear without rebuilding the terminal dock.
+			const saved = existingEntry?.value;
+			const wantsFiles = saved
+				? !!saved.dock.panels.files
+				: (config.value.initialRegions ?? config.value.regions).includes('files');
+			if (!!api.value.getPanel('files') === (props.filesAvailable && wantsFiles)) {
+				appliedConfig = config.value;
+				return;
+			}
+		}
 		const token = ++generation;
 		loaded.value = false;
 		restoring = true;
@@ -241,6 +266,7 @@ export function useWorkspaceLayout(props: {
 		const saved = entry?.value;
 
 		if (disposed || token !== generation || !props.active) return;
+		appliedConfig = config.value;
 		currentProfile = target;
 		appliedStructureRevision = entry?.structureRevision;
 		const local = presentation[target];
@@ -249,7 +275,7 @@ export function useWorkspaceLayout(props: {
 		if (scales.terminal === undefined && saved?.scales?.terminal !== undefined)
 			scales.terminal = saved.scales.terminal;
 		// Editing is temporary UI state; reopening a session always uses normal mode.
-		locked.value = true;
+		if (!sameLayout) locked.value = true;
 		// Restore persisted tools per profile; transient tools keep their live state and drafts.
 		for (const id of Object.keys(toolOpen) as WorkspaceTool[]) if (!config.value.tools[id]) delete toolOpen[id];
 		for (const [id, options] of Object.entries(config.value.tools)) {
@@ -367,7 +393,10 @@ export function useWorkspaceLayout(props: {
 		currentSizes = dockSizes(dock);
 	}
 
-	watch(profile, () => void restore());
+	watch(config, () => {
+		if (!props.filesAvailable) delete toolOpen.files;
+		void restore();
+	});
 	watch(
 		() => props.active,
 		(active) => {

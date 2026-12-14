@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    remote::Session,
+    remote::{Cursor, Session},
     runtime::State,
     stream::{check_staged, disposition, ChunkStream, Chunks, Download, Source, Upload, CHUNK},
     transfer::Task,
@@ -398,7 +398,7 @@ impl State {
 // ZipWriter retains its own index until the central directory is written.
 enum Work {
     Entry(String, bool),
-    Directory(String, usize),
+    Directory(String, Option<Cursor>),
 }
 
 struct File {
@@ -461,24 +461,33 @@ impl Archive {
         }
     }
 
+    pub fn close_listings(&self, host: &dyn Host, s: &Session) {
+        for work in &self.queue {
+            if let Work::Directory(_, Some(cursor)) = work {
+                s.close_listing(host, &cursor.id);
+            }
+        }
+    }
+
     fn list(
         &mut self,
         host: &dyn Host,
         s: &Session,
         dir: String,
-        offset: usize,
+        cursor: Option<Cursor>,
     ) -> Result<(), Problem> {
-        if s.resolved(host, &dir)? != dir {
-            return Err(INVALID_FILE);
+        s.resolved(host, &dir)
+            .and_then(|resolved| (resolved == dir).then_some(()).ok_or(INVALID_FILE))
+            .inspect_err(|_| {
+                if let Some(cursor) = &cursor {
+                    s.close_listing(host, &cursor.id);
+                }
+            })?;
+        let (page, next) = s.list_page(host, &dir, cursor)?;
+        if next.is_some() {
+            self.queue.push(Work::Directory(dir.clone(), next));
         }
-        let page = s.list_page(host, &dir, offset)?;
         let entries = page["entries"].as_array().ok_or(FAILED)?;
-        if page["truncated"] == true {
-            self.queue.push(Work::Directory(
-                dir.clone(),
-                offset.checked_add(entries.len()).ok_or(FAILED)?,
-            ));
-        }
         for entry in entries.iter().rev() {
             let child = text(&entry["name"])?;
             if !component(child) {
@@ -519,8 +528,8 @@ impl Archive {
                 continue;
             }
             let (p, selected) = match self.queue.pop() {
-                Some(Work::Directory(dir, offset)) => {
-                    self.list(host, s, dir, offset)?;
+                Some(Work::Directory(dir, cursor)) => {
+                    self.list(host, s, dir, cursor)?;
                     continue;
                 }
                 Some(Work::Entry(p, selected)) => (p, selected),
@@ -547,7 +556,7 @@ impl Archive {
                     writer
                         .add_directory(format!("{name}/"), options)
                         .map_err(|_| FAILED)?;
-                    self.queue.push(Work::Directory(p, 0));
+                    self.queue.push(Work::Directory(p, None));
                 }
                 Some("file") => {
                     let size = attrs["size"].as_u64().ok_or(FAILED)?;

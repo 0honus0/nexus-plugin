@@ -114,6 +114,75 @@ async function editOperations(page, scenario) {
 	await expect(add).toBeFocused();
 }
 
+async function batchOperations(page) {
+	const app = await open(page, scenarios[0]);
+	const pending = page.getByRole('dialog', { name: 'Import connections', exact: true });
+	const batch = page.getByRole('dialog', { name: 'Batch actions', exact: true });
+	const target = cc + '/connections/test';
+	let tests = 0;
+	await page.route('**' + target, async (route) => {
+		tests++;
+		await route.fulfill({ json: { result: { ok: true, durationMs: 12 } } });
+	});
+	try {
+		await button(app, 'Import connections').click();
+		const source = pending.getByRole('textbox', { name: 'Paste JSON' });
+		await source.fill('[{}]');
+		await button(pending, 'Preview').click();
+		await expect(pending.getByRole('alert')).toContainText('item 1');
+		assert.equal((await request(page, cc + '/catalog')).connections.length, 0);
+		const profiles = [
+			{ type: 'ssh', host: 'first.invalid', name: 'Batch A', port: 22, tags: ['Primary', 'Also'] },
+			{ type: 'vnc', host: 'second.invalid', name: 'Batch B', port: 5900, tags: [] },
+		];
+		await pending.locator('input[type="file"]').setInputFiles({
+			name: 'connections.json',
+			mimeType: 'application/json',
+			buffer: Buffer.from(JSON.stringify(profiles)),
+		});
+		await expect(source).toHaveValue(JSON.stringify(profiles));
+		await button(pending, 'Preview').click();
+		await expect(pending.getByText(/Create 2 new profiles/u)).toBeVisible();
+		await button(pending, 'Import connections').click();
+		await expect(pending).toHaveCount(0);
+		await button(app, 'Batch actions').click();
+		await expect(batch.getByRole('checkbox')).toHaveCount(2);
+		await button(batch, 'Select all').click();
+		await batch.getByRole('textbox', { name: 'Add tag' }).fill('Team');
+		await button(batch, 'Preview').click();
+		await button(batch, 'Save').click();
+		await expect(batch).toHaveCount(0);
+		const updated = (await request(page, cc + '/catalog')).connections;
+		assert.equal(updated.length, 2);
+		assert.ok(updated.every((item) => item.tags.includes('Team')));
+
+		await button(app, 'Batch actions').click();
+		await batch.getByRole('combobox').first().click();
+		await page.getByRole('option', { name: 'Check profiles', exact: true }).click();
+		await button(batch, 'Select all').click();
+		await button(batch, 'Check profiles').click();
+		await expect(batch.getByText('Review credentials or jump hosts')).toBeVisible();
+		await expect(batch.getByText('Profile checks passed')).toBeVisible();
+		assert.equal(tests, 0);
+		await batch.getByRole('button', { name: /^Test connection · Batch B/u }).click();
+		await expect(batch.getByText('Port reachable · 12 ms')).toBeVisible();
+		assert.equal(tests, 1);
+		await button(batch, 'Back').click();
+		await batch.getByRole('combobox').first().click();
+		await page.getByRole('option', { name: 'Export profiles', exact: true }).click();
+		const download = page.waitForEvent('download');
+		await button(batch, 'Export profiles').click();
+		const file = await download;
+		assert.equal(file.suggestedFilename(), 'connections.json');
+		const exported = JSON.parse(await readFile(await file.path(), 'utf8'));
+		assert.equal(exported.length, 2);
+		for (const row of exported) assert.deepEqual(Object.keys(row).sort(), ['host', 'name', 'port', 'tags', 'type']);
+		await expect(batch).toHaveCount(0);
+	} finally {
+		await page.unroute('**' + target);
+	}
+}
+
 async function retryCatalog(page, scenario, moveFocus) {
 	const match = '**' + scenario.list;
 	let fail = true;
@@ -257,6 +326,7 @@ try {
 				await editOperations(page, scenario);
 				await page.reload();
 			}
+			await batchOperations(page);
 			await credentialLabels(page, key);
 			await request(page, cc + '/connections', {
 				connection: { type: 'ssh', name: 'Shared fixture', host: '127.0.0.1', port: 22 },
@@ -265,7 +335,7 @@ try {
 				await retryCatalog(page, scenario, false);
 				await retryCatalog(page, scenario, true);
 			}
-			console.log(`Catalog keyboard restoration and accessible labels verified at ${width}px`);
+			console.log(`Catalog keyboard restoration, accessible labels and batch operations verified at ${width}px`);
 		} finally {
 			await context.close();
 			await host.close();

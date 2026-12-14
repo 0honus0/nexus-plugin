@@ -1,11 +1,11 @@
 {
   "name": "@nexus-terminal/theme",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "type": "module",
   "displayName": "Theme",
   "description": "Customize light and dark palettes and component corners in Nexus",
   "peerDependencies": {
-    "nexus-terminal": ">=0.0.2"
+    "nexus-terminal": "~0.1.0"
   },
   "nexus": {
     "kind": "application",

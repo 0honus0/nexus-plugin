@@ -9,6 +9,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 PLUGINS = ROOT / 'plugins'
 PREFIX = '@nexus-terminal/'
+PLUGIN_NAME = re.compile(r'[a-z0-9][a-z0-9-]*')
 
 
 def load(path):
@@ -26,7 +27,7 @@ def version(value):
 
 def manifest(directory):
     name = directory.name
-    if not re.fullmatch(r'[a-z0-9][a-z0-9-]*', name):
+    if not PLUGIN_NAME.fullmatch(name):
         raise ValueError(f'Invalid plugin name: {name}')
     package = load(directory / 'package.json')
     if package['name'] != PREFIX + name or package.get('private') or package['type'] != 'module':
@@ -53,6 +54,15 @@ def manifest(directory):
     auth = nexus.get('authMethods', False)
     if not isinstance(auth, bool) or (auth and set(entries) != {'frontend', 'backend'}):
         raise ValueError(f'{name}: authMethods must be boolean and requires both entrypoints')
+    if 'optionalServices' in nexus:
+        services = nexus['optionalServices']
+        if 'frontend' not in entries or not isinstance(services, dict):
+            raise ValueError(f'{name}: optionalServices requires a browser entry and a map of providers')
+        for provider, required in services.items():
+            if (not provider.startswith(PREFIX) or not PLUGIN_NAME.fullmatch(provider[len(PREFIX):])
+                    or provider == package['name'] or provider in dependencies(package)):
+                raise ValueError(f'{name}: invalid optionalServices provider {provider}')
+            requirement(required)
     return package
 
 
@@ -71,14 +81,23 @@ def plugins(root=PLUGINS):
     return packages
 
 
+def requirement(required):
+    if not isinstance(required, str):
+        raise ValueError(f'Invalid version requirement: {required}')
+    for operator in ('>=', '~'):
+        if required.startswith(operator):
+            return operator, version(required[len(operator):])
+    return '', version(required)
+
+
 def compatible(actual, required):
-    # Official manifests use a host floor and tilde ranges for plugin dependencies.
-    if required.startswith('>='):
-        return version(actual) >= version(required[2:])
-    if required.startswith('~'):
-        minimum = version(required[1:])
-        return version(actual) >= minimum and version(actual)[:2] == minimum[:2]
-    return version(actual) == version(required)
+    operator, minimum = requirement(required)
+    current = version(actual)
+    if operator == '>=':
+        return current >= minimum
+    if operator == '~':
+        return current >= minimum and current[:2] == minimum[:2]
+    return current == minimum
 
 
 def dependencies(package):
@@ -91,5 +110,11 @@ def order(packages):
         for dep, required in dependencies(package).items():
             if dep not in packages or not compatible(packages[dep]['version'], required):
                 raise ValueError(f'{key} requires {dep} {required}')
+        # Optional services never impose an installation or release order.
+        for dep, required in package['nexus'].get('optionalServices', {}).items():
+            provider = packages.get(dep)
+            if (provider and compatible(provider['version'], required)
+                    and 'frontend' not in provider['nexus']['entry']):
+                raise ValueError(f'{key}: optional service {dep} has no browser entry')
         graph.add(key, *dependencies(package))
     return list(graph.static_order())

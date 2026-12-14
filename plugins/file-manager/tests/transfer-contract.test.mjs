@@ -11,6 +11,7 @@ import {
 	transferLabel,
 	transferPaths,
 	groupTransferTasks,
+	indexTransferTasks,
 	transferIssueReason,
 } from '../src/browser/transfers/transfer-presentation.ts';
 import { useFileOperations } from '../src/browser/files/use-file-operations.ts';
@@ -502,8 +503,9 @@ test('directory pages use canonical paths and entry offsets and stop on cancella
 	const signal = new AbortController().signal;
 	const calls = [];
 	const entry = { name: 'a', path: '/root/a', size: 1, kind: 'file', mode: 0o644, modifiedAt: 0 };
+	const cursor = randomUUID();
 	const pages = [
-		{ path: '/root', entries: [entry], truncated: true },
+		{ path: '/root', entries: [entry], truncated: true, cursor },
 		{ path: '/root', entries: [{ ...entry, name: 'b', path: '/root/b' }], truncated: false },
 	];
 	const http = {
@@ -520,16 +522,23 @@ test('directory pages use canonical paths and entry offsets and stop on cancella
 	);
 	assert.deepEqual(calls, [
 		'sessions/' + session + '/directory?path=.&offset=0',
-		'sessions/' + session + '/directory?path=%2Froot&offset=1',
+		'sessions/' + session + '/directory?path=%2Froot&offset=1&cursor=' + cursor,
 	]);
 	pages.push({ path: '/root', entries: [], truncated: true });
 	await assert.rejects(client.directory(session, '/root', signal));
 	const lifetime = new AbortController();
-	http.json = async () => {
+	const releases = [];
+	http.json = async (path, schema, options) => {
+		if (options.method === 'DELETE') {
+			releases.push(path);
+			assert.equal(options.signal?.aborted, undefined);
+			return;
+		}
 		lifetime.abort();
-		return { path: '/root', entries: [entry], truncated: true };
+		return { path: '/root', entries: [entry], truncated: true, cursor };
 	};
 	await assert.rejects(client.directory(session, '/root', lifetime.signal), { name: 'AbortError' });
+	assert.deepEqual(releases, ['sessions/' + session + '/directory?cursor=' + cursor]);
 });
 
 test('transfer events carry direct methods and omitted ZIP paths cannot trigger a partial retry', async (t) => {
@@ -594,13 +603,14 @@ test('transfer events carry direct methods and omitted ZIP paths cannot trigger 
 	assert.equal(transferLabel(changed.tasks[0], i18n), '257 items');
 	assert.deepEqual(transferPaths(changed.tasks[0], i18n), { from: '257 items', to: '/' });
 	const batchId = randomUUID();
-	const mixed = groupTransferTasks([
+	const mixed = indexTransferTasks([
 		{ ...tasks[0], batchId },
 		{ ...tasks[1], batchId, method: 'sftp', fallback: true },
 	]);
-	assert.equal(mixed.groups[0].method, undefined);
-	assert.equal(mixed.groups[0].fallback, true);
-	const route = transferRoute(mixed.groups[0], mixed.membersById.get(batchId), {
+	const [summary] = groupTransferTasks(mixed.active);
+	assert.equal(summary.method, undefined);
+	assert.equal(summary.fallback, true);
+	const route = transferRoute(summary, mixed.membersById.get(batchId), {
 		t: (key) => key,
 
 		n: String,
@@ -745,3 +755,102 @@ for (const update of ['canceled', 'removed']) {
 		assert.equal(transfers.tasks.value[0]?.state, update === 'removed' ? undefined : 'canceled');
 	});
 }
+
+test('progress updates keep unrelated history, active batches and cancel targets intact', async (t) => {
+	const signal = new AbortController().signal;
+	let socket;
+	const calls = [];
+	const context = {
+		signal,
+		app: {
+			ws: {
+				connect(_path, handlers) {
+					socket = handlers;
+				},
+			},
+			log: { report: assert.fail },
+			http: {
+				async json(path, _schema, options) {
+					calls.push([path, JSON.parse(options.body)]);
+				},
+			},
+		},
+	};
+	const shared = new WorkspaceFilesState(
+		ref([]),
+		computed(() => []),
+	);
+	t.after(() => shared.dispose());
+	const transfers = new WorkspaceTransfers(context, signal, shared);
+	t.after(() => transfers.dispose());
+
+	const receive = (event) => socket.onMessage(null, { data: JSON.stringify(event) });
+
+	const delta = { type: 'changed', tasks: [], progress: [], removed: [], directorySessions: [] };
+	const previous = Array.from({ length: 1000 }, (_, i) => ({
+		...task,
+		id: randomUUID(),
+		state: 'completed',
+		updatedAt: i,
+		paths: ['/done'],
+	}));
+	const batchId = randomUUID();
+	const running = {
+		...task,
+		id: randomUUID(),
+		batchId,
+		state: 'transferring',
+		totalBytes: 12,
+		fileProgress: { 0: 45 },
+	};
+	const finished = { ...running, id: randomUUID(), state: 'completed', bytes: 12 };
+	socket.onConnected();
+	receive({ type: 'snapshot', tasks: [...previous, finished, running], more: false });
+	const history = transfers.history.value;
+	const batches = transfers.batches.value;
+	const active = transfers.active.value;
+	const [row] = active;
+	assert.equal(history.length, 1000);
+	assert.equal(transfers.activeGroups.value[0].bytes, 12);
+	for (let i = 1; i <= 10; i++) {
+		const progress = {
+			id: running.id,
+			bytes: i,
+			totalBytes: 12,
+			completedItems: 0,
+			totalItems: 2,
+			currentFile: 'a',
+			speed: i,
+			updatedAt: 1000 + i,
+			fileProgress: { 1: i },
+		};
+		receive({ ...delta, progress: [progress, { ...progress, id: previous[0].id }] });
+		assert.equal(transfers.history.value, history);
+		assert.equal(transfers.batches.value, batches);
+		assert.equal(transfers.active.value, active);
+		assert.equal(transfers.activeGroups.value[0].bytes, 12 + i);
+		assert.equal(row.bytes, i);
+	}
+	assert.equal(previous[0].bytes, 0);
+	assert.equal(transfers.tasks.value[0].bytes, 0);
+	assert.deepEqual(row.fileProgress, { 0: 45, 1: 10 });
+	assert.deepEqual(calls, []);
+	await transfers.cancel([row]);
+	assert.deepEqual(calls, [['transfers/cancel', { ids: [running.id] }]]);
+	receive({ ...delta, tasks: [{ ...running, bytes: 10, state: 'canceled', updatedAt: 2000 }] });
+	assert.equal(transfers.activeGroups.value.length, 0);
+	assert.equal(transfers.history.value.length, 1001);
+	assert.equal(transfers.history.value[0].state, 'canceled');
+	assert.equal(transfers.history.value[0].bytes, 22);
+	await transfers.cancel([row]);
+	assert.equal(calls.length, 1);
+	socket.onDisconnected();
+	socket.onConnected();
+	receive({ type: 'snapshot', tasks: [previous[0]], more: true });
+	assert.equal(transfers.history.value.length, 1001);
+	receive({ type: 'snapshot', tasks: [running], more: false });
+	assert.equal(transfers.history.value.length, 1);
+	assert.equal(transfers.active.value[0].bytes, 0);
+	receive({ ...delta, removed: [running.id] });
+	assert.equal(transfers.active.value.length, 0);
+});

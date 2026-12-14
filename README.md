@@ -6,7 +6,7 @@
 | -------------------------------------------- | ------------------------------------ |
 | [认证管理](plugins/credentials/README.md)    | 管理凭据                             |
 | [连接管理](plugins/connections/README.md)    | 管理 SSH、RDP、VNC 档案              |
-| [远程终端](plugins/workspace/README.md)      | 终端、文件面板、服务器状态和快捷指令 |
+| [远程终端](plugins/workspace/README.md)      | 终端、服务器状态、指令和可选文件面板 |
 | [文件管理器](plugins/file-manager/README.md) | 文件列表、传输、预览和编辑           |
 | [远程桌面](plugins/remote-desktop/README.md) | RDP 和 VNC 客户端                    |
 | [OpenID Connect](plugins/oidc/README.md)     | 登录配置与授权窗口                   |
@@ -17,7 +17,7 @@
 
 ## 开发
 
-Go 宿主的 `dev` 分支读取本分支的 `catalog-dev.json`。该目录只收录已验证、可直接下载的开发包，不使用旧 Node 产物；开发包尚未发布时目录为空。测试环境可添加由下文打包命令生成的独立仓库。`catalog.json` 保留给 `main` 的正式发布。
+Go 宿主的开发构建默认读取本分支的 `catalog-dev.json`。该目录只收录已验证、可直接下载的开发包，不使用旧 Node 产物；开发包尚未发布时目录为空。测试环境可添加由下文打包命令生成的独立仓库。正式镜像默认读取 `main` 的 `catalog.json`。首发候选版本、兼容范围和依赖顺序见[独立版本与首发](DEVELOPMENT.md#独立版本与首发)。
 
 把 [Nexus Terminal](https://github.com/0honus0/nexus-terminal) 和本仓库分别检出到同级的 `host/` 和 `plugin/`，使用匹配的分支。浏览器 SDK、Rust SDK 和格式工具由宿主维护。宿主单独构建时无需检出插件。
 

@@ -8,6 +8,8 @@
 
 新插件在清单声明对 `@nexus-terminal/file-manager` 的依赖，通过 `context.use` 取得 `files` 服务，在依赖作用域内调用 `files.bindWindow(view, scope)`。每个窗口绑定一次。调用 `openSession(ownerId, { connectionId, endpoint })` 后，给 `panel` 传入相同的 `ownerId` 和可见状态 `active`。此方法返回该标签首次固定的 `binding`，作用域失效时返回 `undefined`。面板重新挂载时，调用方据此检查是否仍可与终端同步目录。关闭标签前用 `prepareClose` 核对草稿，确认关闭后调用 `closeSession`。
 
+面板连接 `/file-session?sessionId=…` 后，收到 `{"type":"attached","attachmentId":"…"}` 才能使用会话。异常断线后会话保留两分钟。面板用上次回执的 `attachmentId` 作为 `replaces` 重新挂接，即使旧连接尚未释放也能接替它。服务端只允许同一登录下的同一文件会话替换当前连接，成功后旧凭据失效，旧连接的关闭也不会释放新连接。会话不存在、登录不匹配或已有其他连接占用时返回关闭码 1008，面板保持断开。收到拒绝后，关闭标签不会删除该会话，直至本面板重新挂接成功。15 秒内未收到有效回执时，面板关闭本次连接。首次挂接使用正常关闭码 1000 回收会话，重挂使用异常关闭码以保留原会话。
+
 工作区传入该终端连接时的 `endpoint`。嵌入面板首次打开、重试或恢复丢失的文件会话都调用 `POST /terminal-sessions`，提交 `connectionId`、`endpoint` 和可选的跳板指纹。此入口不接受目标指纹替换。工作区和文件管理器必须成套更新，不按当前档案或旧入口兜底。独立窗口和明确指定的发送目标仍走 `POST /sessions`。浏览器在选定档案时记下版本，首次打开和逐次确认都提交同一 `expectedUpdatedAt`。连接管理在实际拨号所用的档案快照中核对该可选版本，变化时返回 409，文件管理器撤回过期的确认。请核对已更新的档案后重新选择。
 
 `binding` 由连接管理器在实际拨号时生成，调用方只核对相等性。恢复时提交 `expectedOrigin` 中的主机、端口、指纹和绑定标识，并固定 `manual: false`。连接管理器在启动任何跳板前核对目标和登录来源。文件管理器还会复核返回的 `origin`，若不一致则关闭新句柄。原连接仍可使用，切换需显式新建终端。来源校验不能代替宿主授权。
@@ -41,9 +43,11 @@ ZIP 压缩需要 zip 和 unzip，解压需要 unzip。tar.gz 和 tar.bz2 需要 
 
 点「多选文件」后，底栏显示已选数量、全选和批量操作。开启多选或已选中多个文件时，右键或长按其他文件仍操作当前选中项。未选中任何文件时，批量操作不可用。启用删除确认后，批量删除前可展开核对全部路径。取消确认会保留选择。
 
-文本、Markdown、CSV 和 TSV 文件的预览和编辑上限为 16 MiB。读取时核对声明长度和实际接收的字节数，预览上限不影响文件传输。
+文本、Markdown、CSV 和 TSV 的预览和编辑上限为 16 MiB。读取按远端文件原始字节数计算，保存按选定编码转码后含 BOM 的字节数计算。浏览器与插件之间使用 UTF-8，传输时正文可以超过 16 MiB。原始文件下载、上传和服务器间传输不受此预览上限影响。
 
-预览工具栏提供保存、预览与编辑切换、缩放、换行符和编码选择。Markdown 支持分栏。切换模式会保留草稿。选择编码会用该编码重新打开原始内容，有未保存的更改时会先请求确认。
+预览工具栏提供保存、预览与编辑切换、缩放、换行符和编码选择。Markdown 支持分栏。切换模式会保留草稿。编码菜单用于按指定编码重新读取远端文件，有未保存的更改时会先请求确认。自动识别只采样文件开头的 64 KiB，短文本、混合编码或后段出现不同编码时可能判断失败。可从 32 种编码中手动选择并重开。原文件发生变化时，重开会提示冲突并保留现有内容。
+
+普通保存沿用当前编码。有修改时可选择「按所选编码保存」转换为另一编码，窄屏可从更多菜单进入。UTF-8 和 UTF-16 之间转换时保留原有 BOM，改用其他编码会提示移除 BOM。如果某些字符无法用所选编码表示，保存会中止并保留草稿。请改用可表示这些字符的编码，例如 UTF-8。部分历史字符集允许同一字符有多种字节表示，修改后重新编码无法保证原字节形式完全不变。
 
 关闭文件标签、来源终端标签或整个来源窗口时，文件管理器会检查对应会话的所有预览窗口。发现未保存或正在保存的文档时，系统会保留来源并切换到该文档。保存或放弃修改后可再次关闭来源。关闭成功后，已载入的预览仍可只读查看。关闭失败时恢复编辑。页面恢复或手动重试时优先重新绑定仍在保留期内的原文件会话，保留草稿和预览。首次打开成功时的 `result.origin` 来自实际拨号结果，格式同 `endpoint`，不在会话列表中返回。独立标签重建丢失会话时使用相同的 `POST /terminal-sessions` 来源校验。修改名称、标签或备注不影响恢复。目标、路由、登录身份、凭据版本或指纹不一致时，不改连其他目标；请核对后新建文件标签。确认原会话已丢失后，替换前会检查草稿、保存状态和进行中的关闭请求。
 
@@ -81,24 +85,35 @@ NEXUS_TEST_CATALOG="$PWD/dist/catalog/catalog.json" go -C ../host test -count=1 
 
 请求通过宿主认证，路径相对于文件管理器插件入口。浏览器类型定义见 [shared](src/shared)。
 
-| 方法              | 路径                                                                                           | 功能                                                        |
-| ----------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| GET、PUT          | `/preferences`                                                                                 | 读取或设置删除确认偏好，默认开启                            |
-| GET、POST         | `/favorites`                                                                                   | 列出或新增收藏                                              |
-| PUT、DELETE       | `/favorites/{id}`                                                                              | 修改或删除收藏，分别在正文或查询参数传入 version            |
-| POST              | `/favorites/{id}/use`                                                                          | 更新最后使用时间                                            |
-| GET、POST、DELETE | `/path-history`                                                                                | 读取、置顶或移除历史路径                                    |
-| POST              | `/terminal-sessions`                                                                           | 在已验证的终端来源上打开附属文件连接                        |
-| GET、POST、DELETE | `/sessions`、`/sessions/{id}`                                                                  | 列出、打开或关闭当前登录会话的文件连接                      |
-| GET               | `/sessions/{id}/directory`、`files/resolve`、`files/search`                                    | 列目录、解析路径、按名称查找                                |
-| POST              | 会话下的 `files`、`files/permissions`、`files/remove`                                          | 新建、改名、删除或修改权限                                  |
-| GET、HEAD、PUT    | 会话下的 `file`                                                                                | 单文件下载、单段 Range、上传、校验原文件 SHA-256 后保存编辑 |
-| POST              | 会话下的 `files/upload-tree/preview`、`files/upload-tree`                                      | 检查目录树冲突，按 manifest 顺序接收 multipart 文件         |
-| POST、HEAD、GET   | 会话下的 `files/download-archive`、`files/download-archive/{ticket}`                           | 申请 60 秒有效的一次性票据，查看响应头或流式下载 ZIP        |
-| POST              | 会话下的 `files/transfer`、`files/send`、`files/compress`、`files/extract`                     | 受理复制、移动、发送、压缩或解压任务                        |
-| POST              | `/transfers/cancel`、`/transfers/{id}/cancel`、`/transfers/{id}/skip`、`/transfers/{id}/retry` | 批量或单项取消、跳过上传冲突、重试允许重放的任务            |
-| DELETE            | `/transfers/history`                                                                           | 移除当前登录会话已结束的任务                                |
-| WebSocket         | `/file-session?sessionId=…`、`/transfers`                                                      | 持有文件会话、订阅传输状态快照及增量更新                    |
+| 方法              | 路径                                                                                           | 功能                                                 |
+| ----------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| GET、PUT          | `/preferences`                                                                                 | 读取或设置删除确认偏好，默认开启                     |
+| GET、POST         | `/favorites`                                                                                   | 列出或新增收藏                                       |
+| PUT、DELETE       | `/favorites/{id}`                                                                              | 修改或删除收藏，分别在正文或查询参数传入 version     |
+| POST              | `/favorites/{id}/use`                                                                          | 更新最后使用时间                                     |
+| GET、POST、DELETE | `/path-history`                                                                                | 读取、置顶或移除历史路径                             |
+| POST              | `/terminal-sessions`                                                                           | 在已验证的终端来源上打开附属文件连接                 |
+| GET、POST、DELETE | `/sessions`、`/sessions/{id}`                                                                  | 列出、打开或关闭当前登录会话的文件连接               |
+| GET、DELETE       | `/sessions/{id}/directory`                                                                     | 分页列目录、释放未读的目录游标                       |
+| GET               | 会话下的 `files/resolve`、`files/search`                                                       | 解析路径、按名称查找                                 |
+| POST              | 会话下的 `files`、`files/permissions`、`files/remove`                                          | 新建、改名、删除或修改权限                           |
+| GET、HEAD、PUT    | 会话下的 `file`                                                                                | 单文件原始字节下载、单段 Range、上传                 |
+| GET、PUT          | 会话下的 `text`                                                                                | 读取、重开、校验原始 SHA-256 并按指定编码保存        |
+| POST              | 会话下的 `files/upload-tree/preview`、`files/upload-tree`                                      | 检查目录树冲突，按 manifest 顺序接收 multipart 文件  |
+| POST、HEAD、GET   | 会话下的 `files/download-archive`、`files/download-archive/{ticket}`                           | 申请 60 秒有效的一次性票据，查看响应头或流式下载 ZIP |
+| POST              | 会话下的 `files/transfer`、`files/send`、`files/compress`、`files/extract`                     | 受理复制、移动、发送、压缩或解压任务                 |
+| POST              | `/transfers/cancel`、`/transfers/{id}/cancel`、`/transfers/{id}/skip`、`/transfers/{id}/retry` | 批量或单项取消、跳过上传冲突、重试允许重放的任务     |
+| DELETE            | `/transfers/history`                                                                           | 移除当前登录会话已结束的任务                         |
+| WebSocket         | `/file-session?sessionId=…[&replaces=…]`、`/transfers`                                         | 持有文件会话、订阅传输状态快照及增量更新             |
+
+### 文本读写
+
+- `GET /sessions/{id}/text` 使用 `path`、`encoding`、`maxBytes`，可传 `fallback`（`gb18030` 或 `gbk`）。`encoding` 取 `auto` 或[编码菜单](src/shared/workspace-text-types.ts)中的标识。重开另传 `expectedHash`，其值为上次读取的远端原始字节 SHA-256 小写十六进制，包含 BOM。
+- 响应为 UTF-8 的 `text/plain`，按行解析 JSON。每个数据行含 `text`，最后一行含 `encoding`、`bom`、`hash` 和原始字节数 `size`。只有成功收到完整终行才能替换当前文档。失败终行带 `code`，解码失败时还返回原始 `hash` 和 `size`，允许用户手选编码重开。探测样本也用于实际解码，全文校验至最后一个字节，服务端只保留分块缓冲。请求取消、会话释放和空闲到期均回收读流。
+- `PUT /sessions/{id}/text` 使用 `path`、具体 `encoding`、`bom`、`size`、`maxBytes` 和 `expectedHash`。请求体为 `application/octet-stream`，发送不含额外 BOM 的 UTF-8 正文。`size` 是请求体实际字节数，`maxBytes` 约束目标文件。文件插件按块严格解码请求并编码，核验历史编码能还原原字符，检查暂存文件大小，保留原文件权限和所有者。发布前重读原文件，校验原始哈希与元数据，最后在同一目录原子替换。成功返回新的 `encoding`、`bom`、`hash`、`size`。错误响应为非 2xx 和 `code`。
+- 原始字节不匹配返回 `WORKSPACE_CONFLICT`。源文件在最后一次校验与改名之间仍可能被其他客户端修改，SFTP 不提供跨这两步的事务。转换失败或提交前取消会请求清理本次暂存文件。发布结果未确认时应核对远端文件，禁止自动重放。
+
+### 实例与存储
 
 偏好、收藏、路径历史通过宿主按插件 ID 隔离的 SQLite 存储保存。单次写请求含键名最多 1 MiB。收藏版本从 1 开始，修改时正文中的 `version` 必须是整数，删除时通过查询参数传入。修改或删除时若记录已移除或版本过期，返回 409 和 `WORKSPACE_CONFLICT`。任务和连接仅保存在内存中。文件会话从连接管理器同一次 `dial` 取得名称、来源、服务器身份 `serverIdentity` 与直传许可 `allowDirectTransfer`。同机判定只比较服务器身份，直传选择只消费许可，文件管理器不解释路由或凭据内容。收到建连结果时若请求已取消或连接信息不完整，立即释放返回的连接句柄。新建文件会话须在 10 秒内绑定 WebSocket，异常断开后可在 120 秒内重新绑定。正常关闭立即释放连接。插件停止时关闭持有的连接并清空内存状态。
 
@@ -130,6 +145,6 @@ NEXUS_TEST_CATALOG="$PWD/dist/catalog/catalog.json" go -C ../host test -count=1 
 
 ## 大目录和任务记录
 
-读取目录时从 `offset=0` 开始，接收 `path`、`entries` 和 `truncated`。当 `truncated` 为真时，使用已接收的条目数作为下一次偏移。递归复制按页展开目录，不按文件数量拒绝批量操作。超过宿主内联容量的 JSON 仍使用 `application/json`，由宿主和插件分块传递。
+读取目录时以 `path` 和 `offset=0` 请求首页，接收规范化的 `path`、`entries` 和 `truncated`。当 `truncated` 为真时，响应还包含本次遍历的 `cursor`。续页带上该游标、规范化路径和累计条目数 `offset`。同一次遍历只读取和排序一次，刷新从首页重新枚举。读完末页自动释放游标。提前停止时调用 `DELETE /sessions/{id}/directory?cursor=…`，浏览器断开后遗留的游标由服务端在闲置两分钟后清理。递归复制按页展开目录，不按文件数量拒绝批量操作。超过宿主内联容量的 JSON 仍使用 `application/json`，由宿主和插件分块传递。
 
-`files/send` 的 202 响应只确认受理，大批次仅附首批任务。`/transfers` 按页发送 `snapshot`，以 `more: false` 标记最后一页。分页期间产生的变更随后通过 `changed` 事件按任务 ID 合并。多目标执行计划共享同一份路径清单。清单过大时以 `pathCount` 标明完整选择数量，`paths` 仅提供摘要。ZIP 下载缺少完整清单时请重新选择文件。任务、连接和暂存进度不跨进程重启恢复。文件会话和传输订阅均已断开的用户，已结束的任务记录在 10 分钟后回收。下载流和 JSON 响应流闲置 120 秒后回收。
+`files/send` 的 202 响应只确认受理，大批次仅附首批任务。`/transfers` 按页发送 `snapshot`，以 `more: false` 标记最后一页。分页期间产生的变更随后通过 `changed` 事件按任务 ID 合并。已发送的任务仅有进度变化时，`progress` 只传计数、当前文件、速度和更新时间。任务状态或传输方式改变时发送完整任务。空闲时插件建议宿主每 250 毫秒检查一次跨窗口事件，活动任务沿用宿主低延迟轮询。多目标执行计划共享同一份路径清单。清单过大时以 `pathCount` 标明完整选择数量，`paths` 仅提供摘要。ZIP 下载缺少完整清单时请重新选择文件。任务、连接和暂存进度不跨进程重启恢复。文件会话和传输订阅均已断开的用户，已结束的任务记录在 10 分钟后回收。下载流和 JSON 响应流闲置 120 秒后回收。

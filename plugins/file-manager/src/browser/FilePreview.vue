@@ -10,6 +10,7 @@
 		Ellipsis,
 		Eye,
 		File,
+		FilePenLine,
 		Maximize,
 		Minus,
 		Pencil,
@@ -24,11 +25,10 @@
 		UiDialog,
 		UiDropdownMenu,
 		UiEmptyState,
+		UiField,
 		UiLoadingTiles,
 		UiSelect,
 	} from 'nexus-terminal/browser/ui';
-	import { sha256 } from '@noble/hashes/sha2.js';
-	import { bytesToHex } from '@noble/hashes/utils.js';
 	import type { EditorSettings } from './editor-preferences.js';
 	import FileLocation from './FileLocation.vue';
 	import {
@@ -44,13 +44,13 @@
 	import { localized } from '../../../../shared/browser/i18n/messages.js';
 	import { messages } from './messages.js';
 	import {
-		BinaryFileError,
-		decodeText,
-		encodeText,
+		isTextEncoding,
+		supportsBom,
 		textEncodings,
-		UnrepresentableTextError,
 		type EncodingChoice,
-	} from './text-encoding.js';
+		type TextEncoding,
+	} from '../shared/workspace-text-types.js';
+	import { TextFileError } from './files/text-stream.js';
 
 	import { usePinchZoom } from '../../../../shared/browser/composables/use-pinch-zoom.mjs';
 	import './preview-scrollport.css';
@@ -103,10 +103,10 @@
 	const editorVisible = computed(() => props.tab.mode !== 'preview' || props.tab.format.kind === 'text');
 	const editorOpened = ref(editorVisible.value);
 	const markdownRenderer = shallowRef<typeof import('./preview-markdown.js').renderMarkdown>();
-	const encodingOptions = computed(() => [
-		{ value: 'auto', label: copy.value.autoEncoding },
-		...Object.entries(textEncodings).map(([value, label]) => ({ value, label })),
-	]);
+	const saveEncodingOpen = ref(false);
+	const saveEncoding = ref<TextEncoding>('utf-8');
+	const saveEncodingOptions = Object.entries(textEncodings).map(([value, label]) => ({ value, label }));
+	const encodingOptions = computed(() => [{ value: 'auto', label: copy.value.autoEncoding }, ...saveEncodingOptions]);
 	const encodingValue = computed(() => props.tab.text?.encoding ?? props.tab.encodingChoice);
 	const endingOptions = computed(() =>
 		Object.entries(lineEndings)
@@ -159,6 +159,16 @@
 		...(editor.value && editorVisible.value && state.value === 'ready'
 			? [{ id: 'find', label: copy.value.find, icon: Search, disabled: !codeEditor.value }]
 			: []),
+		...(props.tab.text && state.value === 'ready'
+			? [
+					{
+						id: 'saveEncoding',
+						label: copy.value.saveEncoding,
+						icon: FilePenLine,
+						disabled: readOnly.value || !dirty.value || props.tab.saving,
+					},
+				]
+			: []),
 		{ id: 'download', label: copy.value.download, icon: ArrowDownToLine },
 		{
 			id: 'refresh',
@@ -190,7 +200,10 @@
 		const viewMode = modeOptions.value.find((option) => option.id === id)?.mode;
 		if (viewMode) props.tab.mode = viewMode;
 		else if (id === 'find') codeEditor.value?.openSearch();
-		else if (id === 'refresh') reload();
+		else if (id === 'saveEncoding' && props.tab.text && dirty.value && !readOnly.value && !props.tab.saving) {
+			saveEncoding.value = 'utf-8';
+			saveEncodingOpen.value = true;
+		} else if (id === 'refresh') reload();
 		else if (id === 'download') download();
 		else if (id === 'zoomIn') setZoom(currentZoom() + (imageSize.value ? 25 : 10));
 		else if (id === 'zoomOut') setZoom(currentZoom() - (imageSize.value ? 25 : 10));
@@ -199,10 +212,14 @@
 	}
 
 	function report(
-		code: keyof typeof messages.en.notices | 'WORKSPACE_PATH_COPY_FAILED' | 'WORKSPACE_TRANSFER_UNKNOWN',
+		code: keyof typeof messages.en.notices | 'WORKSPACE_PATH_COPY_FAILED',
 		level: 'info' | 'warn' = 'warn',
 	) {
 		if (!active.aborted) props.log.report({ code, level, userVisible: true });
+	}
+
+	function errorCode(cause: unknown) {
+		return cause instanceof Error && 'code' in cause ? cause.code : undefined;
 	}
 
 	async function copyFilePath() {
@@ -240,44 +257,16 @@
 		docx.value = undefined;
 		workbook.value = undefined;
 		try {
-			const bytes = (reopen && tab.bytes) || (await file.read(format.maxBytes, signal));
-			if (signal.aborted) return;
-			if (format.kind === 'pdf') {
-				const { default: component } = await import('./PdfPreview.vue');
-				if (signal.aborted) return;
-				pdf.value = { component, bytes };
-			} else if (format.kind === 'docx') {
-				const [{ renderDocxPreview }, { default: component }] = await Promise.all([
-					import('./docx-preview.js'),
-					import('./DocxPreview.vue'),
-				]);
-				if (signal.aborted) return;
-				const rendered = await renderDocxPreview(bytes, signal);
-				if (signal.aborted) return;
-				docx.value = { ...rendered, component };
-			} else if (format.kind === 'spreadsheet') {
-				const { default: component } = await import('./SpreadsheetPreview.vue');
-				if (signal.aborted) return;
-				spreadsheet.value = component;
-				workbook.value = { bytes, extension: format.extension };
-			} else if ('mime' in format) {
-				objectUrl.value = URL.createObjectURL(new Blob([bytes], { type: format.mime }));
-			} else {
-				let decoded;
-				try {
-					decoded = await decodeText(bytes, choice, format.encodingHint);
-				} catch (cause) {
-					if (signal.aborted) return;
-					if (tab.text) {
-						report('FILE_PREVIEW_DECODE_FAILED');
-						state.value = 'ready';
-					} else {
-						tab.bytes = bytes;
-						tab.encodingChoice = choice;
-						state.value = cause instanceof BinaryFileError ? 'binary' : 'invalidText';
-					}
-					return;
-				}
+			if ('language' in format) {
+				const decoded = await file.readText(
+					{
+						maxBytes: format.maxBytes,
+						encoding: choice,
+						fallback: format.encodingHint,
+						expectedHash: reopen ? (tab.text?.hash ?? tab.undecodedHash) : undefined,
+					},
+					signal,
+				);
 				if (signal.aborted) return;
 				if (format.kind === 'markdown') {
 					const { renderMarkdown } = await import('./preview-markdown.js');
@@ -288,23 +277,63 @@
 					if (signal.aborted) return;
 					spreadsheet.value = component;
 				}
-				tab.bytes = bytes;
+				file.source.signal.throwIfAborted();
+				tab.undecodedHash = undefined;
 				tab.encodingChoice = choice;
-				tab.text = openText(decoded, bytes);
+				tab.text = openText(decoded);
+			} else {
+				const bytes = await file.read(format.maxBytes, signal);
+				if (signal.aborted) return;
+				if (format.kind === 'pdf') {
+					const { default: component } = await import('./PdfPreview.vue');
+					if (signal.aborted) return;
+					pdf.value = { component, bytes };
+				} else if (format.kind === 'docx') {
+					const [{ renderDocxPreview }, { default: component }] = await Promise.all([
+						import('./docx-preview.js'),
+						import('./DocxPreview.vue'),
+					]);
+					if (signal.aborted) return;
+					const rendered = await renderDocxPreview(bytes, signal);
+					if (signal.aborted) return;
+					docx.value = { ...rendered, component };
+				} else if (format.kind === 'spreadsheet') {
+					const { default: component } = await import('./SpreadsheetPreview.vue');
+					if (signal.aborted) return;
+					spreadsheet.value = component;
+					workbook.value = { bytes, extension: format.extension };
+				} else if ('mime' in format) {
+					objectUrl.value = URL.createObjectURL(new Blob([bytes], { type: format.mime }));
+				}
 			}
 			state.value = 'ready';
 		} catch (cause) {
 			if (signal.aborted) return;
-			if (tab.text) {
-				report('FILE_PREVIEW_READ_FAILED');
-				state.value = 'ready';
+			if (file.source.signal.aborted) {
+				state.value = tab.text ? 'ready' : 'failed';
 				return;
 			}
-			state.value =
-				cause instanceof Error &&
-				['WORKSPACE_PREVIEW_TOO_LARGE', 'OFFICE_PREVIEW_TOO_LARGE'].includes(cause.message)
-					? 'tooLarge'
-					: 'failed';
+			const code = errorCode(cause);
+			const decodeFailed = code === 'WORKSPACE_TEXT_BINARY' || code === 'WORKSPACE_TEXT_INVALID';
+			const tooLarge =
+				code === 'WORKSPACE_PREVIEW_TOO_LARGE' ||
+				(cause instanceof Error &&
+					(cause.message === 'WORKSPACE_PREVIEW_TOO_LARGE' || cause.message === 'OFFICE_PREVIEW_TOO_LARGE'));
+			if (code === 'WORKSPACE_CONFLICT') report('FILE_PREVIEW_CONFLICT');
+			else if (tab.text)
+				report(
+					decodeFailed
+						? 'FILE_PREVIEW_DECODE_FAILED'
+						: tooLarge
+							? 'FILE_PREVIEW_TOO_LARGE'
+							: 'FILE_PREVIEW_READ_FAILED',
+				);
+			if (tab.text) state.value = 'ready';
+			else if (decodeFailed) {
+				if (cause instanceof TextFileError && cause.hash) tab.undecodedHash = cause.hash;
+				tab.encodingChoice = choice;
+				state.value = code === 'WORKSPACE_TEXT_BINARY' ? 'binary' : 'invalidText';
+			} else state.value = tooLarge ? 'tooLarge' : 'failed';
 		}
 	}
 
@@ -314,24 +343,24 @@
 	}
 
 	function reload() {
-		if (readOnly.value) return;
+		if (readOnly.value || props.tab.saving || state.value === 'loading') return;
 		pendingEncoding.value = undefined;
 		if (dirty.value) reloadPrompt.value = true;
 		else void load();
 	}
 
 	function chooseEncoding(value: unknown) {
-		if (typeof value !== 'string' || (value !== 'auto' && !Object.hasOwn(textEncodings, value))) return;
-		const choice = value as EncodingChoice;
-		if (choice === props.tab.encodingChoice || props.tab.saving || state.value === 'loading') return;
+		if (value !== 'auto' && !isTextEncoding(value)) return;
+		if (readOnly.value || props.tab.saving || state.value === 'loading') return;
 
 		if (dirty.value) {
-			pendingEncoding.value = choice;
+			pendingEncoding.value = value;
 			reloadPrompt.value = true;
-		} else void load(choice, true);
+		} else void load(value, true);
 	}
 
 	function confirmReload() {
+		if (readOnly.value || props.tab.saving || state.value === 'loading') return;
 		const choice = pendingEncoding.value;
 		void load(choice, choice !== undefined);
 	}
@@ -345,7 +374,7 @@
 		text.lineEnding = ending;
 	}
 
-	async function save() {
+	async function save(target?: TextEncoding) {
 		const { tab } = props;
 		const { format, text } = tab;
 		if (
@@ -362,27 +391,40 @@
 		tab.saving = true;
 		try {
 			const content = applyLineEndings(draft, lineEnding, text.mixedLineEndings);
-			const encoded = await encodeText(content, text.encoding, text.bom);
-			if (active.aborted) return;
-			if (encoded.byteLength > format.maxBytes) {
-				report('FILE_PREVIEW_TOO_LARGE');
+			// Blob silently substitutes unpaired surrogate code units.
+			if (/[\0\uD800-\uDFFF]/u.test(content)) {
+				report('FILE_PREVIEW_INVALID_CHARACTERS');
 				return;
 			}
-			await tab.file.save(new Blob([encoded]), text.hash, active);
-			if (active.aborted) return;
+			const encoding = target ?? text.encoding;
+			const saved = await tab.file.saveText(
+				new Blob([content]),
+				{
+					encoding,
+					bom: text.bom && supportsBom(encoding),
+					maxBytes: format.maxBytes,
+					expectedHash: text.hash,
+				},
+				active,
+			);
+			if (active.aborted || tab.file.source.signal.aborted) return;
+			if (target) tab.encodingChoice = target;
+			Object.assign(text, saved);
 			text.original = draft;
 			text.originalLineEnding = lineEnding;
 			text.mixedLineEndings = lineEnding === 'mixed' ? (content.match(/\r\n|\r|\n/gu) ?? []) : [];
-			text.hash = bytesToHex(sha256(encoded));
-			tab.bytes = encoded.buffer;
 			report('FILE_PREVIEW_SAVED', 'info');
 		} catch (cause) {
-			if (active.aborted) return;
-			const code = typeof cause === 'object' && cause !== null && 'code' in cause ? cause.code : undefined;
-			if (cause instanceof UnrepresentableTextError) report('FILE_PREVIEW_UNREPRESENTABLE');
+			if (active.aborted || tab.file.source.signal.aborted) return;
+			const code = errorCode(cause);
+			if (code === 'WORKSPACE_TEXT_UNREPRESENTABLE') report('FILE_PREVIEW_UNREPRESENTABLE');
+			else if (code === 'WORKSPACE_TEXT_INVALID' || code === 'WORKSPACE_TEXT_BINARY')
+				report('FILE_PREVIEW_INVALID_CHARACTERS');
+			else if (code === 'WORKSPACE_PREVIEW_TOO_LARGE') report('FILE_PREVIEW_TOO_LARGE');
 			else if (code === 'WORKSPACE_CONFLICT') report('FILE_PREVIEW_CONFLICT');
 			else if (code === 'WORKSPACE_ATOMIC_SAVE_UNAVAILABLE') report('FILE_PREVIEW_ATOMIC_SAVE_UNAVAILABLE');
-			else if (code === 'WORKSPACE_TRANSFER_UNKNOWN') report(code);
+			else if (code === 'WORKSPACE_TRANSFER_UNKNOWN' || cause instanceof TypeError)
+				report('FILE_PREVIEW_SAVE_UNKNOWN');
 			else report('FILE_PREVIEW_SAVE_FAILED');
 		} finally {
 			tab.saving = false;
@@ -608,7 +650,8 @@
 					density="compact"
 					:model-value="encodingValue"
 					:options="encodingOptions"
-					:aria-label="copy.encoding"
+					:aria-label="copy.reopenEncoding"
+					:disabled="readOnly"
 					@update:model-value="chooseEncoding"
 				/>
 			</div>
@@ -619,8 +662,8 @@
 					density="compact"
 					:model-value="encodingValue"
 					:options="encodingOptions"
-					:aria-label="copy.encoding"
-					:disabled="state === 'loading' || tab.saving"
+					:aria-label="copy.reopenEncoding"
+					:disabled="readOnly || state === 'loading' || tab.saving"
 					@update:model-value="chooseEncoding"
 				/>
 				<UiSelect
@@ -701,11 +744,35 @@
 					loading-animation="spinner"
 					:disabled="readOnly || !dirty || tab.saving"
 					@mousedown.prevent
-					@click="save"
+					@click="save()"
 					><Save :size="15"
 				/></UiButton>
 			</div>
 		</footer>
+
+		<UiDialog v-model:open="saveEncodingOpen" :title="copy.saveEncoding" :close-label="copy.editor.close">
+			<UiField :label="copy.encoding" v-slot="field">
+				<UiSelect
+					:id="field.id"
+					:model-value="saveEncoding"
+					:options="saveEncodingOptions"
+					@update:model-value="isTextEncoding($event) && (saveEncoding = $event)"
+				/>
+			</UiField>
+			<p v-if="tab.text?.bom && !supportsBom(saveEncoding)">{{ copy.removeBom }}</p>
+			<template #footer>
+				<UiButton appearance="ghost" @click="saveEncodingOpen = false">{{ copy.cancel }}</UiButton>
+				<UiButton
+					tone="primary"
+					:disabled="readOnly || !dirty || tab.saving"
+					@click="
+						saveEncodingOpen = false;
+						save(saveEncoding);
+					"
+					>{{ copy.save }}</UiButton
+				>
+			</template>
+		</UiDialog>
 
 		<UiDialog
 			v-model:open="reloadPrompt"
@@ -748,7 +815,7 @@
 	.file-preview__document[data-split] .file-preview__body {
 		border-inline-start: 1px solid var(--ui-border);
 	}
-	@container file-preview (max-width: 560px) {
+	@container file-preview (max-width: 620px) {
 		.file-preview__document[data-split] {
 			grid-template-columns: minmax(0, 1fr);
 			grid-template-rows: repeat(2, minmax(0, 1fr));
@@ -913,7 +980,7 @@
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
 	}
-	@container file-preview (max-width: 560px) {
+	@container file-preview (max-width: 620px) {
 		.file-preview__footer {
 			gap: 5px;
 			padding-inline: 7px;

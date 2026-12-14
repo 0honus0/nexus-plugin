@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-workspace"
-version = "0.0.2"
+version = "0.1.0"
 dependencies = [
  "anstyle-parse",
  "base64",

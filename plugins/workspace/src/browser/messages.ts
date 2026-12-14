@@ -203,6 +203,7 @@ export const messages = {
 			WORKSPACE_CONNECTION_REQUIRED: '请选择有效的 SSH 连接。',
 			WORKSPACE_CONNECTIONS_READ_FAILED: '无法读取连接列表。',
 			WORKSPACE_CREDENTIAL_REQUIRED: '请为此连接补充认证信息。',
+			WORKSPACE_REPLAY_INCOMPLETE: '较早的输出已超出缓存范围，恢复的终端画面可能不完整。',
 			WORKSPACE_SESSION_DISCONNECTED: 'SSH 连接已断开。',
 			WORKSPACE_RECONNECT_TARGET_CHANGED: '目标配置已变化。核对连接设置后手动重新连接。',
 			WORKSPACE_RECONNECT_CREDENTIAL_CHANGED: 'SSH 认证已变化。检查配置后手动重新连接。',
@@ -422,6 +423,7 @@ export const messages = {
 			WORKSPACE_CONNECTION_REQUIRED: 'Select a valid SSH connection.',
 			WORKSPACE_CONNECTIONS_READ_FAILED: 'Could not load connections.',
 			WORKSPACE_CREDENTIAL_REQUIRED: 'Link a credential to this connection.',
+			WORKSPACE_REPLAY_INCOMPLETE: 'Earlier output is no longer cached. The restored screen may be incomplete.',
 			WORKSPACE_SESSION_DISCONNECTED: 'SSH disconnected.',
 			WORKSPACE_RECONNECT_TIMEOUT: 'The SSH reconnect timed out.',
 			WORKSPACE_RECONNECT_TARGET_CHANGED:

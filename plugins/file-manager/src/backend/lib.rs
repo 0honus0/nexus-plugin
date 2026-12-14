@@ -184,10 +184,12 @@ fn handle(host: &dyn Host, req: Request) -> Response {
 mod tests;
 
 mod archive;
+mod codec;
 mod direct;
 mod remote;
 mod runtime;
 mod stream;
+mod text_file;
 mod transfer;
 mod tree;
 

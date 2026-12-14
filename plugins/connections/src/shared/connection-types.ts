@@ -34,6 +34,7 @@ const ConnectionProfileSchema = z.strictObject({
 const ipv6 = z.ipv6();
 
 function hostOnly(host: string): boolean {
+	if (/\p{Cc}/u.test(host)) return false;
 	if (!/[:\[\]]/u.test(host)) return true;
 	const address = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
 	return ipv6.safeParse(address.replace(/%[^%:\[\]]+$/u, '')).success;

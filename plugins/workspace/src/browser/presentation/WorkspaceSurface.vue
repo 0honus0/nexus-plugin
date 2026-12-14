@@ -170,6 +170,9 @@
 	}
 
 	const regionDefinitions = definitions.filter((item) => item.kind === 'region');
+	const mountedItems = computed(() =>
+		definitions.filter((item) => item.kind === 'tool' || config.value.regions.includes(item.id as WorkspacePane)),
+	);
 	const tools = computed(() =>
 		definitions.filter(
 			(item) =>
@@ -270,7 +273,7 @@
 			</template>
 			<div ref="parking" class="workspace-pane-parking" aria-hidden="true" />
 			<!-- Each Teleport needs its own render block so Vue unmounts its pane once. -->
-			<template v-for="item in definitions" :key="item.id">
+			<template v-for="item in mountedItems" :key="item.id">
 				<Teleport
 					v-if="parking"
 					:to="

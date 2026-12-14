@@ -115,9 +115,9 @@ impl Service {
             }
             "ssh.state" | "shell.open" | "shell.poll" | "shell.input" | "shell.resize"
             | "shell.close" | "sftp.realpath" | "sftp.stat" | "sftp.readlink" | "sftp.symlink"
-            | "sftp.stage.path" | "sftp.list" | "sftp.read" | "sftp.write" | "sftp.mkdir"
-            | "sftp.remove" | "sftp.rename" | "sftp.chmod" | "sftp.chown" | "sftp.close"
-            | "sftp.search" => {}
+            | "sftp.stage.path" | "sftp.list" | "sftp.list.close" | "sftp.read" | "sftp.write"
+            | "sftp.mkdir" | "sftp.remove" | "sftp.rename" | "sftp.chmod" | "sftp.chown"
+            | "sftp.close" | "sftp.search" => {}
             _ => return Err(BAD),
         }
         ssh(host, method, input)

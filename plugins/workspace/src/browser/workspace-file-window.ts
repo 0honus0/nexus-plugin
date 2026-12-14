@@ -63,10 +63,10 @@ export function useWorkspaceFilePane(
 		{ immediate: true },
 	);
 	watch(
-		[opened, () => props.terminalAvailable, () => props.session.endpoint.binding],
-		([entry, connected, binding], _, onCleanup) => {
+		[opened, files, () => props.terminalAvailable, () => props.session.endpoint.binding],
+		([entry, owner, connected, binding], _, onCleanup) => {
 			terminalDirectory.value = undefined;
-			if (!entry || !connected || entry.binding !== binding) return;
+			if (!entry || entry.owner !== owner || !connected || entry.binding !== binding) return;
 			const operation = new AbortController();
 			onCleanup(() => operation.abort());
 			terminalDirectory.value = new TerminalDirectory(

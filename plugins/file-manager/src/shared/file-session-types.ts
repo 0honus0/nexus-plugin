@@ -18,6 +18,11 @@ export function sameFileSessionIdentity(left: FileSessionIdentity, right: FileSe
 	return left.connectionId === right.connectionId && left.serverIdentity === right.serverIdentity;
 }
 
+export const FileAttachmentSchema = z.strictObject({
+	type: z.literal('attached'),
+	attachmentId: z.uuid(),
+});
+
 export const FileSessionListSchema = z.strictObject({ items: z.array(FileSessionSchema) });
 
 const FileOriginSchema = z.strictObject({

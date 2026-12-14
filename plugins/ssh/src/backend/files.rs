@@ -19,6 +19,7 @@ use tokio::{
 };
 
 mod channel;
+mod listing;
 pub(crate) use channel::open;
 #[cfg(test)]
 mod tests;
@@ -84,6 +85,7 @@ pub(crate) struct Files {
     // Per SSH connection. Only exclusive creates and completed direct transfers
     // can confer ownership. The value permits a recursive directory cleanup.
     stages: RefCell<HashMap<String, bool>>,
+    listings: HashMap<String, listing::Listing>,
     session: Option<channel::Session>,
 }
 
@@ -101,6 +103,17 @@ impl Files {
     ) -> Response {
         if method == "sftp.close" {
             self.close().await;
+            return Ok((200, json!({})));
+        }
+        if method == "sftp.list.close" {
+            if input.as_object().is_none_or(|args| args.len() != 2) {
+                return Err(INVALID);
+            }
+            let id = input["cursor"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or(INVALID)?;
+            self.listings.remove(id);
             return Ok((200, json!({})));
         }
         if host.cancelled() {
@@ -121,7 +134,7 @@ impl Files {
                 _ = cancelled(host) => return Err(Problem(409,"SSH_OPERATION_CANCELLED")),
             },
         };
-        let result = dispatch(&fs, method, request, host, self.stages.get_mut()).await;
+        let result = dispatch(&fs, method, request, host, self).await;
         if matches!(result, Err(UNKNOWN | DISCONNECTED)) {
             let _ = fs.close().await;
         } else {
@@ -131,6 +144,7 @@ impl Files {
     }
 
     pub(crate) async fn close(&mut self) {
+        self.listings.clear();
         if let Some(fs) = self.session.take() {
             let _ = fs.close().await;
         }
@@ -152,10 +166,16 @@ async fn dispatch(
     method: &str,
     request: Request,
     host: &dyn Host,
-    stages: &mut HashMap<String, bool>,
+    files: &mut Files,
 ) -> FileResult<Value> {
+    let call = async {
+        if method == "sftp.list" {
+            return listing::page(fs, request, &mut files.listings).await;
+        }
+        request.execute(fs, method, files.stages.get_mut()).await
+    };
     tokio::select! {
-        result = request.execute(fs, method, stages) => result,
+        result = call => result,
         _ = cancelled(host) => Err(UNKNOWN),
     }
 }
@@ -253,6 +273,7 @@ struct Request {
     destination: String,
     target: String,
     query: String,
+    cursor: Option<String>,
     offset: u64,
     length: usize,
     mode: Option<u32>,
@@ -277,6 +298,9 @@ impl Request {
             return Err(INVALID);
         }
         let request = Self::parse(input)?;
+        if request.cursor.is_some() != (method == "sftp.list") {
+            return Err(INVALID);
+        }
         if request.stage || method == "sftp.stage.close" {
             let path = &request.path;
             let copy = copy_stage(path);
@@ -347,12 +371,11 @@ impl Request {
                 .map_err(file_error)?;
                 return Ok(metadata(path, &attrs, true));
             }
-            "sftp.list" => return list(fs, path, "", self.offset).await,
             "sftp.search" => {
                 if self.query.trim().is_empty() || self.query.len() > 1024 {
                     return Err(INVALID);
                 }
-                return list(fs, path, &self.query, self.offset).await;
+                return listing::search(fs, path, &self.query, self.offset).await;
             }
             "sftp.mkdir" if self.parents => mkdir_all(fs, path).await?,
             "sftp.mkdir" => {
@@ -533,62 +556,6 @@ async fn mkdir_all(fs: &SftpSession, path: &str) -> FileResult<()> {
         }
     }
     Ok(())
-}
-
-async fn list(fs: &SftpSession, name: &str, query: &str, mut offset: u64) -> FileResult<Value> {
-    let root = real_path(fs, name).await?;
-    let mut queue = VecDeque::from([root.clone()]);
-    let mut entries = Vec::new();
-    let mut truncated = false;
-    let filter = query.to_lowercase();
-    let mut budget = 1usize << 20;
-    'visit: while let Some(dir) = queue.pop_front() {
-        let listing = match fs.read_dir(dir.as_str()).await.map_err(file_error) {
-            Ok(listing) => listing,
-            Err(DENIED | NOT_FOUND) if dir != root => {
-                truncated = true;
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        let mut items: Vec<_> = listing
-            .map(|entry| (entry.file_name(), entry.metadata()))
-            .collect();
-        items.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-        for (name, attrs) in items {
-            let path = join(&dir, &name)?;
-            if !query.is_empty() {
-                if attrs.is_dir() {
-                    queue.push_back(path.clone());
-                }
-                if !name.to_lowercase().contains(&filter) {
-                    continue;
-                }
-            }
-            if offset > 0 {
-                offset -= 1;
-                continue;
-            }
-            let mut entry = metadata(&path, &attrs, false);
-            if !query.is_empty() {
-                entry["relativePath"] = json!(&path[root.trim_end_matches('/').len() + 1..]);
-            }
-            // These are page boundaries, not limits on the directory.
-            let size = serde_json::to_vec(&entry).map_err(|_| FAILED)?.len() + 1;
-            if entries.len() >= 1000 || size > budget {
-                truncated = true;
-                break 'visit;
-            }
-            budget -= size;
-            entries.push(entry);
-        }
-    }
-    let mut result = json!({"truncated":truncated});
-    result["entries"] = Value::Array(entries);
-    if query.is_empty() {
-        result["path"] = json!(root);
-    }
-    Ok(result)
 }
 
 pub(crate) async fn remove_tree(fs: &SftpSession, root: &str, owned_stage: bool) -> FileResult<()> {

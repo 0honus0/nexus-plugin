@@ -41,7 +41,12 @@ for (const file of globSync('plugins/*/package.json').sort()) {
 		// Catch indirect imports through shared helpers and lazy chunks too.
 		for (const id of Object.keys(chunk.modules)) {
 			const [owner, source, layer] = relative(resolve('plugins'), id).split(sep);
-			if (owner !== name && source === 'src' && layer === 'browser') {
+			if (
+				owner !== name &&
+				source === 'src' &&
+				(layer === 'browser' ||
+					Object.hasOwn(manifest.nexus.optionalServices ?? {}, '@nexus-terminal/' + owner))
+			) {
 				throw new Error(name + ': bundled another plugin implementation ' + id);
 			}
 		}

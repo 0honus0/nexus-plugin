@@ -1,4 +1,5 @@
 import { terminalScreen } from './terminal-screen';
+import type { TerminalSegment } from '../../shared/workspace-types';
 import type { IDisposable, Terminal } from '@xterm/xterm';
 import type { LocalEchoMode } from '../../shared/workspace-catalog-types';
 import { TerminalLocalEcho, terminalTextWidth } from './terminal-local-echo';
@@ -21,6 +22,7 @@ export class TerminalEchoLayer {
 	#disposed = false;
 	#epoch = 0;
 	#restoration = 0;
+	#duringRestore?: Uint8Array[];
 	#predictionEnabled = false;
 	#expiry: ReturnType<typeof setTimeout> | undefined;
 	#echoLine: { row: number; column: number; prefix: string } | undefined;
@@ -178,19 +180,36 @@ export class TerminalEchoLayer {
 		this.#composing = false;
 	};
 
-	snapshot(data: string, cols: number, rows: number, onReady: () => void) {
+	get settled() {
+		return !this.#disposed && !this.#writes && !this.#duringRestore;
+	}
+
+	snapshot(data: string, cols: number, rows: number, onReady: () => void, tail: readonly TerminalSegment[] = []) {
 		const generation = ++this.#restoration;
 		this.reset();
-		this.terminal.resize(cols, rows);
-		this.#writes++;
-		// RIS resets in parser order. terminal.reset() would leave queued old output
-		// to paint after the reset and duplicate parts of the restored snapshot.
-		this.terminal.write('\x1bc' + data, () => {
-			this.#writes--;
-			if (this.#disposed || generation !== this.#restoration) return;
-			onReady();
-			this.#schedule();
-		});
+		const waiting: Uint8Array[] = [];
+		this.#duringRestore = waiting;
+		let index = 0;
+
+		const paint = (segment: TerminalSegment) => {
+			if (this.terminal.cols !== segment.cols || this.terminal.rows !== segment.rows)
+				this.terminal.resize(segment.cols, segment.rows);
+			this.#writes++;
+			this.terminal.write(segment.data, () => {
+				this.#writes--;
+				if (this.#disposed || generation !== this.#restoration) return;
+				const next = tail[index++];
+				if (next) return paint(next);
+				this.#duringRestore = undefined;
+				onReady();
+				for (const bytes of waiting) this.write(bytes);
+				this.#schedule();
+			});
+		};
+
+		// Cancel any interrupted escape before RIS. Queue each resize after
+		// the previous grid has painted, and live output after the final grid.
+		paint({ data: '\x18\x1bc' + data, cols, rows });
 	}
 
 	input(data: string, predict: boolean) {
@@ -202,6 +221,10 @@ export class TerminalEchoLayer {
 	}
 
 	write(data: Uint8Array) {
+		if (this.#duringRestore) {
+			this.#duringRestore.push(data);
+			return;
+		}
 		// Decode in the caller's frame order, never asynchronously through Blob.text().
 		const generation = this.#epoch;
 		if (!this.#writes) this.#echoLine = this.#readEchoLine();
@@ -234,6 +257,7 @@ export class TerminalEchoLayer {
 
 	dispose() {
 		this.#disposed = true;
+		this.#duringRestore = undefined;
 		this.reset();
 		cancelAnimationFrame(this.#frame);
 		this.#subscriptions.forEach((item) => item.dispose());

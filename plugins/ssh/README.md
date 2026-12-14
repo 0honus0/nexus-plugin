@@ -23,7 +23,7 @@
 
 ## 文件与跨服务器直传
 
-- `sftp.list` 按文件名排序，`offset` 为已读条目数。响应含 `path`、`entries` 和 `truncated`。继续读取时按本次实际返回条目数推进。每页最多 1000 条并受消息字节预算限制。分页不冻结远端目录。链接通过 `sftp.readlink` 读取原始指向，`sftp.symlink` 按 `path` 与 `target` 原样建立。
+- `sftp.list` 每次遍历由调用方生成独立的 `cursor`，在原连接上从 `offset=0` 开始。SSH 读取一次目录，按文件名排序，返回 `path`、`entries` 和 `truncated`。续页使用同一游标和累计已读条目数。每页最多 1000 条并受消息字节预算限制。后续变更在新遍历中可见。末页、读取错误或连接关闭时释放剩余条目。中途取消使用 `sftp.list.close` 并传入 `handle` 和 `cursor`。链接通过 `sftp.readlink` 读取原始指向，`sftp.symlink` 按 `path` 与 `target` 原样建立。
 - `sftp.stage.path` 接收连接 `handle`、目标目录绝对路径 `path` 和用途 `kind`（`copy` 或 `upload`），返回目录内的候选 `path`。生成路径不会创建文件或登记清理权。首个独占写入、目录创建或符号链接创建设置 `stage: true`。只有实际创建成功或直传完成后才在所属连接登记。发布后注销，`sftp.stage.close` 仅按连接清理已登记的路径。
 - SFTP 续写只打开已有文件，通过打开的句柄确认文件长度等于写入偏移。普通 SFTP 和 PTY 请求超时只取消对应通道。写入结果不确定时调用方应核对远端状态，禁止自动重放。
 - `transfer.start` 接收已连接的源 `handle`、目标 `targetHandle`、`method`（`local`、`auto`、`rsync`、`scp`）、源文件或目录绝对路径 `path` 和目标暂存路径 `destination`（使用 `sftp.stage.path` 的 `copy` 结果）。通过 `transfer.poll` 查询任务状态、方式和字节进度，通过 `transfer.close` 取消或回收。最终发布和移动由文件管理器控制。

@@ -16,7 +16,6 @@ import { GoHost } from '../../../../host/tests/fixtures/go-host.ts';
 const catalog = process.env.NEXUS_TEST_CATALOG;
 assert.ok(catalog, 'Set NEXUS_TEST_CATALOG to the built local catalog.json');
 const entries = JSON.parse(await readFile(catalog, 'utf8'));
-const workspace = entries.find(({ id }) => id === '@nexus-terminal/workspace');
 const directory = await mkdtemp(join(tmpdir(), 'nexus-workspace-'));
 const host = new GoHost(join(directory, 'data'));
 const artifacts = new Map();
@@ -76,23 +75,26 @@ try {
 	await request('/api/auth/initialize', { username: 'fixture', password: randomUUID() });
 	const market = plugin('marketplace');
 	const source = await request(market + '/repositories', { url: base + '/catalog.json' });
-	const plan = await request(market + '/manager/install-plan', {
-		kind: 'repository',
-		repositoryId: source.id,
-		pluginId: workspace.id,
-		version: workspace.versions[0].package.version,
-	});
-	assert.deepEqual(plan.blockers, []);
-	const operation = await request(market + '/manager/install', { target: plan.target, revision: plan.revision });
-	await expect
-		.poll(
-			async () => {
-				const record = await request(market + '/manager/operations/' + operation.id);
-				return record.state;
-			},
-			{ timeout: 60_000 },
-		)
-		.toBe('succeeded');
+	for (const id of ['@nexus-terminal/workspace', '@nexus-terminal/file-manager']) {
+		const entry = entries.find((item) => item.id === id);
+		const plan = await request(market + '/manager/install-plan', {
+			kind: 'repository',
+			repositoryId: source.id,
+			pluginId: id,
+			version: entry.versions[0].package.version,
+		});
+		assert.deepEqual(plan.blockers, []);
+		const operation = await request(market + '/manager/install', { target: plan.target, revision: plan.revision });
+		await expect
+			.poll(
+				async () => {
+					const record = await request(market + '/manager/operations/' + operation.id);
+					return record.state;
+				},
+				{ timeout: 60_000 },
+			)
+			.toBe('succeeded');
+	}
 
 	const credential = await request(plugin('credentials') + '/credentials', {
 		credential: { type: 'password', name: 'Fixture', username: fixture.username, password: fixture.password },
@@ -316,13 +318,65 @@ try {
 		await expect(preview).toHaveClass(/is-focused/);
 		await expect(sourceWindow).toBeVisible();
 		await editor.click();
-		const saved = page.waitForResponse(
-			(response) => response.request().method() !== 'GET' && new URL(response.url()).pathname.endsWith('/file'),
-		);
+
+		const nextSave = () =>
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'PUT' && new URL(response.url()).pathname.endsWith('/text'),
+			);
+
+		const saved = nextSave();
 		await page.keyboard.press('Control+s');
-		assert.equal((await saved).status(), 204);
+		assert.equal((await saved).status(), 200);
+		await expect(page.locator('.file-preview__save')).toBeDisabled();
 		await openFile('Nexus Playground');
-		console.log('SFTP list, preview, edit, save and reopen verified');
+
+		async function reopenAs(name) {
+			const request = page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					url.pathname.endsWith('/text') &&
+					url.searchParams.get('encoding') === name.toLowerCase()
+				);
+			});
+			await page.locator('.file-preview__encoding').click();
+			await page.getByRole('option', { name, exact: true }).click();
+			const response = await request;
+			assert.equal(response.status(), 200);
+			assert.match(new URL(response.url()).searchParams.get('expectedHash'), /^[a-f0-9]{64}$/u);
+			await expect(page.locator('.file-preview__encoding')).toHaveText(name);
+		}
+
+		await reopenAs('GBK');
+		await editor.click();
+		await page.keyboard.press('Control+a');
+		await page.keyboard.insertText('中文测试');
+		const legacySave = nextSave();
+		await page.keyboard.press('Control+s');
+		const legacy = await legacySave;
+		assert.equal(legacy.status(), 200);
+		assert.equal((await legacy.json()).size, 8);
+		await expect(page.locator('.file-preview__save')).toBeDisabled();
+		await reopenAs('GB18030');
+		await expect(editor).toContainText('中文测试');
+		await reopenAs('GBK');
+		await editor.click();
+		await page.keyboard.press('Control+End');
+		await page.keyboard.insertText('😀');
+		const rejected = nextSave();
+		await page.keyboard.press('Control+s');
+		assert.equal((await (await rejected).json()).code, 'WORKSPACE_TEXT_UNREPRESENTABLE');
+		await expect(editor).toContainText('中文测试😀');
+		await page.getByRole('button', { name: 'Save with encoding', exact: true }).click();
+		const dialog = page.getByRole('dialog', { name: 'Save with encoding' });
+		await expect(dialog.getByRole('combobox')).toHaveText('UTF-8');
+		const utf8Save = nextSave();
+		await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+		assert.equal((await (await utf8Save).json()).encoding, 'utf-8');
+		await expect(page.locator('.file-preview__save')).toBeDisabled();
+		await openFile('中文测试😀');
+		console.log('SFTP editing, GBK reopen, rejected save and UTF-8 retry verified');
 	}
 
 	async function mobileTerminal() {

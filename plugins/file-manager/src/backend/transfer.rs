@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     archive::ArchiveJob,
     direct::{Direct, Method, Outcome},
-    remote::{dial, Open, Session},
+    remote::{dial, Cursor, Open, Session},
     runtime::State,
     stream::CHUNK,
 };
@@ -56,7 +56,7 @@ enum Work {
     More {
         from: String,
         to: String,
-        offset: usize,
+        cursor: Cursor,
     },
 }
 struct Removal {
@@ -209,6 +209,9 @@ impl State {
     }
     fn push_new(&mut self, task: Task) {
         let id = task.id().to_owned();
+        if self.job_search_end > 0 || task.job.is_some() {
+            self.job_search_end += 1;
+        }
         self.tasks.push_front(task);
         self.notify(&id);
     }
@@ -288,7 +291,13 @@ impl State {
             }
             None => Ok(()),
         };
-        self.downloads.retain(|_, d| d.task.as_deref() != Some(id));
+        self.downloads.retain(|_, d| {
+            if d.task.as_deref() != Some(id) {
+                return true;
+            }
+            d.close_listings(host);
+            false
+        });
         match result {
             Ok(()) => self.finish(id, if skip { "skipped" } else { "canceled" }, None),
             Err(e) => {
@@ -598,10 +607,14 @@ impl State {
     }
 
     pub fn advance(&mut self, host: &dyn Host) -> bool {
-        // A single step yields to control events when a remote job is running.
-        let Some(i) = self.tasks.iter().rposition(|t| t.job.is_some()) else {
+        // New records enter at the front. Removing history can only move a
+        // job closer to the front. Skip the already drained tail on every tick.
+        let end = self.job_search_end.min(self.tasks.len());
+        let Some(i) = self.tasks.range(..end).rposition(|t| t.job.is_some()) else {
+            self.job_search_end = 0;
             return false;
         };
+        self.job_search_end = i + 1;
         let task = &mut self.tasks[i];
         let mut job = match task.job.take().unwrap() {
             Job::Archive(job) => return self.advance_archive(host, i, job, false).unwrap_or(true),
@@ -649,6 +662,19 @@ fn metadata(source: &Value, destination: &Value) -> [u8; 32] {
 
 impl Copy {
     fn cleanup(&mut self, host: &dyn Host, cleanup_unconfirmed: &mut bool) -> Result<(), Problem> {
+        let captured = self
+            .entry
+            .as_ref()
+            .and_then(|entry| entry.tree_move.as_ref());
+        for work in self
+            .pending
+            .iter()
+            .chain(captured.into_iter().flat_map(|tree| &tree.pending))
+        {
+            if let Work::More { cursor, .. } = work {
+                self.plan.source.close_listing(host, &cursor.id);
+            }
+        }
         let Some(dst) = &self.plan.destination else {
             return Ok(());
         };
@@ -753,15 +779,14 @@ impl Copy {
                 }
             }
             let (from, to) = match self.pending.pop_front().ok_or(FAILED)? {
-                Work::More { from, to, offset } => {
+                Work::More { from, to, cursor } => {
                     load_children(
                         &mut self.pending,
                         host,
                         src,
                         Some(t),
                         (from, to),
-                        offset,
-                        local_move,
+                        Some(cursor),
                     )?;
                     return Ok(false);
                 }
@@ -835,15 +860,7 @@ impl Copy {
                     dst.call(host, "sftp.mkdir", json!({"path":to}))?;
                 }
                 t.view["method"] = json!("sftp");
-                load_children(
-                    &mut self.pending,
-                    host,
-                    src,
-                    Some(t),
-                    (from, to),
-                    0,
-                    local_move,
-                )?;
+                load_children(&mut self.pending, host, src, Some(t), (from, to), None)?;
             } else if matches!(attrs["kind"].as_str(), Some("file" | "link" | "directory")) {
                 let tmp = dst.stage_path(host, parent(&to), "copy")?;
                 if tmp == to || tmp == from && src.identity == dst.identity {
@@ -951,26 +968,21 @@ fn load_children(
     src: &Session,
     task: Option<&mut Task>,
     (from, to): (String, String),
-    offset: usize,
-    local_move: bool,
+    cursor: Option<Cursor>,
 ) -> Result<(), Problem> {
-    let listing = src.list_page(host, &from, offset)?;
+    let (listing, next) = src.list_page(host, &from, cursor)?;
     let entries = listing["entries"].as_array().ok_or(FAILED)?;
     if let Some(t) = task {
         t.view["totalItems"] =
             json!(t.view["totalItems"].as_u64().unwrap_or_default() + entries.len() as u64);
     }
-    // Renaming a child shrinks the source listing, shifting subsequent page
-    // offsets. Read this level before moving children. Other walks stay paged.
-    let mut more = (listing["truncated"] == true).then(|| Work::More {
-        from: from.clone(),
-        to: to.clone(),
-        offset: offset + entries.len(),
-    });
-    if !local_move {
-        if let Some(page) = more.take() {
-            pending.push_front(page);
-        }
+    // The cursor owns the original order even when moving earlier children.
+    if let Some(cursor) = next {
+        pending.push_front(Work::More {
+            from: from.clone(),
+            to: to.clone(),
+            cursor,
+        });
     }
     for entry in entries.iter().rev() {
         let name = text(&entry["name"])?;
@@ -978,9 +990,6 @@ fn load_children(
             return Err(INVALID_FILE);
         }
         pending.push_front(Work::Entry(join(&from, name), join(&to, name)));
-    }
-    if let Some(page) = more {
-        pending.push_front(page);
     }
     Ok(())
 }
@@ -1008,16 +1017,8 @@ impl TreeMove {
     fn capture(&mut self, host: &dyn Host, src: &Session) -> Result<bool, Problem> {
         match self.pending.pop_front() {
             None => return Ok(false),
-            Some(Work::More { from, to, offset }) => {
-                load_children(
-                    &mut self.pending,
-                    host,
-                    src,
-                    None,
-                    (from, to),
-                    offset,
-                    false,
-                )?;
+            Some(Work::More { from, to, cursor }) => {
+                load_children(&mut self.pending, host, src, None, (from, to), Some(cursor))?;
             }
             Some(Work::Entry(from, to)) => {
                 let attrs = src.attrs(host, &from)?;
@@ -1029,8 +1030,7 @@ impl TreeMove {
                             src,
                             None,
                             (from.clone(), to.clone()),
-                            0,
-                            false,
+                            None,
                         )?;
                         None
                     }

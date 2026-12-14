@@ -1,6 +1,8 @@
 //! Absolute byte cursors keep pagination stable while output rolls in.
 //! The replay parser advances with the 128 KiB window, independent of how
 //! much history is retained. Reattachment never scans a full journal.
+mod checkpoint;
+
 use crate::{
     streams::{self, Blocks},
     Reply,
@@ -24,6 +26,9 @@ struct Boundary {
     state: State,
     sequence: Vec<u8>,
     modes: [u8; MODES.len()],
+    // SerializeAddon omits DECSTBM. Retain raw replay for custom margins.
+    margins: [(u32, u32); 2],
+    alternate: bool,
 }
 
 fn advance(state: &mut State, byte: u8) -> Action {
@@ -52,6 +57,21 @@ impl Boundary {
         }
         if action == Action::EscDispatch && self.sequence == b"\x1bc" {
             self.modes.fill(0);
+            self.margins = [(0, 0); 2];
+            self.alternate = false;
+        } else if action == Action::CsiDispatch
+            && byte == b'r'
+            && self.sequence.starts_with(b"\x1b[")
+        {
+            let params =
+                std::str::from_utf8(&self.sequence[2..self.sequence.len() - 1]).unwrap_or_default();
+            let mut numbers = params
+                .split(';')
+                .map(|s| s.parse::<u32>().unwrap_or_default());
+            self.margins[usize::from(self.alternate)] = (
+                numbers.next().unwrap_or_default(),
+                numbers.next().unwrap_or_default(),
+            );
         } else if action == Action::CsiDispatch
             && matches!(byte, b'h' | b'l')
             && self.sequence.len() < 64
@@ -59,6 +79,12 @@ impl Boundary {
         {
             if let Ok(params) = std::str::from_utf8(&self.sequence[3..self.sequence.len() - 1]) {
                 for value in params.split(';').filter_map(|p| p.parse::<u16>().ok()) {
+                    if matches!(value, 47 | 1047 | 1049) {
+                        self.alternate = byte == b'h';
+                        if !self.alternate {
+                            self.margins[1] = (0, 0);
+                        }
+                    }
                     if let Some(i) = MODES.iter().position(|m| *m == value) {
                         self.modes[i] = byte;
                     }
@@ -111,6 +137,7 @@ fn plain_from(mut state: State, text: &str) -> String {
 
 #[derive(Default)]
 pub struct History {
+    checkpoint: checkpoint::Checkpoint,
     chunks: Blocks,
     // ANSI parser state at each block start already visited by the replay
     // scanner. Trimming keeps these aligned with the retained blocks.
@@ -183,6 +210,7 @@ impl History {
             self.boundary.consume(&block[..count]);
             self.replay_start += count;
         }
+        self.expire_checkpoint();
         self.trim(if marked { self.cut(LIMIT) } else { cut });
     }
 

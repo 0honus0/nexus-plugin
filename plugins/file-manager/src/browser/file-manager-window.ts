@@ -18,7 +18,11 @@ import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-sha
 
 import { z } from 'zod';
 import { useFileManagerI18n } from './file-manager-i18n.js';
-import { OpenFileSessionResultSchema, type FileSessionInfo } from '../shared/file-session-types.js';
+import {
+	FileAttachmentSchema,
+	OpenFileSessionResultSchema,
+	type FileSessionInfo,
+} from '../shared/file-session-types.js';
 import { PreviewSession } from './preview-document.js';
 import type { FileManagerOpenFile } from './file-document-types.js';
 import type { FileEntry } from '../shared/workspace-file-types.js';
@@ -57,6 +61,8 @@ interface FileWindowSession {
 	host?: HostConfirmation;
 	connectionHost?: string;
 	session?: FileSessionInfo;
+	attachmentId?: string;
+	attachmentRejected?: boolean;
 	socket?: ReturnType<PluginContextApi['app']['ws']['connect']>;
 	opening?: Promise<void>;
 	releasing?: Promise<void>;
@@ -447,21 +453,58 @@ export class FileManagerWindow implements FileManagerWindowApi {
 	#attach(id: string, entry: FileWindowSession, session: FileSessionInfo): void {
 		entry.socket?.close(4000);
 		entry.socket = undefined;
-		const socket = this.context.app.ws.connect('/file-session?sessionId=' + encodeURIComponent(session.id), {
+		const query = new URLSearchParams({ sessionId: session.id });
+		if (entry.attachmentId) query.set('replaces', entry.attachmentId);
+
+		// The HTTP upgrade precedes the plugin's ownership check.
+		const socket = this.context.app.ws.connect('/file-session?' + query, {
 			signal: entry.signal,
 
-			onConnected: () => {
-				if (current()) entry.state = 'connected';
+			onMessage: (_socket, event) => {
+				if (!current() || timeout === undefined) return;
+				try {
+					if (typeof event.data !== 'string') return fail();
+					const { attachmentId } = FileAttachmentSchema.parse(JSON.parse(event.data));
+					clear();
+					entry.attachmentId = attachmentId;
+					entry.attachmentRejected = false;
+					entry.state = 'connected';
+				} catch {
+					fail();
+				}
 			},
 
-			onDisconnected: () => {
-				if (current()) entry.state = 'disconnected';
+			onDisconnected: (_socket, event) => {
+				clear();
+				if (!current()) return;
+				// A rejected attachment may still belong to another panel.
+				if (event?.code === 1008) entry.attachmentRejected = true;
+				entry.state = 'disconnected';
 			},
 		});
 		entry.socket = socket;
 		entry.state = 'opening';
 
 		const current = () => !entry.signal.aborted && this.#entries.get(id) === entry && entry.socket === socket;
+
+		const fail = () => {
+			clear();
+			if (!current()) return;
+			entry.state = 'disconnected';
+			// A normal close releases only this socket's unconfirmed first session.
+			// Reattached sessions can still have unsaved drafts.
+			socket.close(entry.attachmentId ? 4000 : 1000);
+		};
+
+		let timeout: ReturnType<typeof setTimeout> | undefined = setTimeout(fail, 15_000);
+
+		const clear = () => {
+			clearTimeout(timeout);
+			timeout = undefined;
+			entry.signal.removeEventListener('abort', clear);
+		};
+
+		entry.signal.addEventListener('abort', clear, { once: true });
 	}
 
 	async #release(session: string): Promise<void> {
@@ -487,7 +530,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		if (entry.session) {
 			this.#transfers.abortUploads(entry.session.id);
 			this.#files.dropClipboard(entry.session.id);
-			await this.#release(entry.session.id);
+			if (!entry.attachmentRejected) await this.#release(entry.session.id);
 		}
 		await entry.releasing;
 		await entry.opening;

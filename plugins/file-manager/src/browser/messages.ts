@@ -12,6 +12,8 @@ export const messages = {
 		encoding: 'File encoding',
 		autoEncoding: 'Auto detect',
 		reopenEncoding: 'Reopen with encoding',
+		saveEncoding: 'Save with encoding',
+		removeBom: 'Saving in this encoding removes the byte order mark (BOM).',
 		lineEnding: 'Line endings',
 		mixedEndings: 'Mixed',
 		editor: {
@@ -92,7 +94,10 @@ export const messages = {
 			FILE_PREVIEW_SAVED: 'Saved',
 			FILE_PREVIEW_PATH_COPIED: 'File path copied.',
 			FILE_PREVIEW_UNREPRESENTABLE:
-				'Some characters cannot be saved in this encoding. Your edits are still here.',
+				'Your edits are preserved. Use “Save with encoding” to choose an encoding that supports all characters.',
+			FILE_PREVIEW_INVALID_CHARACTERS: 'Remove null characters or invalid Unicode from the draft before saving.',
+			FILE_PREVIEW_SAVE_UNKNOWN:
+				'Could not confirm the save. Your draft is preserved. Check the remote file before retrying.',
 			FILE_PREVIEW_SAVE_FAILED: 'Could not save the file.',
 			FILE_PREVIEW_READ_FAILED: 'Could not reload the remote file. The current document is still here.',
 			FILE_PREVIEW_DECODE_FAILED:
@@ -116,6 +121,8 @@ export const messages = {
 		encoding: '文件编码',
 		autoEncoding: '自动识别',
 		reopenEncoding: '按所选编码重新打开',
+		saveEncoding: '按所选编码保存',
+		removeBom: '使用此编码保存将移除字节顺序标记（BOM）。',
 		lineEnding: '换行符',
 		mixedEndings: '混合',
 		editor: {
@@ -195,7 +202,9 @@ export const messages = {
 		notices: {
 			FILE_PREVIEW_SAVED: '已保存',
 			FILE_PREVIEW_PATH_COPIED: '文件路径已复制。',
-			FILE_PREVIEW_UNREPRESENTABLE: '当前编码无法保存部分字符，编辑内容已保留。',
+			FILE_PREVIEW_UNREPRESENTABLE: '当前编码无法保存部分字符。草稿已保留，请通过“按所选编码保存”选择其他编码。',
+			FILE_PREVIEW_INVALID_CHARACTERS: '请移除草稿中的空字符或无效 Unicode 字符后再保存。',
+			FILE_PREVIEW_SAVE_UNKNOWN: '无法确认保存结果。草稿已保留，请先检查远程文件再重试。',
 			FILE_PREVIEW_SAVE_FAILED: '保存文件失败。',
 			FILE_PREVIEW_READ_FAILED: '无法重新读取远程文件，当前文档已保留。',
 			FILE_PREVIEW_DECODE_FAILED: '无法用所选编码解码文件，当前文档已保留。',

@@ -120,7 +120,10 @@
 			scope.signal.addEventListener(
 				'abort',
 				() => {
-					if (fileWindow.value === bound) fileWindow.value = undefined;
+					if (fileWindow.value !== bound) return;
+					fileWindow.value = undefined;
+					// Losing the file service must never confirm a pending terminal close.
+					answer(false);
 				},
 				{ once: true },
 			);

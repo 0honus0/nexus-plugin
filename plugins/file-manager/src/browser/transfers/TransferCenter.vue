@@ -37,10 +37,8 @@
 		() => new Intl.DateTimeFormat(props.i18n.language.value, { timeStyle: 'short', hourCycle: 'h23' }),
 	);
 	const dayFormat = computed(() => new Intl.DateTimeFormat(props.i18n.language.value, { dateStyle: 'medium' }));
-	const lists = computed(() => ({
-		active: props.transfers.grouped.value.groups.filter((task) => !isTransferFinished(task.state)),
-		history: props.transfers.history.value,
-	}));
+	const active = props.transfers.activeGroups;
+	const history = props.transfers.history;
 	const options = computed(() => [
 		{ value: 'active' as const, label: t('transferCenter.active') },
 		{ value: 'history' as const, label: t('transferCenter.history') },
@@ -48,18 +46,23 @@
 
 	const taskKey = (task: TransferTask) => task.batchId ?? task.id;
 
-	const members = (task: TransferTask) => props.transfers.grouped.value.membersById.get(taskKey(task)) ?? [task];
+	const members = (task: TransferTask) => props.transfers.batches.value.membersById.get(taskKey(task)) ?? [task];
 
-	const selected = computed(() =>
-		props.transfers.grouped.value.groups.find((task) => taskKey(task) === selectedKey.value),
-	);
+	function batch(key: string | undefined) {
+		if (!key) return;
+		return (
+			active.value.find((task) => taskKey(task) === key) ?? history.value.find((task) => taskKey(task) === key)
+		);
+	}
+
+	const selected = computed(() => batch(selectedKey.value));
 	const title = computed(() => t(selected.value ? 'transferCenter.detail' : 'transferCenter.title'));
 	const backLabel = computed(() => t('transferCenter.back', { tab: t('transferCenter.' + section.value) }));
 
-	const activeGroup = computed(() => [{ key: 'active', label: '', tasks: lists.value.active }]);
+	const activeGroup = computed(() => [{ key: 'active', label: '', tasks: active.value }]);
 	const historyGroups = computed(() => {
 		const groups = new Map<string, { key: string; label: string; tasks: TransferTask[] }>();
-		for (const task of lists.value.history) {
+		for (const task of history.value) {
 			const date = new Date(task.updatedAt);
 			const key = date.toDateString();
 			const group = groups.get(key);
@@ -82,7 +85,9 @@
 	const conflict = computed(() =>
 		conflictBatch.value ? conflictsByBatch.value.get(conflictBatch.value) : undefined,
 	);
-	const conflictTask = computed(() => props.transfers.tasks.value.find(({ id }) => id === conflict.value?.id));
+	const conflictTask = computed(
+		() => conflict.value && props.transfers.tasks.value.find(({ id }) => id === conflict.value?.id),
+	);
 	watch(conflict, () => (applyRemaining.value = false), { flush: 'sync' });
 	watch(
 		() => props.transfers.uploadConflicts.value.length > 0,
@@ -102,9 +107,7 @@
 		detailTrigger.value = undefined;
 	});
 
-	const focusedTask = computed(() =>
-		props.transfers.grouped.value.groups.find(({ batchId }) => batchId === props.transfers.focusedBatch.value),
-	);
+	const focusedTask = computed(() => batch(props.transfers.focusedBatch.value));
 	watch([props.transfers.focusedBatch, () => focusedTask.value?.state], ([batchId]) => {
 		const task = focusedTask.value;
 		if (!batchId || !task || !props.transfers.open.value) return;
@@ -168,7 +171,8 @@
 	});
 
 	watch(
-		() => (section.value === 'history' ? lists.value.history.length : lists.value.active.length),
+		() =>
+			props.transfers.open.value ? (section.value === 'history' ? history.value.length : active.value.length) : 0,
 		(count, previous) => {
 			const focused = document.activeElement;
 			if (count >= previous || !focused || !body.value?.contains(focused)) return;
@@ -274,7 +278,7 @@
 						appearance="ghost"
 						density="compact"
 						tone="danger"
-						:disabled="!lists.history.length"
+						:disabled="!history.length"
 						:aria-label="t('transferCenter.clearHistory')"
 						@click="transfers.clear()"
 					>
@@ -294,7 +298,9 @@
 								:aria-label="transfers.connected.value ? tab.label : t('transferCenter.reconnecting')"
 							>
 								<UiEmptyState
-									v-if="transfers.connected.value && !lists[tab.value].length"
+									v-if="
+										transfers.connected.value && !(tab.value === 'active' ? active : history).length
+									"
 									:icon="tab.value === 'history' ? Archive : ArrowDownUp"
 									:title="
 										t(

@@ -1103,6 +1103,14 @@
 		overflow: hidden;
 		background: var(--ui-surface);
 	}
+	.workspace-files[data-sheet] {
+		container-type: size;
+		overflow-y: auto;
+	}
+	.workspace-files[data-sheet] > .workspace-file-viewport {
+		/* Leave a usable virtual list even when a keyboard and a selection bar share the sheet. */
+		min-block-size: 84px;
+	}
 	:where(.workspace-file-header) {
 		--workspace-control-height: 32px;
 		--workspace-control-radius: 8px;
@@ -1269,6 +1277,37 @@
 		}
 		.workspace-files:not([data-files-only]) .workspace-file-tools {
 			grid-template-columns: repeat(auto-fit, minmax(var(--workspace-file-action-size), 1fr));
+		}
+	}
+	/* Keep full-size touch targets without stacking tools over the virtual list. */
+	@container file-pane (max-height: 315px) {
+		.workspace-files[data-sheet]:not([data-files-only]) .workspace-file-tools {
+			grid-template-columns: none;
+			grid-auto-flow: column;
+			grid-auto-columns: minmax(var(--workspace-file-action-size), 1fr);
+			overflow-x: auto;
+			overscroll-behavior-inline: contain;
+			scroll-snap-type: x proximity;
+		}
+		.workspace-files[data-sheet] .workspace-file-tools > :deep([data-ui='button']) {
+			scroll-snap-align: start;
+		}
+	}
+	@container file-pane (max-height: 315px) and (max-width: 300px) {
+		.workspace-file-tools {
+			gap: 8px;
+		}
+	}
+	@container file-pane (max-height: 220px) {
+		.workspace-file-header {
+			padding-block: 4px;
+			gap: 4px;
+		}
+		.workspace-file-header:has(.workspace-file-search) {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+		.workspace-file-tools {
+			grid-column: 1 / -1;
 		}
 	}
 	.workspace-file-drop {

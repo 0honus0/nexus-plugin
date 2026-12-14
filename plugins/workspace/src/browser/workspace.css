@@ -393,6 +393,10 @@
 .workspace-tool-sheet {
 	height: min(78dvh, 800px);
 }
+.workspace-tool-sheet:has(.workspace-file-slot) {
+	/* Let the dialog's visual-viewport cap, not the preferred ratio, bound a short file sheet. */
+	height: clamp(420px, 78dvh, 800px);
+}
 .workspace-tool-sheet [data-ui-part='dialog-body'] {
 	display: flex;
 	flex: 1;

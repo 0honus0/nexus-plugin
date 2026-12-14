@@ -62,7 +62,7 @@
 
 ## 工作区布局
 
-路径为 `/api/plugins/%40nexus-terminal%2Fworkspace/layouts/{profile}`。工作区宽度不足 700 CSS 像素或布局视口高度不足 440 CSS 像素时使用 `compact`，其余使用 `wide`。标题栏和底栏跟随宿主的窗口模式，独立于内容分档。紧凑窗口通过底栏切换文件、指令、状态、辅助键盘和搜索。桌面窄窗通过标题栏打开文件、指令和状态抽屉。宿主按插件标识隔离存储，两个分档分别保存至 `layouts.compact` 和 `layouts.wide`。
+路径为 `/api/plugins/%40nexus-terminal%2Fworkspace/layouts/{profile}`。工作区宽度不足 700 CSS 像素或布局视口高度不足 440 CSS 像素时使用 `compact`，其余使用 `wide`。标题栏和底栏跟随宿主的窗口模式，独立于内容分档。紧凑窗口通过底栏切换文件、指令、状态、辅助键盘和搜索。桌面窄窗通过标题栏打开文件、指令和状态抽屉。低高度视口下，文件抽屉优先利用弹窗可用高度，工具栏与列表的排列由文件管理器按抽屉剩余空间调整。宿主按插件标识隔离存储，两个分档分别保存至 `layouts.compact` 和 `layouts.wide`。
 
 - `GET` 返回 `200` 和 `{"layout":null}` 或 `{"layout":布局对象}`。
 - `PUT` 接收完整的第 4 版布局对象并替换当前分档。成功返回 `204`，响应体为空。

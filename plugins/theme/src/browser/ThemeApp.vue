@@ -128,8 +128,9 @@
 <style scoped>
 	.theme-editor {
 		display: grid;
+		container-type: inline-size;
 		gap: 14px;
-		padding: clamp(12px, 4vw, 24px);
+		padding: clamp(12px, 4%, 24px);
 	}
 	.theme-editor__bar {
 		display: flex;
@@ -149,7 +150,7 @@
 	}
 	.theme-editor__row {
 		--ui-form-label-basis: 0%;
-		--ui-form-control-width: clamp(104px, 27vw, 132px);
+		--ui-form-control-width: clamp(100px, 27cqi, 132px);
 		flex-wrap: nowrap;
 		gap: 8px;
 		overflow-wrap: anywhere;
@@ -169,7 +170,7 @@
 		grid-template-columns: minmax(0, 1fr) 4ch;
 		align-items: center;
 		gap: 10px;
-		width: clamp(124px, 42vw, 208px);
+		width: clamp(124px, 42cqi, 208px);
 	}
 	.theme-editor__range output {
 		color: var(--ui-muted);

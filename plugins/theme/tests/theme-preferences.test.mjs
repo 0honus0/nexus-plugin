@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { themeMessages } from '../src/browser/messages.ts';
 import { defaultProfiles, readProfiles } from '../src/browser/theme-preferences.ts';
 import { profileStyles } from '../src/browser/theme-styles.ts';
 
@@ -27,4 +28,9 @@ test('one invalid profile falls back independently to the current theme defaults
 	assert.deepEqual(result.dark, defaultProfiles.dark);
 	assert.equal(result.dark.radii.cards, 14);
 	assert.equal(result.dark.radii.dialogs, 18);
+});
+
+test('the apply hint points to the current theme source in both locales', () => {
+	assert.match(themeMessages('zh-CN').apply, /设置 → 界面 → 主题来源/u);
+	assert.match(themeMessages('en-US').apply, /Settings → Interface → Theme source/u);
 });

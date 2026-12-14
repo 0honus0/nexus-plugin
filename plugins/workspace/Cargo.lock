@@ -28,7 +28,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "nexus-document"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "base64",
  "nexus-plugin",
@@ -38,7 +38,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-plugin"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-workspace"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anstyle-parse",
  "base64",

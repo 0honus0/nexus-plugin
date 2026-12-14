@@ -13,7 +13,7 @@ import { workspaceFileWindowKey } from '../src/browser/workspace-file-window.ts'
 test('terminal installation only requests file management as an optional service', () => {
 	const id = '@nexus-terminal/file-manager';
 	assert.equal(Object.hasOwn(manifest.nexus.dependsOn, id), false);
-	assert.equal(manifest.nexus.optionalServices[id], '~0.1.0');
+	assert.equal(manifest.nexus.optionalServices[id], '~0.0.1');
 });
 
 function serialize(ids) {

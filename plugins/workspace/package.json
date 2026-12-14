@@ -1,11 +1,11 @@
 {
   "name": "@nexus-terminal/workspace",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "type": "module",
   "displayName": "Remote Terminal",
   "description": "SSH terminals, server status, quick commands and optional file management",
   "peerDependencies": {
-    "nexus-terminal": "~0.1.0"
+    "nexus-terminal": "~0.0.1"
   },
   "nexus": {
     "kind": "application",
@@ -15,13 +15,13 @@
       "backend": "native/backend.so"
     },
     "dependsOn": {
-      "@nexus-terminal/credentials": "~0.1.0",
-      "@nexus-terminal/connections": "~0.1.0",
-      "@nexus-terminal/remote-tools": "~0.1.0",
-      "@nexus-terminal/ssh": "~0.1.0"
+      "@nexus-terminal/credentials": "~0.0.1",
+      "@nexus-terminal/connections": "~0.0.1",
+      "@nexus-terminal/remote-tools": "~0.0.1",
+      "@nexus-terminal/ssh": "~0.0.1"
     },
     "optionalServices": {
-      "@nexus-terminal/file-manager": "~0.1.0"
+      "@nexus-terminal/file-manager": "~0.0.1"
     },
     "i18n": {
       "zh-CN": {

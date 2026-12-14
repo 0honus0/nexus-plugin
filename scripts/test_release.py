@@ -113,16 +113,17 @@ class Release(unittest.TestCase):
             self.assertTrue(set(release.dependencies(package)) <= published, key)
             published.add(key)
 
-    def test_official_ranges_exclude_pre_go_host_and_legacy_providers(self):
+    def test_official_ranges_match_current_contract(self):
         packages = plugins()
         release.plan(packages, load(ROOT / 'catalog.json'))
         for key, package in packages.items():
             host = package['peerDependencies']['nexus-terminal']
-            for previous in ('0.0.2', '1.1.0'):
+            for previous in ('0.0.0', '1.1.0'):
                 self.assertFalse(release.compatible(previous, host), key)
             optional = package['nexus'].get('optionalServices', {})
             for dependency, required in (release.dependencies(package) | optional).items():
-                self.assertFalse(release.compatible('0.0.2', required), dependency)
+                self.assertFalse(release.compatible('0.0.0', required), dependency)
+                self.assertTrue(release.compatible(packages[dependency]['version'], required), dependency)
 
     def test_installed_sdk_matches_host_and_delivers_public_exports(self):
         (self.root / 'package.json').write_bytes(host_manifest('0.0.2'))

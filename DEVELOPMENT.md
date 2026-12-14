@@ -64,9 +64,9 @@ Chromium 通过市场先安装工作区，再单独安装文件管理器，核�
 
 ## 独立版本与首发
 
-Go 宿主、浏览器 SDK 和十个官方插件的首发候选版本为 `0.1.0`。`peerDependencies.nexus-terminal`、`nexus.dependsOn` 和 `nexus.optionalServices` 均使用 `~0.1.0`，允许 `0.1.x` 的补丁更新，排除旧 Node 宿主和 `0.0.x` 版插件。C ABI 版本保持 `1`。版本号表示候选清单，是否发布以实际标签、Release 和目录为准。
+Go 宿主、浏览器 SDK 和十个官方插件的首发候选版本为 `0.0.1`。`peerDependencies.nexus-terminal`、`nexus.dependsOn` 和 `nexus.optionalServices` 均使用 `~0.0.1`，允许后续 `0.0.x` 补丁更新。使用新目录和同一套 Go 宿主 SDK，不混用历史 Node 产物。C ABI 版本保持 `1`。版本号表示候选清单，是否发布以实际标签、Release 和目录为准。
 
-1. 在相同宿主提交上验证适配的浏览器 SDK、两个 Linux 平台的安装包和依赖计划。旧版曾使用 `0.0.1` 和 `0.0.2`。旧版下载项已从开发分支移除，新版沿用独立的 `0.1.x` 版本线。
+1. 在相同宿主提交上验证适配的浏览器 SDK、两个 Linux 平台的安装包和依赖计划。历史版本号可能重叠，联调时同时核对构建来源、浏览器 SDK 导出和原生 ABI。
 2. 正式发布获批后，先交付宿主的双架构镜像及同版本 SDK，再向插件仓库正式分支交付与该宿主匹配的插件。首次安装使用新数据目录，不导入旧开发数据或旧版归档。
 3. 以 `plan` 给出的依赖顺序为准。SSH 就绪后可交付凭据和远端工具，随后交付连接。工作区、文件管理器和远程桌面彼此没有发布顺序限制。OIDC、通行密钥和主题只要求对应宿主。新目录应包含九个原生插件的 18 个 Linux 包和一份主题包。等全部包校验成功后再追加目录记录。
 
@@ -85,7 +85,7 @@ python3 scripts/test_release.py
 
 ```sh
 python3 scripts/release.py plan
-python3 scripts/release.py plan --plugin ssh --version 0.1.0
+python3 scripts/release.py plan --plugin ssh --version 0.0.1
 ```
 
 从同一轮 CI 下载并解压两个产物 `nexus-plugins-linux-amd64` 和 `nexus-plugins-linux-arm64`，分别放在 `dist/release/amd64/` 和 `dist/release/arm64/`，各目录包含本机架构的 `catalog.json` 和 `.tgz`。以下命令仅把合并预览输出到 `dist/`，支持同样的单插件选择参数。
@@ -113,7 +113,7 @@ python3 scripts/release.py preview --artifacts dist/release > dist/catalog-previ
 
 ```sh
 python3 scripts/release.py plan --branch dev
-gh workflow run release.yml --ref dev -f plugin=ssh -f version=0.1.0
+gh workflow run release.yml --ref dev -f plugin=ssh -f version=0.0.1
 ```
 
 版本取自各插件清单，同一渠道内已经公开的版本不可替换。原生插件发布两个 Linux glibc ABI 1 包，纯浏览器插件发布一份通用包。草稿上传后重新下载并核对 SHA-256，全部选中版本就绪后再非强制更新对应目录。目录提交由工作流令牌写入，需要继续发布另一插件时先对新提交运行 CI。

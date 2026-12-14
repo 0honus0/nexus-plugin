@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-plugin"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-ssh"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "base64",
  "getrandom 0.4.4",

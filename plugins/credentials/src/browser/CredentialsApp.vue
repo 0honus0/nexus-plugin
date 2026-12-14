@@ -20,6 +20,7 @@
 		() => new Intl.DateTimeFormat(locale.value, { year: 'numeric', month: '2-digit', day: '2-digit' }),
 	);
 
+	const searchInput = ref<InstanceType<typeof UiInput>>();
 	const search = ref(''),
 		type = ref('all'),
 		editor = ref<{ credential?: Credential }>(),
@@ -49,6 +50,7 @@
 	function clearFilters() {
 		search.value = '';
 		type.value = 'all';
+		searchInput.value?.focus();
 	}
 
 	function load() {
@@ -78,7 +80,13 @@
 	<section class="credentials-app plugin-catalog" data-ui-selection="none">
 		<header v-if="!loaded || items.length" class="plugin-catalog__header">
 			<div class="plugin-catalog__search">
-				<UiInput type="search" v-model="search" :placeholder="t('searchShort')" :aria-label="t('search')">
+				<UiInput
+					ref="searchInput"
+					type="search"
+					v-model="search"
+					:placeholder="t('searchShort')"
+					:aria-label="t('search')"
+				>
 					<template #leading><Search :size="16" aria-hidden="true" /></template>
 				</UiInput>
 			</div>

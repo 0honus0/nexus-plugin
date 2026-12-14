@@ -31,6 +31,7 @@
 		return readWithRetry(log, signal, 'CONNECTIONS_CATALOG_UNAVAILABLE', () => client.refresh(signal));
 	}
 
+	const searchInput = ref<InstanceType<typeof UiInput>>();
 	const search = ref(''),
 		editor = ref<{
 			connection?: Connection;
@@ -88,6 +89,11 @@
 		if (!loaded.value) void refresh();
 	});
 
+	function clearSearch() {
+		search.value = '';
+		searchInput.value?.focus();
+	}
+
 	function saved() {
 		const current = editor.value;
 		if (current?.connection && !current.duplicate) testing.delete(current.connection.id);
@@ -116,7 +122,12 @@
 		<header v-if="!loaded || catalog.connections.length" class="plugin-catalog__header">
 			<div class="plugin-catalog__tools">
 				<div class="plugin-catalog__search">
-					<UiInput v-model="search" :placeholder="t('searchShort')" :aria-label="t('search')">
+					<UiInput
+						ref="searchInput"
+						v-model="search"
+						:placeholder="t('searchShort')"
+						:aria-label="t('search')"
+					>
 						<template #leading><Search :size="16" aria-hidden="true" /></template>
 					</UiInput>
 				</div>
@@ -238,7 +249,7 @@
 				<UiButton v-if="!catalog.connections.length" tone="primary" appearance="solid" @click="editor = {}">
 					<template #leading><Plus :size="15" /></template>{{ t('add') }}
 				</UiButton>
-				<UiButton v-else-if="query" appearance="soft" @click="search = ''">
+				<UiButton v-else-if="query" appearance="soft" @click="clearSearch">
 					{{ t('clearSearch') }}
 				</UiButton>
 			</UiEmptyState>

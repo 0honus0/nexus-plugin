@@ -161,7 +161,9 @@
 
 	function applyQuickAddress(raw: string): boolean {
 		const parsed = parseQuickAddress(raw);
-		if (!parsed) return false;
+		// URI userinfo can contain a password. Never copy it into a public
+		// username or the default credential name.
+		if (!parsed || parsed.username?.includes(':')) return false;
 		if (!inlineCredential.value.username.trim() || inlineCredential.value.username === addressUsername.value)
 			inlineCredential.value.username = parsed.username ?? '';
 		draft.value.host = parsed.host;
@@ -234,7 +236,7 @@
 			name: resolvedName,
 			port: Number(port.value),
 			credentialId: linkedId,
-			username: useInlineCredential || linkedId ? '' : draft.value.username,
+			username: useInlineCredential || linkedId ? '' : (addressUsername.value ?? draft.value.username),
 		});
 		if (!baseCheck.success) {
 			const hostIssue = baseCheck.error.issues.find(({ path }) => path.at(-1) === 'host');

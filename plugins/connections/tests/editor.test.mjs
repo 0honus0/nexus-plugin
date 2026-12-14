@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { createServer } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { createI18n } from 'vue-i18n';
-import { createRenderer, h, ref, shallowRef, ssrContextKey } from 'vue';
+import { createRenderer, h, nextTick, ref, shallowRef, ssrContextKey } from 'vue';
 
 test('each editor owns one draft and one completion even across late catalog reads', async (t) => {
 	const server = await createServer({
@@ -214,85 +214,130 @@ test('each editor owns one draft and one completion even across late catalog rea
 	assert.deepEqual(reopened.results, [undefined]);
 	assert.deepEqual(reports, ['CONNECTION_SAVED']);
 
-	// A connection that acquired a dependent after the editor was opened is no
-	// longer eligible for a proxy route. Check before writing the inline secret.
-	const stale = (await mount().ready).editor;
-	const draft = (await mount().ready).editor;
-	draft.chosenMode.value = 'create';
-	draft.inlineCredential.value.username = 'inline';
-	draft.inlineCredential.value.password = 'test-fixture';
-	draft.route.value = { kind: 'proxy', protocol: 'socks5', host: 'proxy.local', port: 1080 };
-	dependent = { id: crypto.randomUUID(), route: { kind: 'jump', connectionIds: [record.id] } };
-	refuseSave = true;
-	await draft.save();
-	assert.equal(writes, 0);
-	assert.equal(reports.at(-1), 'CONNECTIONS_JUMP_IN_USE');
+	await t.test('jump conflicts leave no new credential and stale edits cannot unlink a peer save', async () => {
+		// A connection that acquired a dependent after the editor was opened is no
+		// longer eligible for a proxy route. Check before writing the inline secret.
+		const stale = (await mount().ready).editor;
+		const draft = (await mount().ready).editor;
+		draft.chosenMode.value = 'create';
+		draft.inlineCredential.value.username = 'inline';
+		draft.inlineCredential.value.password = 'test-fixture';
+		draft.route.value = { kind: 'proxy', protocol: 'socks5', host: 'proxy.local', port: 1080 };
+		dependent = { id: crypto.randomUUID(), route: { kind: 'jump', connectionIds: [record.id] } };
+		refuseSave = true;
+		await draft.save();
+		assert.equal(writes, 0);
+		assert.equal(reports.at(-1), 'CONNECTIONS_JUMP_IN_USE');
 
-	// A conflict after preflight leaves the credentials unchanged and the
-	// draft intact for an explicit retry.
-	dependent = undefined;
-	await draft.save();
-	assert.equal(writes, 0);
-	assert.equal(reports.at(-1), 'CONNECTIONS_JUMP_IN_USE');
-	assert.equal(draft.inlineCredential.value.password, 'test-fixture');
-	refuseSave = false;
-	await draft.save();
-	assert.equal(writes, 1);
-	assert.equal(persisted.credentialId, credentials.items.value.at(-1).id);
+		// A conflict after preflight leaves the credentials unchanged and the
+		// draft intact for an explicit retry.
+		dependent = undefined;
+		await draft.save();
+		assert.equal(writes, 0);
+		assert.equal(reports.at(-1), 'CONNECTIONS_JUMP_IN_USE');
+		assert.equal(draft.inlineCredential.value.password, 'test-fixture');
+		refuseSave = false;
+		await draft.save();
+		assert.equal(writes, 1);
+		assert.equal(persisted.credentialId, credentials.items.value.at(-1).id);
 
-	// A stale ordinary editor cannot detach the credential saved by a peer.
-	stale.draft.value.notes = 'notes from another window';
-	await stale.save();
-	assert.equal(reports.at(-1), 'CONNECTIONS_EDIT_CHANGED');
-	assert.equal(stale.draft.value.notes, 'notes from another window');
-	assert.equal(persisted.credentialId, credentials.items.value.at(-1).id);
-	assert.equal(writes, 1);
+		// A stale ordinary editor cannot detach the credential saved by a peer.
+		stale.draft.value.notes = 'notes from another window';
+		await stale.save();
+		assert.equal(reports.at(-1), 'CONNECTIONS_EDIT_CHANGED');
+		assert.equal(stale.draft.value.notes, 'notes from another window');
+		assert.equal(persisted.credentialId, credentials.items.value.at(-1).id);
+		assert.equal(writes, 1);
+	});
 
-	// The combined save committed, but the PUT receipt was lost.
-	// Repeated Save must not write another credential or unlink the first.
-	const lost = (await mount().ready).editor;
-	lost.chosenMode.value = 'create';
-	lost.inlineCredential.value.username = 'unconfirmed';
-	lost.inlineCredential.value.password = 'test-fixture';
-	dropReceipt = true;
-	await lost.save();
-	assert.equal(writes, 2);
-	assert.equal(reports.at(-1), 'CONNECTIONS_INLINE_CREDENTIAL_UNCERTAIN');
-	assert.equal(lost.inlineCredential.value.password, '');
-	await lost.save();
-	assert.equal(lost.requiresReview.value, true);
-	assert.equal(lost.picker.value, undefined);
-	assert.equal(writes, 2);
-	assert.equal(persisted.credentialId, credentials.items.value.at(-1).id);
+	await t.test('a lost combined receipt cannot create a duplicate on another save', async () => {
+		// The combined save committed, but the PUT receipt was lost.
+		// Repeated Save must not write another credential or unlink the first.
+		const lost = (await mount().ready).editor;
+		lost.chosenMode.value = 'create';
+		lost.inlineCredential.value.username = 'unconfirmed';
+		lost.inlineCredential.value.password = 'test-fixture';
+		dropReceipt = true;
+		await lost.save();
+		assert.equal(writes, 2);
+		assert.equal(reports.at(-1), 'CONNECTIONS_INLINE_CREDENTIAL_UNCERTAIN');
+		assert.equal(lost.inlineCredential.value.password, '');
+		await lost.save();
+		assert.equal(lost.requiresReview.value, true);
+		assert.equal(lost.picker.value, undefined);
+		assert.equal(writes, 2);
+		assert.equal(persisted.credentialId, credentials.items.value.at(-1).id);
+	});
 
-	// A separate credentials window may change an unbound password to a
-	// key while this desktop draft is open. Only explicit None may unlink it.
-	for (const type of ['rdp', 'vnc']) {
-		const { editor: desktop } = await mount(true).ready;
-		desktop.draft.value.type = type;
-		desktop.draft.value.host = 'desktop.test';
-		desktop.credentialId.value = original.id;
-		credentials.items.value = [{ ...original, type: 'privateKey' }];
-		assert.equal(desktop.prepare(), undefined);
-		assert.equal(reports.at(-1), 'CREDENTIALS_KEY_TYPE_UNSUPPORTED');
-		desktop.credentialId.value = 'none';
-		assert.equal(desktop.prepare().connection.credentialId, null);
-		credentials.items.value = [original];
-	}
-	// A paste before the first catalog response must not save an empty
-	// association. Once loaded, ambiguity must still require a real choice.
-	credentials.loaded.value = false;
-	const { editor: pending } = await mount(true).ready;
-	pending.applyQuickAddress('user@target.test');
-	assert.equal(pending.prepare(), undefined);
-	assert.equal(reports.at(-1), 'CREDENTIALS_CATALOG_UNAVAILABLE');
-	credentials.items.value = [original, chosen];
-	credentials.loaded.value = true;
-	assert.equal(pending.prepare(), undefined);
-	assert.equal(pending.picker.value, 'target');
-	pending.finishPicker(chosen);
-	assert.equal(pending.prepare().connection.credentialId, chosen.id);
-	pending.credentialId.value = 'none';
-	credentials.loaded.value = false;
-	assert.equal(pending.prepare().connection.credentialId, null);
+	await t.test('a changed credential type does not silently unlink an RDP or VNC draft', async () => {
+		// A separate credentials window may change an unbound password to a
+		// key while this desktop draft is open. Only explicit None may unlink it.
+		for (const type of ['rdp', 'vnc']) {
+			const { editor: desktop } = await mount(true).ready;
+			desktop.draft.value.type = type;
+			desktop.draft.value.host = 'desktop.test';
+			desktop.credentialId.value = original.id;
+			credentials.items.value = [{ ...original, type: 'privateKey' }];
+			assert.equal(desktop.prepare(), undefined);
+			assert.equal(reports.at(-1), 'CREDENTIALS_KEY_TYPE_UNSUPPORTED');
+			desktop.credentialId.value = 'none';
+			assert.equal(desktop.prepare().connection.credentialId, null);
+			credentials.items.value = [original];
+		}
+	});
+
+	await t.test('a pasted login waits for the catalog and ambiguous names require selection', async () => {
+		// A paste before the first catalog response must not save an empty
+		// association. Once loaded, ambiguity must still require a real choice.
+		credentials.loaded.value = false;
+		const { editor: pending } = await mount(true).ready;
+		pending.applyQuickAddress('user@target.test');
+		assert.equal(pending.prepare(), undefined);
+		assert.equal(reports.at(-1), 'CREDENTIALS_CATALOG_UNAVAILABLE');
+		credentials.items.value = [original, chosen];
+		credentials.loaded.value = true;
+		assert.equal(pending.prepare(), undefined);
+		assert.equal(pending.picker.value, 'target');
+		pending.finishPicker(chosen);
+		assert.equal(pending.prepare().connection.credentialId, chosen.id);
+		pending.credentialId.value = 'none';
+		credentials.loaded.value = false;
+		assert.equal(pending.prepare().connection.credentialId, null);
+	});
+
+	await t.test('unlinked quick addresses preserve the login without overriding a credential', async () => {
+		// Quick addresses set the login on unlinked SSH/RDP profiles, including
+		// edits which previously carried a different (unrelated) login.
+		credentials.loaded.value = true;
+		for (const fresh of [true, false]) {
+			const { editor: address } = await mount(fresh).ready;
+			if (!fresh) address.draft.value.username = 'previous';
+			address.credentialId.value = 'none';
+			address.draft.value.host = 'fresh@127.0.0.1:2331';
+			address.onHostBlur();
+			const { connection } = address.prepare();
+			assert.equal(connection.host, '127.0.0.1');
+			assert.equal(connection.port, 2331);
+			assert.equal(connection.username, 'fresh');
+			assert.equal(connection.credentialId, null);
+			address.credentialId.value = original.id;
+			assert.equal(address.prepare().connection.username, '');
+			assert.equal(address.prepare().connection.credentialId, original.id);
+			address.credentialId.value = 'none';
+			address.draft.value.host = 'replacement.test';
+			assert.equal(address.prepare().connection.username, fresh ? '' : 'previous');
+			address.draft.value.type = 'rdp';
+			address.applyQuickAddress('rdp-user@desktop.test:3390');
+			assert.equal(address.prepare().connection.username, 'rdp-user');
+			address.draft.value.type = 'vnc';
+			await nextTick();
+			address.applyQuickAddress('ignored@vnc.test');
+			assert.equal(address.prepare().connection.username, '');
+		}
+		const { editor: unsupported } = await mount(true).ready;
+		unsupported.credentialId.value = 'none';
+		unsupported.draft.value.host = 'ssh://user:extra@target.test';
+		assert.equal(unsupported.prepare(), undefined);
+		assert.equal(reports.at(-1), 'CONNECTIONS_HOST_INVALID');
+	});
 });

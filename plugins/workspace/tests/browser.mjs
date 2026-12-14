@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -546,6 +547,86 @@ try {
 		await mobile.close();
 		console.log('Mobile dark mode, title controls, swipe, input, search, lazy SFTP and task restore verified');
 	}
+
+	// Delay the SSH banner on loopback. Filtering must not hide the only way
+	// to cancel a connection or let a second connection start in parallel.
+	async function pendingSearch() {
+		const sockets = new Set();
+		let attempts = 0;
+		const slow = createTcpServer((socket) => {
+			attempts++;
+			sockets.add(socket);
+			socket.on('error', () => socket.destroy());
+			socket.on('close', () => sockets.delete(socket));
+			socket.resume();
+		});
+		slow.listen(0, '127.0.0.1');
+		await once(slow, 'listening');
+		let compact;
+		let saved;
+		try {
+			saved = await request(plugin('connections') + '/connections', {
+				connection: {
+					type: 'ssh',
+					name: 'Waiting for SSH',
+					host: fixture.host,
+					port: slow.address().port,
+					credentialId: credential.id,
+					tags: ['Slow'],
+				},
+			});
+			compact = await browser.newPage({
+				baseURL: origin,
+				locale: 'en-US',
+				hasTouch: true,
+				isMobile: true,
+				viewport: { width: 390, height: 844 },
+				storageState: await page.context().storageState(),
+			});
+			for (const view of [page, compact]) {
+				const select = (element) => (view === compact ? element.tap() : element.click());
+
+				for (const app of ['Remote Terminal', 'File Manager']) {
+					await view.goto('/');
+					await select(view.locator('.desktop-cover').filter({ hasText: app }).first());
+					const search = view.locator('.connection-directory-search input');
+					const target = view.getByRole('button', { name: /^Waiting for SSH ·/ });
+					const cancel = view.getByRole('button', { name: /^Cancel · Waiting for SSH ·/ });
+					const other = view.getByRole('button', { name: /^Local Fixture ·/ });
+					const before = attempts;
+					await select(target);
+					await expect.poll(() => sockets.size).toBe(1);
+					await expect(cancel).toBeVisible();
+					await search.fill('Local Fixture');
+					await expect(search).toBeFocused();
+					await expect(other).toBeDisabled();
+					await expect(cancel).toBeVisible();
+					await select(cancel);
+					await expect(other).toBeEnabled();
+					await expect(search).toHaveValue('Local Fixture');
+					await expect(cancel).toHaveCount(0);
+					await expect(target).toHaveCount(0);
+					await expect.poll(() => sockets.size).toBe(0);
+					await view.getByRole('button', { name: 'Clear search', exact: true }).click();
+					await expect(search).toBeFocused();
+					await expect(search).toHaveValue('');
+					await expect(target).toBeEnabled();
+					assert.equal(attempts, before + 1);
+				}
+			}
+		} finally {
+			for (const socket of sockets) socket.destroy();
+			slow.close();
+			await compact?.close();
+			if (saved) {
+				const removed = await page.request.delete(plugin('connections') + '/connections/' + saved.id);
+				assert.equal(removed.status(), 204);
+			}
+		}
+		console.log('Pending SSH and SFTP cancellation remains available during desktop and mobile search');
+	}
+
+	await pendingSearch();
 
 	await terminalInput();
 	await terminalSessions();

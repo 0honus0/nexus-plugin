@@ -66,6 +66,7 @@
 		const visible = props.connections.filter(
 			(connection) =>
 				!query.value ||
+				isOpening(connection) ||
 				[connection.name, address(connection), ...connection.tags].some((value) =>
 					value.toLocaleLowerCase().includes(query.value),
 				),

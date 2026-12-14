@@ -1,5 +1,6 @@
 //! Nexus credentials backend. Secrets are sealed and opened by the host.
 mod material;
+mod receipt;
 mod storage;
 mod streams;
 
@@ -99,15 +100,15 @@ fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
             return streams::list(host, &vault);
         }
         ("GET", Some(i)) => Ok((200, json!(vault.items[i].metadata))),
-        ("POST", None) => vault.save(host, None, payload(req.body, "credential")?),
-        ("PATCH", Some(i)) => vault.save(host, Some(i), payload(req.body, "patch")?),
+        ("POST", None) => vault.create(host, serde_json::from_value(req.body).map_err(|_| BAD)?),
+        ("PATCH", Some(i)) => vault.save(host, Some(i), payload(req.body, "patch")?, None),
         ("DELETE", Some(i)) => {
             let refs = References::read(host)?;
             let id = &vault.items[i].metadata.id;
             if refs.targets.contains(id) || refs.requires_password(id) {
                 return Err(IN_USE);
             }
-            vault.items.remove(i);
+            vault.retire(i)?;
             vault.commit(host)?;
             Ok((204, Value::Null))
         }

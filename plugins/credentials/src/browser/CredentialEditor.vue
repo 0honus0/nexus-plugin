@@ -1,11 +1,12 @@
 <script setup lang="ts">
 	import { readPrivateKey } from '../../../../shared/browser/credentials/private-key.js';
-	import { ref, computed, useId, onScopeDispose } from 'vue';
+	import { ref, computed, useId, onScopeDispose, watch } from 'vue';
 	import type { PluginViewApi } from 'nexus-terminal/browser';
 	import { useI18n } from 'vue-i18n';
 	import { Save, Upload, KeyRound, LockKeyhole } from '@lucide/vue';
 	import { UiDialog, UiButton, UiInput, UiField } from 'nexus-terminal/browser/ui';
 	import { CredentialInputSchema, CredentialPatchSchema, type Credential } from '../shared/credentials-types';
+	import { CredentialCreation } from './credential-creation.js';
 	import type { CredentialsClient } from './credentials-client-api.js';
 	const props = defineProps<{
 			runtime: CredentialsClient;
@@ -31,6 +32,8 @@
 		privateKey: '',
 		passphrase: '',
 	});
+	const creation = props.credential ? undefined : new CredentialCreation();
+	if (creation) watch(draft, () => creation.changed(), { deep: true, flush: 'sync' });
 	const changedType = computed(() => !props.credential || props.credential.type !== draft.value.type);
 	const methods = computed(() => [
 		{ value: 'password', label: t('passwordType'), icon: LockKeyhole },
@@ -66,7 +69,10 @@
 			const schema = props.credential ? CredentialPatchSchema : CredentialInputSchema,
 				parsed = schema.safeParse(value);
 			if (!parsed.success) throw new Error('CREDENTIALS_INVALID_REQUEST');
-			const saved = await props.runtime.save(parsed.data, props.credential?.id, props.view, { signal: active });
+			const saved = await props.runtime.save(parsed.data, props.credential?.id, props.view, {
+				signal: active,
+				creation,
+			});
 			if (active.aborted) return;
 			draft.value.password = '';
 			draft.value.privateKey = '';

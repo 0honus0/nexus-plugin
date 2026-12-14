@@ -98,8 +98,17 @@ impl Stored {
 }
 
 impl Vault {
-    pub fn save(mut self, host: &dyn Host, index: Option<usize>, patch: Object) -> Response {
-        let (item, changed) = self.prepare(host, index, patch, None)?;
+    pub fn save(
+        mut self,
+        host: &dyn Host,
+        index: Option<usize>,
+        patch: Object,
+        receipt: Option<crate::receipt::Receipt>,
+    ) -> Response {
+        let (mut item, changed) = self.prepare(host, index, patch, None)?;
+        if index.is_none() {
+            item.receipt = receipt;
+        }
         let metadata = json!(item.metadata);
         if changed {
             self.items.push(item);
@@ -169,6 +178,7 @@ impl Vault {
                     ..Metadata::default()
                 },
                 sealed: String::new(),
+                receipt: None,
             }
         };
         input.extend(patch);

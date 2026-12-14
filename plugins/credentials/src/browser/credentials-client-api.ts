@@ -1,3 +1,5 @@
+import { CredentialCreateRequestSchema } from '../shared/credentials-http-types.js';
+import type { CredentialCreation } from './credential-creation.js';
 import { PluginHttpError, type PluginContextApi, type PluginViewApi } from 'nexus-terminal/browser';
 import { defineComponent, h, markRaw, readonly, ref, shallowRef, type PropType } from 'vue';
 import { z } from 'zod';
@@ -159,23 +161,66 @@ export class CredentialsClient implements CredentialsClientApi {
 		});
 	}
 
+	async #submitCreation(value: CredentialInput | CredentialPatch, creation: CredentialCreation, signal: AbortSignal) {
+		if (this.#snapshotRevision === undefined && !creation.attempted) await this.refresh(signal);
+		signal.throwIfAborted();
+		const { receipt, retry } = creation.submit(this.#snapshotRevision);
+
+		const send = (body: unknown) => {
+			signal.throwIfAborted();
+			const parsed = CredentialCreateRequestSchema.safeParse(body);
+			if (!parsed.success) throw new Error('CREDENTIALS_INVALID_REQUEST');
+			return this.#context.app.http.json('/credentials', CredentialSchema, {
+				method: 'POST',
+				signal,
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(parsed.data),
+			});
+		};
+
+		try {
+			if (retry) {
+				// Only a definitive absence from this vault permits a second write.
+				// A timeout, unknown 404 or edited/retired receipt is not that proof.
+				try {
+					return await send(receipt);
+				} catch (cause) {
+					if (!(
+						cause instanceof PluginHttpError &&
+						cause.status === 404 &&
+						cause.code === 'CREDENTIALS_CREATE_UNSEEN'
+					))
+						throw cause;
+				}
+			}
+			return await send({ ...receipt, credential: value });
+		} catch (cause) {
+			if (cause instanceof PluginHttpError && cause.status < 500) throw cause;
+			throw new Error('CREDENTIALS_CREATE_UNCONFIRMED');
+		}
+	}
+
 	save(
 		value: CredentialInput | CredentialPatch,
 		id: string | undefined,
 		view?: PluginViewApi,
-		options?: { signal?: AbortSignal; silent?: boolean },
+		options?: { signal?: AbortSignal; silent?: boolean; creation?: CredentialCreation },
 	) {
 		return this.#context.app.tasks.run(
 			async (signal) => {
 				const items = this.#items.value;
 				const generation = this.#generation;
 				const url = id ? '/credentials/' + encodeURIComponent(id) : '/credentials';
-				const item = await this.#context.app.http.json(url, CredentialSchema, {
-					method: id ? 'PATCH' : 'POST',
-					signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify(id ? { patch: value } : { credential: value }),
-				});
+				const timeout = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+				const item =
+					!id && options?.creation
+						? await this.#submitCreation(value, options.creation, timeout)
+						: await this.#context.app.http.json(url, CredentialSchema, {
+								method: id ? 'PATCH' : 'POST',
+								signal: timeout,
+								headers: { 'content-type': 'application/json' },
+								body: JSON.stringify(id ? { patch: value } : { credential: value }),
+							});
 				signal.throwIfAborted();
 				if (!options?.silent)
 					this.#context.app.log.report({ level: 'info', code: 'CREDENTIALS_SAVED', userVisible: true });

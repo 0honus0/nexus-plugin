@@ -731,3 +731,126 @@ fn failed_stage_and_lost_commit_receipts_can_be_reconciled_without_resealing() {
     assert_eq!(f.protected.borrow().len(), 2);
     assert_eq!(f.snapshot()["revision"], 1);
 }
+
+fn intent(ordinal: usize, revision: i64) -> Value {
+    json!({
+        "requestId":format!("bbbbbbbb-1111-4444-8888-{ordinal:012}"),
+        "draftId":format!("cccccccc-1111-4444-8888-{ordinal:012}"),
+        "observedRevision":revision
+    })
+}
+
+fn first_write(receipt: &Value) -> Value {
+    let mut body = receipt.clone();
+    body["credential"] = password("Independent")["credential"].take();
+    body
+}
+
+#[test]
+fn retry_uses_only_the_receipt_after_a_lost_reply() {
+    let f = Fixture::default();
+    let token = intent(1, 0);
+    let body = first_write(&token);
+    f.reject_index.set(true);
+    assert_eq!(f.request("POST", "", body.clone()), Err(FAILED));
+    f.reject_index.set(false);
+    assert_eq!(
+        f.request("POST", "", token.clone()),
+        Err(Problem(404, "CREDENTIALS_CREATE_UNSEEN"))
+    );
+    f.lose_index_reply.set(true);
+    let created = f.request("POST", "", body.clone()).unwrap();
+    f.lose_index_reply.set(false);
+    assert_eq!(created["status"], 201);
+    assert_ne!(created["body"]["id"], token["requestId"]);
+    let state = f.snapshot();
+    let events = f.events.borrow().len();
+    // The receipt lookup doesn't even need access to the sealed material.
+    f.protected.borrow_mut().clear();
+    for _ in 0..2 {
+        assert_eq!(
+            f.request("POST", "", token.clone()).unwrap(),
+            json!({"status":200,"body":created["body"]})
+        );
+    }
+    assert_eq!(
+        f.request("POST", "", body),
+        Err(Problem(409, "CREDENTIALS_CREATE_CHANGED"))
+    );
+    let mut edited = token.clone();
+    edited["draftId"] = intent(2, 0)["draftId"].clone();
+    assert_eq!(
+        f.request("POST", "", edited),
+        Err(Problem(409, "CREDENTIALS_CREATE_CHANGED"))
+    );
+    assert_eq!(f.snapshot(), state);
+    assert_eq!(f.events.borrow().len(), events);
+    let list = f.request("GET", "", Value::Null).unwrap();
+    assert_eq!(
+        list["body"],
+        json!({"revision":1,"items":[created["body"]]})
+    );
+    assert!(!list
+        .to_string()
+        .contains(token["requestId"].as_str().unwrap()));
+}
+
+#[test]
+fn retirement_rejects_unknown_old_forms_but_not_existing_receipts() {
+    let f = Fixture::default();
+    let (a, b, c) = (intent(1, 0), intent(2, 0), intent(3, 0));
+    let first = f.request("POST", "", first_write(&a)).unwrap();
+    let second = f.request("POST", "", first_write(&b)).unwrap();
+    assert_ne!(first["body"]["id"], second["body"]["id"]);
+    let path = |v: &Value| format!("/{}", v["body"]["id"].as_str().unwrap());
+    assert_eq!(
+        f.request("DELETE", &path(&first), Value::Null).unwrap()["status"],
+        204
+    );
+    for invalid in [a.clone(), first_write(&a), c.clone(), first_write(&c)] {
+        assert_eq!(
+            f.request("POST", "", invalid),
+            Err(Problem(409, "CREDENTIALS_CREATE_CHANGED"))
+        );
+    }
+    let fresh = Fixture::default();
+    fresh.seed(f.snapshot());
+    assert_eq!(
+        fresh.request("POST", "", a),
+        Err(Problem(409, "CREDENTIALS_CREATE_CHANGED"))
+    );
+    assert_eq!(
+        fresh.request("POST", "", b.clone()).unwrap()["body"],
+        second["body"]
+    );
+    assert_eq!(
+        fresh
+            .request("POST", "", first_write(&intent(4, 3)))
+            .unwrap()["status"],
+        201
+    );
+    fresh
+        .request("PATCH", &path(&second), json!({"patch":{"name":"Newer"}}))
+        .unwrap();
+    assert_eq!(
+        fresh.request("POST", "", b),
+        Err(Problem(409, "CREDENTIALS_CREATE_CHANGED"))
+    );
+    assert_eq!(fresh.snapshot()["revision"], 5);
+}
+
+#[test]
+fn receipt_requires_both_ids_and_a_real_origin_revision() {
+    let f = Fixture::default();
+    for field in ["requestId", "observedRevision", "draftId"] {
+        let mut body = first_write(&intent(1, 0));
+        body.as_object_mut().unwrap().remove(field);
+        assert_eq!(f.request("POST", "", body), Err(BAD));
+    }
+    assert_eq!(
+        f.request("POST", "", first_write(&intent(1, 1))),
+        Err(Problem(409, "CREDENTIALS_CREATE_CHANGED"))
+    );
+    assert_eq!(f.request("POST", "", first_write(&intent(1, -1))), Err(BAD));
+    assert!(f.snapshot().is_null());
+}

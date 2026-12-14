@@ -23,6 +23,8 @@ pub struct Metadata {
 
 #[derive(Default, Deserialize, Serialize)]
 pub struct Stored {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::receipt::Receipt>,
     pub metadata: Metadata,
     pub sealed: String,
 }
@@ -55,6 +57,9 @@ struct Snapshot {
 
 #[derive(Default, Deserialize, Serialize)]
 pub struct Vault {
+    // One bounded watermark instead of a permanent log of deleted credential ids.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retired_before: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pending_inline: Option<PendingInline>,
     pub items: Vec<Stored>,

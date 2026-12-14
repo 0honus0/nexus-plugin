@@ -2,6 +2,7 @@
   "name": "@nexus-terminal/ssh",
   "version": "0.0.2",
   "type": "module",
+  "displayName": "SSH",
   "description": "SSH connections, terminals, commands, SFTP and port forwarding",
   "peerDependencies": {
     "nexus-terminal": ">=0.0.2"

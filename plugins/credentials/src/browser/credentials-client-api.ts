@@ -187,7 +187,12 @@ export class CredentialsClient implements CredentialsClientApi {
 						this.refresh(lifetime),
 					);
 				} else {
-					this.#items.value = [...items.filter(({ id }) => id !== item.id), item];
+					// A no-op PATCH publishes no new revision, so replacing a row must not reorder it.
+					const index = items.findIndex(({ id }) => id === item.id);
+					const next = [...items];
+					if (index < 0) next.push(item);
+					else next[index] = item;
+					this.#items.value = next;
 				}
 				return item;
 			},

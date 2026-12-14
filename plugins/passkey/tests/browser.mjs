@@ -41,6 +41,31 @@ try {
 	await page.getByLabel('Password', { exact: true }).fill(password);
 	await passwordLogin.click();
 	await launch.click();
+	for (const [width, height] of [
+		[320, 568],
+		[390, 844],
+		[1440, 900],
+	]) {
+		await page.setViewportSize({ width, height });
+		const empty = manager.locator('[data-ui="empty-state"]');
+		await expect(empty).toBeVisible();
+		if (width === 1440) {
+			const maximize = manager.getByRole('button', { name: 'Maximize', exact: true });
+			if (await maximize.isVisible()) await maximize.click();
+		}
+		await expect
+			.poll(() =>
+				empty.evaluate((el) => {
+					const rect = el.getBoundingClientRect();
+					const viewport = el
+						.closest('[data-window-id]')
+						.querySelector('.application-window__body')
+						.getBoundingClientRect();
+					return Math.abs((rect.top + rect.bottom - viewport.top - viewport.bottom) / 2);
+				}),
+			)
+			.toBeLessThanOrEqual(1);
+	}
 	await manager.getByRole('button', { name: 'Add passkey', exact: true }).click();
 	await manager.getByRole('button', { name: /^Rename / }).click();
 	const rename = page.getByRole('dialog', { name: 'Rename passkey' });
@@ -75,6 +100,9 @@ try {
 	const stale = other.getByRole('region', { name: 'Passkeys', exact: true });
 	await stale.getByRole('button', { name: 'Remove · Fixture key', exact: true }).click();
 	await manager.getByRole('button', { name: 'Remove · Fixture key', exact: true }).click();
+	await expect(page.getByRole('dialog', { name: 'Remove passkey?' })).toContainText(
+		'The passkey stays on your device',
+	);
 	await page
 		.getByRole('dialog', { name: 'Remove passkey?' })
 		.getByRole('button', { name: 'Remove', exact: true })

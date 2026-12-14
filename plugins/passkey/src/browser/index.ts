@@ -21,7 +21,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 
 				component: defineAsyncComponent(preload),
 				preload,
-				scrollMode: 'window',
+				scrollMode: 'content',
 				defaultWindowSize: { width: 540, height: 400 },
 			},
 		],

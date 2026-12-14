@@ -10,6 +10,7 @@
 		UiList,
 		UiListItem,
 		UiLoadingTiles,
+		UiScrollArea,
 	} from 'nexus-terminal/browser/ui';
 	import { computed, onMounted, ref, useId } from 'vue';
 	import { useI18n } from 'vue-i18n';
@@ -158,13 +159,14 @@
 </script>
 
 <template>
-	<section class="passkey-app" :class="{ 'passkey-app--empty': !items?.length }" :aria-busy="reading">
-		<UiLoadingTiles v-if="reading && !items" :label="t('loading')" />
-		<UiEmptyState v-else-if="!items" :icon="Fingerprint" :title="t('loadFailed')">
+	<UiScrollArea class="passkey-app" :aria-label="t('title')" :aria-busy="reading">
+		<UiLoadingTiles v-if="reading && !items" class="passkey-empty" :label="t('loading')" />
+		<UiEmptyState v-else-if="!items" class="passkey-empty" :icon="Fingerprint" :title="t('loadFailed')">
 			<UiButton @click="load"><RefreshCw :size="16" />{{ t('retry') }}</UiButton>
 		</UiEmptyState>
 		<UiEmptyState
 			v-else-if="items.length === 0"
+			class="passkey-empty"
 			:icon="Fingerprint"
 			:title="t('empty')"
 			:description="supported ? t('emptyDescription') : t('secureOrigin')"
@@ -292,6 +294,7 @@
 			size="sm"
 			:close-disabled="removing"
 			:title="t('removeTitle')"
+			:description="t('removeDescription')"
 			:close-label="t('close')"
 			@update:open="!$event && (selected = undefined)"
 		>
@@ -307,20 +310,21 @@
 				<UiButton tone="danger" :loading="removing" @click="remove">{{ t('remove') }}</UiButton>
 			</template>
 		</UiDialog>
-	</section>
+	</UiScrollArea>
 </template>
 
 <style scoped>
 	.passkey-app {
-		display: grid;
+		block-size: 100%;
+		box-sizing: border-box;
 		gap: 14px;
 		padding: clamp(16px, 4vw, 22px);
 	}
-	.passkey-app--empty {
-		min-block-size: 100%;
-		align-content: center;
+	.passkey-empty {
+		flex: 1 0 auto;
 	}
 	.passkey-card {
+		flex: none;
 		min-inline-size: 0;
 		overflow: hidden;
 		border: 1px solid color-mix(in srgb, var(--ui-border) 82%, transparent);

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { credentialLabels } from '../credentials/credential-labels.js';
 	import { readPrivateKey } from '../credentials/private-key.js';
 	import './connection-catalog.css';
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
@@ -69,10 +70,11 @@
 				{ value: 'privateKey', label: t('quickConnect.privateKey') },
 			] as const,
 	);
+	const labels = computed(() => credentialLabels(credentialItems.value));
 	const credentialOptions = computed(() => [
 		...credentialItems.value.map((item) => ({
 			value: item.id,
-			label: `${item.name} · ${item.username} · ${t('quickConnect.' + item.type)}`,
+			label: `${labels.value.get(item.id) ?? item.name} · ${item.username} · ${t('quickConnect.' + item.type)}`,
 		})),
 		{ value: 'none', label: t('quickConnect.noCredential') },
 	]);

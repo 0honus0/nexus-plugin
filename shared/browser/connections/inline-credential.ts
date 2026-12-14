@@ -6,7 +6,7 @@ export function inlineCredentialInput(
 	defaultName: string,
 ): CredentialInput | undefined {
 	const username = draft.username.trim();
-	const name = draft.name.trim() || defaultName.slice(0, 120);
+	const name = draft.name.trim() || defaultName.slice(0, 120).replace(/[\uD800-\uDBFF]$/u, '');
 	if (!username || !name) return;
 	if (type === 'password') {
 		if (draft.password) return { name, username, type, password: draft.password };

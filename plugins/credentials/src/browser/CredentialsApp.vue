@@ -9,7 +9,7 @@
 	import { messages } from './messages.js';
 	import type { CredentialsClient } from './credentials-client-api.js';
 	import type { Credential } from '../shared/credentials-types';
-	import { credentialLabels } from './credential-labels.js';
+	import { credentialLabels } from '../../../../shared/browser/credentials/credential-labels.js';
 	import CredentialEditor from './CredentialEditor.vue';
 	const props = defineProps<PluginWindowProps & { runtime: CredentialsClient }>();
 	const { t, locale } = useI18n({ useScope: 'local', messages });

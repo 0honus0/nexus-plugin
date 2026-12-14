@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { credentialLabels } from '../../../../shared/browser/credentials/credential-labels.js';
 	import { readPrivateKey } from '../../../../shared/browser/credentials/private-key.js';
 	import type { Credential, CredentialInput } from '@nexus-terminal/credentials/credentials-client-api';
 	import { useI18n } from 'vue-i18n';
@@ -105,8 +106,10 @@
 			: t('credentialNamePlaceholder'),
 	);
 
+	const labels = computed(() => credentialLabels(credentials.value?.items.value ?? []));
+
 	function credentialOption({ id, name, username, type }: Credential) {
-		return { value: id, label: [name, username, t(type + 'Type')].join(' · ') };
+		return { value: id, label: [labels.value.get(id) ?? name, username, t(type + 'Type')].join(' · ') };
 	}
 
 	const credentialOptions = computed(() => [

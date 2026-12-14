@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { effectScope, shallowRef } from 'vue';
-import { credentialLabels } from '../src/browser/credential-labels.ts';
+import { credentialLabels } from '../../../shared/browser/credentials/credential-labels.ts';
 import { useCredentialPicker } from '../src/browser/use-credential-picker.ts';
 
 const first = { id: 'a', name: 'Example', username: 'Alice', type: 'password' };

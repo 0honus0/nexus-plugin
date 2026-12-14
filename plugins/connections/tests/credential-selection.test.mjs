@@ -131,6 +131,8 @@ test('switching protocols filters manual and automatic credential choices before
 test('inline credential payload includes only the selected method', () => {
 	const draft = { name: '', username: ' user ', password: ' secret ', privateKey: 'key', passphrase: 'phrase' };
 	const common = { name: 'user@host', username: 'user' };
+	const prefix = 'a'.repeat(119);
+	assert.equal(inlineCredentialInput('password', draft, prefix + '🔥')?.name, prefix);
 	assert.deepEqual(inlineCredentialInput('password', draft, common.name), {
 		...common,
 		type: 'password',

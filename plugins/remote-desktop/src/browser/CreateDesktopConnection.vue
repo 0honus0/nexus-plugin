@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { credentialLabels } from '../../../../shared/browser/credentials/credential-labels.js';
 	import { computed, onMounted, onScopeDispose, ref, useId, watch } from 'vue';
 	import { useI18n } from 'vue-i18n';
 	import type { PluginWindowApi } from 'nexus-terminal/browser';
@@ -38,9 +39,13 @@
 	const passwords = computed(() =>
 		signal.aborted ? [] : props.credentials.items.value.filter(({ type }) => type === 'password'),
 	);
+	const labels = computed(() => credentialLabels(passwords.value));
 	const credentialOptions = computed(() => [
 		...(protocol.value === 'vnc' ? [{ value: 'none', label: t('create.noCredential') }] : []),
-		...passwords.value.map(({ id, name, username }) => ({ value: id, label: `${name} · ${username}` })),
+		...passwords.value.map(({ id, name, username }) => ({
+			value: id,
+			label: `${labels.value.get(id) ?? name} · ${username}`,
+		})),
 	]);
 	const selectedCredential = computed({
 		get: () => {

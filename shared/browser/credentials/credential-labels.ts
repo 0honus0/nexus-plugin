@@ -1,4 +1,4 @@
-import type { Credential } from '../shared/credentials-types.js';
+import type { Credential } from '@nexus-terminal/credentials/credentials-client-api';
 
 /** Show an ID suffix only when the visible name, username and method are all identical. */
 export function credentialLabels(items: readonly Credential[]) {

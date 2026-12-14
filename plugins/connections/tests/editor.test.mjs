@@ -142,6 +142,12 @@ test('each editor owns one draft and one completion even across late catalog rea
 	first.editor.picker.value = 'target';
 	credentials.items.value = [chosen, original];
 	first.editor.finishPicker();
+	for (const options of [first.editor.credentialOptions.value, first.editor.proxyCredentials.value]) {
+		const duplicates = options.filter(({ value }) => value !== 'none');
+		assert.equal(duplicates.length, 2);
+		assert.equal(new Set(duplicates.map(({ label }) => label)).size, 2);
+		for (const { label, value } of duplicates) assert.ok(label.includes(value.slice(-8)));
+	}
 	assert.equal(first.editor.credentialId.value, original.id);
 	first.editor.route.value = {
 		kind: 'proxy',

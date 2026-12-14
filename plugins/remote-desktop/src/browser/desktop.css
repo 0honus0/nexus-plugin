@@ -353,8 +353,12 @@
 }
 
 .remote-desktop-target__action {
-	width: 28px;
-	height: 28px;
+	/* Reserve the cancel label even when only the connect icon is shown. */
+	min-width: 3.5em;
+	width: max-content;
+	min-height: 28px;
+	font-size: 13px;
+	white-space: nowrap;
 	color: var(--ui-success);
 }
 

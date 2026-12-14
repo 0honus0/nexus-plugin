@@ -245,6 +245,55 @@ try {
 		},
 	});
 	assert.deepEqual(await request(plugin('remote-desktop') + '/modes'), { guacamole: true });
+	// Hold only this fixture connection so the pending action can be measured and cancelled deterministically.
+	const mobile = await browser.newPage({
+		baseURL: origin,
+		locale: 'en-US',
+		isMobile: true,
+		hasTouch: true,
+		viewport: { width: 390, height: 844 },
+		storageState: await page.context().storageState(),
+	});
+	const allowResponse = Promise.withResolvers();
+	await mobile.route(
+		'**/sessions',
+		async (route) => {
+			await allowResponse.promise;
+			await route.fulfill({ status: 503 });
+		},
+		{ times: 1 },
+	);
+	try {
+		await mobile.goto('/');
+		await mobile.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().tap();
+		const target = mobile.locator('[data-protocol=vnc]').first();
+		await target.tap();
+		await expect(target).toHaveAttribute('aria-busy', 'true');
+		await expect(target).toContainText('Cancel');
+		for (const width of [390, 320]) {
+			await mobile.setViewportSize({ width, height: 740 });
+			const gaps = await target.evaluate((card) => {
+				const action = card.querySelector('.remote-desktop-target__action');
+				const contents = document.createRange();
+				contents.selectNodeContents(action);
+				const label = contents.getBoundingClientRect();
+				const bounds = card.getBoundingClientRect();
+				const body = card.querySelector('.remote-desktop-target__body').getBoundingClientRect();
+				return [
+					label.left - body.right,
+					bounds.right - label.right,
+					label.top - bounds.top,
+					bounds.bottom - label.bottom,
+				];
+			});
+			assert.ok(Math.min(...gaps) >= 0, `Cancel overflows at ${width}px: ${gaps}`);
+		}
+		await target.tap();
+		await expect(target).not.toHaveAttribute('aria-busy', 'true');
+	} finally {
+		allowResponse.resolve();
+		await mobile.close();
+	}
 	await page.goto('/');
 	await page.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().click();
 	await page.getByRole('button', { name: 'Native', exact: true }).click();

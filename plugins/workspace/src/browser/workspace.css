@@ -405,6 +405,11 @@
 	min-height: 0;
 	min-width: 0;
 }
+/* The dialog sizes the anchor by flex stretch. A percentage height on its
+ * child can resolve against an indefinite cross size and collapse the pane. */
+.workspace-sheet-anchor > .workspace-tool-slot {
+	height: auto;
+}
 .workspace-tool-sheet [data-ui-part='dialog-heading']:has(.workspace-status-title) {
 	flex: 1;
 }

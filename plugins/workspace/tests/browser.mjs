@@ -452,9 +452,36 @@ try {
 		await expect(input).toBeDisabled();
 		await mobile.getByRole('button', { name: 'Close terminal search' }).tap();
 		await expect(search).toBeHidden();
+
+		// Both panes move from the dock into a sheet. Data can load even when
+		// the teleported content has no usable height.
+		const sheetSizes = [
+			{ width: 320, height: 568 },
+			{ width: 390, height: 780 },
+		];
+		await tools.getByRole('button', { name: 'Server status', exact: true }).tap();
+		const status = mobile.getByRole('dialog', { name: /Server status/ });
+		const metrics = status.locator('[data-status-metric]');
+		await expect(metrics).toHaveCount(5, { timeout: 10_000 });
+		for (const size of sheetSizes) {
+			await mobile.setViewportSize(size);
+			for (const metric of await metrics.all()) {
+				await expect(metric).toBeVisible();
+				await expect(metric).toBeInViewport({ ratio: 0.95 });
+			}
+		}
+		await status.getByRole('button', { name: 'Close', exact: true }).first().tap();
+		await expect(status).toHaveCount(0);
+		assert.deepEqual(fileCalls, []);
+
 		await fileButton.tap();
 		const files = mobile.getByRole('dialog', { name: 'Files', exact: true });
-		await expect(files.getByText('readme.txt', { exact: true })).toBeVisible();
+		for (const size of sheetSizes) {
+			await mobile.setViewportSize(size);
+			const readme = files.getByText('readme.txt', { exact: true });
+			await expect(readme).toBeVisible();
+			await expect(readme).toBeInViewport({ ratio: 0.95 });
+		}
 		assert.ok(fileCalls.includes('directory'));
 		const loads = fileCalls.filter((k) => k === 'directory').length;
 		await files.getByRole('button', { name: 'Select files', exact: true }).tap();

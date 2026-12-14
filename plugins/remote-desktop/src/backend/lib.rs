@@ -99,6 +99,7 @@ struct Approval {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SessionInput {
     connection_id: String,
+    expected_updated_at: Option<u64>,
     mode: String,
     display: Display,
     trust: Option<Approval>,
@@ -121,6 +122,7 @@ fn parse(body: Value) -> Result<SessionInput, Problem> {
     if body
         .get("trust")
         .is_some_and(|t| t.get("previousFingerprint").is_none())
+        || body.get("expectedUpdatedAt").is_some_and(Value::is_null)
     {
         return Err(INVALID);
     }
@@ -156,6 +158,7 @@ struct Profile {
     id: String,
     #[serde(rename = "type")]
     protocol: String,
+    updated_at: u64,
     host: String,
     port: u16,
     domain: String,
@@ -351,6 +354,14 @@ impl Service {
         };
         let p = connection(host, &input.connection_id)
             .ok_or(Problem(404, "DESKTOP_CONNECTION_NOT_FOUND"))?;
+        // A saved profile may change between selection and receipt of this request.
+        // Check the exact profile that will be used, before resolving a login or probing.
+        if input
+            .expected_updated_at
+            .is_some_and(|stamp| stamp != p.updated_at)
+        {
+            return Err(Problem(409, "DESKTOP_CONNECTION_CHANGED"));
+        }
         if p.protocol != "rdp" && (p.protocol != "vnc" || input.trust.is_some()) {
             return Err(Problem(422, "DESKTOP_PROTOCOL_UNSUPPORTED"));
         }

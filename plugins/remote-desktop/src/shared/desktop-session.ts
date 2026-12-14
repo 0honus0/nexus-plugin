@@ -29,6 +29,7 @@ const DesktopCertificateIdentitySchema = z.strictObject({
 
 export const DesktopSessionInputSchema = z.strictObject({
 	connectionId: z.uuid(),
+	expectedUpdatedAt: z.int().nonnegative().optional(),
 	mode: DesktopModeSchema,
 	display: DesktopDisplaySchema,
 	trust: DesktopCertificateIdentitySchema.extend({ permanent: z.boolean() }).optional(),

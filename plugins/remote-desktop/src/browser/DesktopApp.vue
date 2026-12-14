@@ -96,6 +96,7 @@
 		}
 	}
 	const connectionId = ref('');
+	const pendingRevision = ref<number>();
 	const createOpen = ref(false);
 	const mode = ref<DesktopMode>('native');
 	const search = ref('');
@@ -250,7 +251,7 @@
 		const id = editing.value;
 		editing.value = '';
 		if (!id || lifetime.aborted || !saved || saved.id !== id || saved.type === 'ssh') return;
-		void start(id, undefined, false);
+		void start(id, saved.updatedAt, undefined, false);
 	}
 
 	async function loadModes(): Promise<void> {
@@ -334,6 +335,7 @@
 	function stop(next: RemoteDesktopState = 'disconnected'): void {
 		rememberDisplay();
 		windowDisplay = undefined;
+		pendingRevision.value = undefined;
 		activeSession.value = undefined;
 		sessionDisplay.value = undefined;
 		clearTimeout(connectionTimer);
@@ -365,9 +367,15 @@
 		report(code);
 	}
 
-	async function start(id: string, trust?: DesktopSessionInput['trust'], allowEdit = true): Promise<void> {
+	async function start(
+		id: string,
+		expectedUpdatedAt: number,
+		trust?: DesktopSessionInput['trust'],
+		allowEdit = true,
+	): Promise<void> {
 		const chosen = connections.value.find((connection) => connection.id === id);
 		if (!chosen || lifetime.aborted) return;
+		if (chosen.updatedAt !== expectedUpdatedAt) return showFailure('DESKTOP_CONNECTION_CHANGED');
 		if (allowEdit && needsPassword(chosen)) return editCredential(id);
 		// The credential catalog may still be refreshing after the editor saved a new login.
 		if (!allowEdit && chosen.type === 'rdp' && !chosen.credentialId) {
@@ -375,6 +383,7 @@
 			return;
 		}
 		stop('connecting');
+		pendingRevision.value = expectedUpdatedAt;
 		connectionId.value = id;
 		const controller = new AbortController();
 		attempt = controller;
@@ -387,7 +396,7 @@
 		try {
 			const result = await requestDesktopSession(
 				props.context.app.http,
-				{ connectionId: chosen.id, mode: mode.value, display: requested, trust },
+				{ connectionId: chosen.id, expectedUpdatedAt, mode: mode.value, display: requested, trust },
 				signal,
 			);
 			if (signal.aborted) return;
@@ -442,6 +451,7 @@
 					}
 					state.value = next;
 					if (next === 'connected') {
+						pendingRevision.value = undefined;
 						syncDisplay();
 						if (foreground.value) peer?.focus();
 					}
@@ -492,14 +502,20 @@
 	}
 
 	function trustCertificate(permanent: boolean): void {
-		if (!certificate.value) return;
+		if (!certificate.value || pendingRevision.value === undefined) return;
 		const { host, port, fingerprint, previousFingerprint } = certificate.value;
-		void start(connectionId.value, { host, port, fingerprint, previousFingerprint, permanent });
+		void start(connectionId.value, pendingRevision.value, {
+			host,
+			port,
+			fingerprint,
+			previousFingerprint,
+			permanent,
+		});
 	}
 
-	function openConnection(id: string): void {
+	function openConnection({ id, updatedAt }: Connection): void {
 		if (id === pendingId.value) stop('idle');
-		else if (!blocked.value) void start(id);
+		else if (!blocked.value) void start(id, updatedAt);
 	}
 
 	function toggleKeyboard(): void {
@@ -667,9 +683,14 @@
 	});
 
 	watch(connections, (items) => {
-		if (connectionId.value && catalog.value.loaded && !items.some(({ id }) => id === connectionId.value)) {
+		if (!connectionId.value || !catalog.value.loaded) return;
+		const current = items.find(({ id }) => id === connectionId.value);
+		if (!current) {
 			stop();
 			connectionId.value = '';
+		} else if (pendingRevision.value !== undefined && current.updatedAt !== pendingRevision.value) {
+			// Withdraw only this pending selection, including any certificate prompt.
+			showFailure('DESKTOP_CONNECTION_CHANGED');
 		}
 	});
 
@@ -950,7 +971,7 @@
 									"
 									:aria-busy="pendingId === connection.id || undefined"
 									:disabled="!!certificate || (!!pendingId && pendingId !== connection.id)"
-									@click="openConnection(connection.id)"
+									@click="openConnection(connection)"
 								>
 									<span class="remote-desktop-target__icon">
 										<component

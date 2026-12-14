@@ -409,7 +409,11 @@ try {
 		await page.reload();
 		await page.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().click();
 		await page.getByRole('button', { name: mode, exact: true }).click();
+		const selected = page.waitForRequest((req) =>
+			decodeURIComponent(new URL(req.url()).pathname).endsWith('/remote-desktop/sessions'),
+		);
 		await page.locator('[data-protocol=vnc]').filter({ hasText: original.name }).click();
+		assert.equal((await selected).postDataJSON().expectedUpdatedAt, saved.updatedAt);
 		const session = page.locator('.remote-desktop-session');
 		await expect(session).toContainText(original.name);
 		const before = probes;
@@ -436,7 +440,15 @@ try {
 		await page.locator('[data-protocol=rdp]').filter({ hasText: changed.name }).click();
 		await expect(page.getByRole('button', { name: 'Trust once', exact: true })).toBeVisible();
 		assert.equal(probes, before + 1);
-		await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+
+		// An open certificate prompt belongs to this revision only.
+		const revised = await edit.json();
+		const replace = await page.request.put(path + '/' + saved.id, {
+			data: { connection: original, expectedUpdatedAt: revised.updatedAt },
+		});
+		assert.equal(replace.status(), 200);
+		await expect(page.getByRole('button', { name: 'Trust once', exact: true })).toHaveCount(0);
+		await expect(page.locator('[data-protocol=vnc]').filter({ hasText: original.name })).toBeEnabled();
 		console.log(engine + ' keeps the active VNC identity until the edited RDP profile is explicitly reopened');
 	}
 } finally {

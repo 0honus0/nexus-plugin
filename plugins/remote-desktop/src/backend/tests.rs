@@ -207,6 +207,26 @@ fn cancelled_open_does_not_publish_a_grant_or_start_a_bridge() {
 }
 
 #[test]
+fn stale_profile_never_starts_a_probe_or_grants_a_desktop() {
+    for mode in ["native", "guacamole"] {
+        let mut s = Service::new(Some(("127.0.0.1".into(), 4822)), &TEST_WORKERS).unwrap();
+        for mut f in [Fixture::new(), Fixture::rdp(3389)] {
+            f.conn["updatedAt"] = json!(2);
+            let mut req = request(mode);
+            req.body["expectedUpdatedAt"] = json!(1);
+            assert_eq!(
+                s.handle(&f, req),
+                Err(Problem(409, "DESKTOP_CONNECTION_CHANGED"))
+            );
+            assert!(s.probes.is_empty() && s.grants.is_empty());
+        }
+        let mut current = request(mode);
+        current.body["expectedUpdatedAt"] = json!(1);
+        assert_eq!(issue(&mut s, &Fixture::new(), current)["kind"], mode);
+    }
+}
+
+#[test]
 fn admission_and_limits() {
     let mut s = Service::new(None, &TEST_WORKERS).unwrap();
     let mut f = Fixture::new();
@@ -216,6 +236,9 @@ fn admission_and_limits() {
     assert_eq!(s.handle(&f, req).unwrap_err().0, 401);
     for (key, value) in [
         ("trust", Value::Null),
+        ("expectedUpdatedAt", Value::Null),
+        ("expectedUpdatedAt", json!(-1)),
+        ("expectedUpdatedAt", json!("1")),
         ("extra", json!(1)),
         ("display", json!({"width":319,"height":640,"dpi":96})),
         ("connectionId", json!("not-an-id")),
@@ -781,7 +804,10 @@ fn temporary_approval_and_browser_contracts() {
     let f = Fixture::new();
     let mut cases = Vec::new();
     for mode in ["guacamole", "native"] {
-        let req = request(mode);
+        let mut req = request(mode);
+        if mode == "native" {
+            req.body["expectedUpdatedAt"] = json!(1);
+        }
         let input = req.body.clone();
         cases.push(json!({"input":input,"output":{"result":issue(&mut s,&f,req)}}));
     }

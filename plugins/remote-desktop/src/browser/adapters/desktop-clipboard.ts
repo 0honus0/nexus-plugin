@@ -71,7 +71,9 @@ export class DesktopClipboard {
 
 	async readSystem(): Promise<string> {
 		if (!this.ownsSystemClipboard() || !navigator.clipboard?.readText) throw new Error('CLIPBOARD_UNAVAILABLE');
-		const text = normalizeClipboardText(await navigator.clipboard.readText());
+		const value = await navigator.clipboard.readText();
+		if (!this.ownsSystemClipboard()) throw new Error('CLIPBOARD_UNAVAILABLE');
+		const text = normalizeClipboardText(value);
 		validate(text);
 		return text;
 	}

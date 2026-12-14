@@ -131,9 +131,14 @@ async fn run(archives: &mut Archives, root: &Path, method: &str, input: Value) -
 
 async fn release(archives: &mut Archives, root: &Path, result: &Value) {
     let stage = result["stage"].as_str().unwrap();
-    call(archives, root, "archive.stage.close", json!({"path":stage}))
-        .await
-        .unwrap();
+    call(
+        archives,
+        root,
+        "archive.job.close",
+        json!({"job":result["job"]}),
+    )
+    .await
+    .unwrap();
     assert!(!Path::new(stage).exists());
     assert!(archives.jobs.is_empty());
 }
@@ -166,8 +171,7 @@ async fn local_tools_round_trip() {
         let data = run(&mut jobs, root, "archive.create", create)
             .await
             .unwrap();
-        let stage = Path::new(data["stage"].as_str().unwrap());
-        fs::rename(stage.join(format!("packed.{format}")), &destination).unwrap();
+        fs::rename(data["artifact"].as_str().unwrap(), &destination).unwrap();
         release(&mut jobs, root, &data).await;
         let mut extract = json!({"destination":root,"format":format,"archive":destination});
         if encrypted {
@@ -185,7 +189,7 @@ async fn local_tools_round_trip() {
         let data = run(&mut jobs, root, "archive.extract", extract)
             .await
             .unwrap();
-        let output = Path::new(data["stage"].as_str().unwrap()).join("output");
+        let output = Path::new(data["artifact"].as_str().unwrap());
         assert_eq!(
             fs::read_to_string(output.join(dir.file_name().unwrap()).join(" file")).unwrap(),
             "contents"
@@ -291,8 +295,8 @@ async fn batches_and_lost_ready_reply() {
         .unwrap();
     assert!(data["bytes"].as_u64().unwrap() > 32 << 20);
     let stage = Path::new(data["stage"].as_str().unwrap());
-    fs::rename(stage.join("packed.tar.gz"), &destination).unwrap();
-    call(&mut jobs, root, "archive.cancel.close", id)
+    fs::rename(data["artifact"].as_str().unwrap(), &destination).unwrap();
+    call(&mut jobs, root, "archive.job.close", id)
         .await
         .unwrap();
     assert!(!stage.exists());
@@ -304,8 +308,8 @@ async fn batches_and_lost_ready_reply() {
     )
     .await
     .unwrap();
-    let output = Path::new(data["stage"].as_str().unwrap()).join("output");
-    assert_eq!(fs::read_dir(&output).unwrap().count(), paths.len());
+    let output = Path::new(data["artifact"].as_str().unwrap());
+    assert_eq!(fs::read_dir(output).unwrap().count(), paths.len());
     assert_eq!(
         output
             .join(paths[0].file_name().unwrap())
@@ -354,7 +358,7 @@ async fn reject_invalid_requests_and_cancel_batches() {
     let job = call(&mut jobs, root, "archive.create", create.clone())
         .await
         .unwrap();
-    call(&mut jobs, root, "archive.cancel.close", job)
+    call(&mut jobs, root, "archive.job.close", job)
         .await
         .unwrap();
     let mut immediate = create;
@@ -362,17 +366,13 @@ async fn reject_invalid_requests_and_cancel_batches() {
     let job = call(&mut jobs, root, "archive.create", immediate)
         .await
         .unwrap();
-    call(&mut jobs, root, "archive.cancel.close", job)
+    call(&mut jobs, root, "archive.job.close", job)
         .await
         .unwrap();
-    call(
-        &mut jobs,
-        root,
-        "archive.stage.close",
-        json!({"path":source}),
-    )
-    .await
-    .unwrap();
+    assert_eq!(
+        call(&mut jobs, root, "archive.job.close", json!({"path":source})).await,
+        Err(INVALID)
+    );
     assert_eq!(fs::read(&source).unwrap(), b"kept");
     assert_eq!(fs::read_dir(root).unwrap().count(), 1);
     assert!(jobs.jobs.is_empty());
@@ -406,6 +406,7 @@ async fn new_requests_cannot_consume_another_jobs_pending_close_result() {
         let mut archives = Archives::default();
         let progress = Arc::new(Progress {
             stage: "/stage".into(),
+            artifact: "/stage/ready".into(),
             bytes: Default::default(),
             ready: AtomicBool::new(stage_ready),
             release: CancellationToken::new(),
@@ -422,11 +423,8 @@ async fn new_requests_cannot_consume_another_jobs_pending_close_result() {
                 worker,
             },
         );
-        let (method, input) = if stage_ready {
-            ("archive.stage.close", json!({"path":"/stage"}))
-        } else {
-            ("archive.cancel.close", json!({"job":"old"}))
-        };
+        let method = "archive.job.close";
+        let input = json!({"job":"old"});
         let endpoint = || Endpoint::Local(root.to_owned());
         let (_, reply) = archives
             .dispatch(endpoint(), method, input.clone())
@@ -449,7 +447,7 @@ async fn new_requests_cannot_consume_another_jobs_pending_close_result() {
             Err(UNKNOWN)
         );
         archives
-            .dispatch(endpoint(), "archive.cancel.close", next)
+            .dispatch(endpoint(), "archive.job.close", next)
             .await
             .unwrap();
         assert!(archives.jobs.is_empty());

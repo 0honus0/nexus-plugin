@@ -21,11 +21,11 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-const UNSAFE: Problem = Problem(400, "REMOTE_TOOLS_ARCHIVE_UNSAFE");
-const FAILED: Problem = Problem(502, "REMOTE_TOOLS_ARCHIVE_FAILED");
-const MISSING: Problem = Problem(400, "REMOTE_TOOLS_ARCHIVE_TOOL_MISSING");
-const PASSWORD_REQUIRED: Problem = Problem(400, "REMOTE_TOOLS_ARCHIVE_PASSWORD_REQUIRED");
-const BAD_PASSWORD: Problem = Problem(400, "REMOTE_TOOLS_ARCHIVE_PASSWORD_INVALID");
+const UNSAFE: Problem = Problem(400, "SSH_ARCHIVE_UNSAFE");
+const FAILED: Problem = Problem(502, "SSH_ARCHIVE_FAILED");
+const MISSING: Problem = Problem(400, "SSH_ARCHIVE_TOOL_MISSING");
+const PASSWORD_REQUIRED: Problem = Problem(400, "SSH_ARCHIVE_PASSWORD_REQUIRED");
+const BAD_PASSWORD: Problem = Problem(400, "SSH_ARCHIVE_PASSWORD_INVALID");
 const UNKNOWN: Problem = Problem(409, "OPERATION_OUTCOME_UNKNOWN");
 type Result<T> = std::result::Result<T, Problem>;
 
@@ -44,6 +44,7 @@ enum Job {
 
 struct Progress {
     stage: String,
+    artifact: String,
     bytes: AtomicU64,
     ready: AtomicBool,
     release: CancellationToken,
@@ -174,12 +175,18 @@ impl Request {
             .map(|byte| b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"[(byte & 31) as usize] as char)
             .collect();
         let stage = format!("{}/.nexus-{suffix}", parent.trim_end_matches('/'));
-        if !absolute(&stage) {
+        let artifact = if self.archive.is_empty() {
+            format!("{stage}/packed.{}", self.format)
+        } else {
+            format!("{stage}/output")
+        };
+        if !absolute(&artifact) || stage == self.destination || stage == self.archive {
             return Err(UNSAFE);
         }
         self.names = HashSet::new();
         let progress = Arc::new(Progress {
             stage,
+            artifact,
             bytes: AtomicU64::new(0),
             ready: AtomicBool::new(false),
             release: CancellationToken::new(),
@@ -202,21 +209,16 @@ impl Archives {
     async fn dispatch(&mut self, client: Endpoint, method: &str, input: Value) -> Response {
         let mut id = input["job"].as_str().unwrap_or_default().to_owned();
         let (request, more) = match method {
-            "archive.stage.close" => {
-                let path = input["path"].as_str().ok_or(INVALID)?;
-                let Some(id) = self.jobs.iter().find_map(|(id, job)| match job {
-                    Job::Running { progress, .. }
-                        if progress.stage == path && progress.ready.load(Ordering::Acquire) =>
-                    {
-                        Some(id.clone())
-                    }
-                    _ => None,
-                }) else {
-                    return Ok((200, json!({})));
-                };
+            "archive.job.close" => {
+                if id.is_empty()
+                    || input
+                        .as_object()
+                        .is_none_or(|v| v.keys().any(|k| !matches!(k.as_str(), "job" | "handle")))
+                {
+                    return Err(INVALID);
+                }
                 return self.release(&id).await;
             }
-            "archive.cancel.close" => return self.release(&id).await,
             "archive.poll" => return self.poll(&id).await,
             "archive.create" | "archive.extract" => {
                 // A finished worker may still hold a cleanup error for its owner's
@@ -264,13 +266,13 @@ impl Archives {
         }
         let bytes = progress.bytes.load(Ordering::Relaxed);
         if progress.ready.load(Ordering::Acquire) {
-            // Keep both identifiers usable if the host loses the ready reply.
+            // Only a live worker on this connection can supply the publication paths.
             Ok((
                 200,
-                json!({"executed":true,"stage":progress.stage,"bytes":bytes}),
+                json!({"job":id,"executed":true,"stage":progress.stage,"artifact":progress.artifact,"bytes":bytes}),
             ))
         } else {
-            Ok((200, json!({"pending":true,"bytes":bytes})))
+            Ok((200, json!({"job":id,"pending":true,"bytes":bytes})))
         }
     }
 

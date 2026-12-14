@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { readPrivateKey } from '../../../../shared/browser/credentials/private-key.js';
+	import { usePrivateKeyUpload } from '../../../../shared/browser/credentials/use-private-key-upload.js';
 	import { ref, computed, useId, onScopeDispose, watch } from 'vue';
 	import type { PluginViewApi } from 'nexus-terminal/browser';
 	import { useI18n } from 'vue-i18n';
@@ -40,20 +40,12 @@
 		{ value: 'privateKey', label: t('privateKeyType'), icon: KeyRound },
 	]);
 
-	async function upload(event: Event) {
-		const input = event.target as HTMLInputElement;
-		try {
-			const content = await readPrivateKey(input, active);
-			if (content !== undefined && input === file.value && !saving.value && !active.aborted) {
-				draft.value.privateKey = content;
-			}
-		} catch (cause) {
-			if (input === file.value && !active.aborted) props.runtime.report(cause, active);
-		}
-	}
+	const { readingKey, upload } = usePrivateKeyUpload(file, active, draft, (cause) =>
+		props.runtime.report(cause, active),
+	);
 
 	async function save() {
-		if (saving.value || active.aborted) return;
+		if (saving.value || readingKey.value || active.aborted) return;
 		saving.value = true;
 		try {
 			const d = draft.value;
@@ -186,6 +178,7 @@
 				tone="primary"
 				appearance="solid"
 				:loading="saving"
+				:disabled="readingKey"
 				loading-animation="spinner"
 				><template #leading><Save :size="15" /></template>{{ t('save') }}</UiButton
 			></template

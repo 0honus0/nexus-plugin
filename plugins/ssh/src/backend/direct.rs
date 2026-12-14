@@ -21,8 +21,8 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-const UNKNOWN: Problem = Problem(409, "WORKSPACE_TRANSFER_UNKNOWN");
-const DISCONNECTED: Problem = Problem(409, "WORKSPACE_SESSION_DISCONNECTED");
+const UNKNOWN: Problem = Problem(409, "OPERATION_OUTCOME_UNKNOWN");
+const DISCONNECTED: Problem = Problem(409, "SSH_CONNECTION_CLOSED");
 const CLEANUP: Duration = Duration::from_secs(4);
 
 #[derive(Deserialize)]
@@ -168,7 +168,7 @@ impl Transfers {
             || r.method == "local" && r.handle != r.target_handle
             || !files::mutable_path(&r.path)
             || !files::mutable_path(&r.destination)
-            || !files::stage_name(&r.destination, ".nexus-copy-")
+            || !files::copy_stage(&r.destination)
         {
             return Err(INVALID);
         }

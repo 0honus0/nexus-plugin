@@ -424,10 +424,10 @@
 		border-bottom: 0;
 		border-radius: 22px 22px 0 0;
 	}
-	.workspace-transfer-center > [data-ui-part='dialog-surface'] > [data-ui-part='dialog-header'] {
+	.workspace-transfer-center[data-ui='dialog'] [data-ui-part='dialog-header'] {
 		padding-inline: var(--transfer-gutter);
 	}
-	.workspace-transfer-center[data-narrow='true'] > [data-ui-part='dialog-surface'] > [data-ui-part='dialog-header'] {
+	.workspace-transfer-center[data-narrow='true'] [data-ui-part='dialog-header'] {
 		touch-action: none;
 	}
 	.workspace-transfer-center [data-ui-part='dialog-title'] {
@@ -469,8 +469,8 @@
 	.workspace-transfer-body,
 	.workspace-transfer-list-view,
 	.workspace-transfer-tabs,
-	.workspace-transfer-tabs > [data-ui-part='tabs-panels'],
-	.workspace-transfer-tabs [data-ui-part='tabs-panel'][data-state='active'] {
+	.workspace-transfer-tabs [data-ui-part='tabs-panels'],
+	.workspace-transfer-tabs [data-ui-part='tabs-panel'][data-ui-active] {
 		display: flex;
 		flex: 1 1 auto;
 		flex-direction: column;
@@ -489,7 +489,7 @@
 		outline: none;
 	}
 
-	.workspace-transfer-tabs > [data-ui-part='tabs-list'] {
+	.workspace-transfer-tabs [data-ui-part='tabs-list'] {
 		flex: none;
 		block-size: var(--transfer-toolbar-height);
 		max-inline-size: 166px;
@@ -509,7 +509,7 @@
 		white-space: nowrap;
 	}
 
-	.workspace-transfer-tabs [data-ui-part='tabs-trigger'][data-state='active'] {
+	.workspace-transfer-tabs[data-ui='tabs'] [data-ui-part='tabs-trigger'][data-ui-active] {
 		background: color-mix(in srgb, var(--ui-text) 7%, transparent);
 		color: var(--ui-text);
 		font-weight: 550;

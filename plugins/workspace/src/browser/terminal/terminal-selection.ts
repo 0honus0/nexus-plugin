@@ -1,3 +1,4 @@
+import { terminalScreen } from './terminal-screen';
 import { ref } from 'vue';
 import type { Terminal } from '@xterm/xterm';
 import type { InputPoint as Point } from '../input/input-gesture-api';
@@ -14,7 +15,7 @@ export class TerminalSelection {
 
 	#cell(point: Point) {
 		const t = this.getTerminal(),
-			screen = t?.element?.querySelector('.xterm-screen');
+			screen = terminalScreen(t);
 		if (!t || !screen) return;
 		const rect = screen.getBoundingClientRect();
 		if (!rect.width || !rect.height) return;
@@ -40,7 +41,7 @@ export class TerminalSelection {
 		const t = this.getTerminal(),
 			range = t?.getSelectionPosition(),
 			frame = this.getFrame();
-		const screen = t?.element?.querySelector('.xterm-screen');
+		const screen = terminalScreen(t);
 		if (!t || !range || !frame || !screen || !this.#base) {
 			this.handles.value = {};
 			return;
@@ -113,7 +114,7 @@ export class TerminalSelection {
 	dragOrigin(handle: 'start' | 'end') {
 		this.#capture();
 		const t = this.getTerminal();
-		const rect = t?.element?.querySelector('.xterm-screen')?.getBoundingClientRect();
+		const rect = terminalScreen(t)?.getBoundingClientRect();
 		if (!this.#base || !t || !rect) return;
 		// Anchor the drag to the selected cell, not to the user's contact below it.
 		const index = handle === 'start' ? this.#base.start : this.#base.end - 1;

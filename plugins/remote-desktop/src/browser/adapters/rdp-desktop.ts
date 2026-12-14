@@ -47,7 +47,6 @@ export class RdpDesktop implements NativeRemoteDesktopPeer {
 	private closed = false;
 	private readonly listeners = new AbortController();
 	private started = false;
-	private textInputActive = false;
 	private latestDisplay: RemoteDesktopDisplay | null = null;
 	private requestedDisplay: RemoteDesktopDisplay | null = null;
 	private readonly clipboardTasks = new Set<Promise<void>>();
@@ -92,7 +91,7 @@ export class RdpDesktop implements NativeRemoteDesktopPeer {
 	};
 
 	private readonly paste = (event: ClipboardEvent) => {
-		if (this.closed || !this.session || this.textInputActive || !event.clipboardData) return;
+		if (this.closed || !this.session || !event.clipboardData) return;
 		event.preventDefault();
 		event.stopPropagation();
 		const files = Array.from(event.clipboardData.files);
@@ -130,7 +129,7 @@ export class RdpDesktop implements NativeRemoteDesktopPeer {
 	};
 
 	private readonly key = (event: KeyboardEvent) => {
-		if (this.closed || !this.session || this.textInputActive || event.isComposing || event.key === 'Process') {
+		if (this.closed || !this.session || event.isComposing || event.key === 'Process') {
 			return;
 		}
 		if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'v') {
@@ -341,7 +340,7 @@ export class RdpDesktop implements NativeRemoteDesktopPeer {
 				if (!this.options.sendModifiedText(text)) this.sendText(text);
 			},
 			this.sendKey,
-			() => !this.closed && !!this.session && !this.textInputActive,
+			() => !this.closed && !!this.session,
 			false,
 		);
 		this.keyboard.addEventListener('paste', this.paste, { signal });
@@ -610,11 +609,6 @@ export class RdpDesktop implements NativeRemoteDesktopPeer {
 	setTouchMode(mode: RemoteTouchMode): void {
 		this.touchMode = mode;
 		this.touch?.setMode(mode);
-	}
-
-	setTextInputActive(active: boolean): void {
-		this.release();
-		this.textInputActive = active;
 	}
 
 	close(): void {

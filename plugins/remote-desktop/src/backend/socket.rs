@@ -1,4 +1,4 @@
-use crate::{connection, gateway, rdp, resolve, Grant, Identity, Service, MAX_PEERS};
+use crate::{gateway, rdp, Grant, Identity, Service, MAX_PEERS};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use nexus_plugin::Host;
 use serde_json::{json, Value};
@@ -145,16 +145,8 @@ impl Service {
         if self.peers.len() >= MAX_PEERS {
             return Err(1013);
         }
-        let current = connection(host, &grant.profile.id).ok_or(1011u16)?;
-        if current != grant.profile {
-            return Err(1011);
-        }
         let gateway = grant.gateway.is_some();
-        let login = if gateway {
-            resolve(host, &current).ok_or(1011u16)?
-        } else {
-            Identity::default()
-        };
+        let login = grant.revalidate(host, gateway).map_err(|_| 1011u16)?;
         // Profile and gateway lookups may outlive the WebSocket open.
         if host.cancelled() || grant.expires <= Instant::now() {
             return Err(1008);

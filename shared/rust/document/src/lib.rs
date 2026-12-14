@@ -1,4 +1,4 @@
-//! The host commits one key at a time. Keep the active slot until the index
+//! Publish an index with an optional atomic secret mutation. Keep the active slot until the index
 //! points at a complete replacement, even if a callback loses its response.
 pub mod streams;
 #[cfg(test)]
@@ -19,6 +19,14 @@ pub struct Document {
     size: usize,
 }
 
+/// A single private record published atomically with a document index.
+/// None deletes the record. The document must not serialize the secret.
+#[derive(Serialize)]
+pub struct SecretChange {
+    pub id: String,
+    pub value: Option<String>,
+}
+
 /// Publish a staged index. Return false only if its previous value (null on
 /// first write) is confirmed. On error neither generation may be discarded.
 pub fn publish_index(
@@ -27,7 +35,26 @@ pub fn publish_index(
     previous: &Value,
     next: &Value,
 ) -> Result<bool, Problem> {
-    if host.set(name, next).is_ok() {
+    publish(host, name, previous, next, None)
+}
+
+fn publish(
+    host: &dyn Host,
+    name: &str,
+    previous: &Value,
+    next: &Value,
+    secret: Option<SecretChange>,
+) -> Result<bool, Problem> {
+    let stored = match secret {
+        None => host.set(name, next),
+        Some(change) => host
+            .invoke(
+                c"storage.commit",
+                json!({"key":name,"value":next,"secret":change}),
+            )
+            .map(|_| ()),
+    };
+    if stored.is_ok() {
         return Ok(true);
     }
     let current = host.get(name).map_err(|_| FAILED)?;
@@ -80,6 +107,9 @@ impl Document {
         if value.is_null() {
             return Ok((T::default(), Self::default()));
         }
+        if value.as_object().is_none_or(|index| index.len() != 1) {
+            return Err(FAILED);
+        }
         let doc: Self = serde_json::from_value(value.get_mut("document").ok_or(FAILED)?.take())
             .map_err(|_| FAILED)?;
         if doc.size == 0 {
@@ -95,6 +125,18 @@ impl Document {
         name: &str,
         value: &impl Serialize,
     ) -> Result<Self, Problem> {
+        self.write_with_secret(host, name, value, None)
+    }
+
+    /// A lost reply is resolved by the same index read as ordinary writes.
+    /// The slot always changes, including for equal-length documents.
+    pub fn write_with_secret(
+        self,
+        host: &dyn Host,
+        name: &str,
+        value: &impl Serialize,
+        secret: Option<SecretChange>,
+    ) -> Result<Self, Problem> {
         let bytes = serde_json::to_vec(value).map_err(|_| FAILED)?;
         let next = self.stage_bytes(host, name, &bytes)?;
         let previous = if self.size == 0 {
@@ -102,7 +144,7 @@ impl Document {
         } else {
             json!({"document":self})
         };
-        if !publish_index(host, name, &previous, &json!({"document":next}))? {
+        if !publish(host, name, &previous, &json!({"document":next}), secret)? {
             next.discard(host, name);
             return Err(FAILED);
         }

@@ -137,13 +137,7 @@ impl<C: SyncHttpClient> Service<C> {
         Ok(response)
     }
 
-    pub(super) fn finish(
-        &mut self,
-        host: &dyn Host,
-        req: Request,
-        current: Snapshot,
-        versioned: bool,
-    ) -> Reply {
+    pub(super) fn finish(&mut self, host: &dyn Host, req: Request, current: Snapshot) -> Reply {
         let bind = req.path == "/binding/finish";
         let fail = || {
             if bind {
@@ -232,7 +226,7 @@ impl<C: SyncHttpClient> Service<C> {
         config.subject = subject;
         let saved = current.store(host, Some(config))?;
         self.pending.clear();
-        Ok(saved.status(versioned))
+        Ok(saved.status())
     }
 
     fn verify(

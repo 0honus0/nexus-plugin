@@ -17,11 +17,13 @@ Nexus 管理员可以绑定一个 OpenID Connect 身份。安装包含网页入�
 
 ## 并发修改
 
-未记录版本时从 0 开始，读取不写入存储，每次成功写入绑定或清除时递增。设置窗口以 `GET /configuration?includeRevision=1` 获取不含密钥的十进制字符串版本。绑定开始、绑定回调和清除配置均携带所见的 `expectedRevision` 查询参数。另一窗口完成了保存或清除后，旧操作返回 `409 OIDC_CONFIGURATION_CHANGED`，重新读取当前配置，不自动重发修改、复用旧确认框或重新提交旧密钥。清除后只留版本号，重启和重新绑定不会复用先前的版本。版本号只用于并发检查，不替代登录会话或授权回调验证。
+首次配置前版本为 0，已保存记录必须含有效版本号。读取不写入存储，每次成功写入绑定或清除时递增。设置窗口以 `GET /configuration` 获取不含密钥的十进制字符串版本。绑定开始、绑定回调和清除配置均携带所见的 `expectedRevision` 查询参数。另一窗口完成了保存或清除后，旧操作返回 `409 OIDC_CONFIGURATION_CHANGED`，重新读取当前配置，不自动重发修改、复用旧确认框或重新提交旧密钥。清除后只留版本号，重启和重新绑定不会复用先前的版本。版本号只用于并发检查，不替代登录会话或授权回调验证。
 
-未传这些参数的直接调用保持原有响应及并发语义。浏览器和原生后端需要一起打包更新。
+缺少版本参数的绑定或清除请求会在修改前被拒绝。浏览器和原生后端需要一起打包更新。
 
 ## 登录入口
+
+浏览器贡献从宿主提供的同源 `baseURL` 解析 `start` 和 `finish`。宿主管理登录操作和实例的取消信号，插件管理授权状态、弹窗和回调。取消会结束等待并关闭消息通道。登录弹窗跳转后仍可独立完成回调，以便发起页已刷新时恢复登录。绑定弹窗只能将与本次状态一致的回调交还设置页。回调消息和 HTTP 错误只接受明确声明的失败代码。
 
 登录发起时，插件把随机 `state` 同时作为响应顶层的 `challengeId`。浏览器插件回跳时同时提交 `state` 和 `challengeId`。宿主用后者选择本次登录的浏览器挑战，插件核验前者和会话摘要。并行标签页互不覆盖。账户绑定仍使用插件自己的流程。宿主和 OIDC 插件须同步更新。
 
@@ -48,7 +50,7 @@ cargo test --locked --manifest-path plugins/oidc/Cargo.toml
 使用 `scripts/package-all.sh` 构建完整市场包后，将下方路径换成本机生成的目录索引。集成测试仅使用临时宿主、独立本地 CA、回环 HTTPS 签发方与本地插件包。
 
 ```sh
-NEXUS_TEST_CATALOG=/path/to/catalog.json go -C ../host test -race -run '^TestNativeOIDC$' -count=1 ./cmd/nexus
+NEXUS_TEST_CATALOG=/path/to/catalog.json go -C ../host test -race -run '^TestNativeOIDC$' -count=1 ./tests/host
 ```
 
 安装前端依赖和 Playwright Chromium 后，同时设置 `NEXUS_TEST_OIDC_BROWSER=1` 可验证浏览器弹窗绑定和登录。

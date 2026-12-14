@@ -1,6 +1,5 @@
 <script setup lang="ts">
 	import { computed, defineAsyncComponent, onScopeDispose, provide, ref, shallowRef, watch } from 'vue';
-	import { credentialTarget } from '../../../../shared/browser/connections/credential-target.js';
 	import { ArrowDownUp } from '@lucide/vue';
 	import { UiButton, UiDialog, UiTransition } from 'nexus-terminal/browser/ui';
 	import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
@@ -69,11 +68,6 @@
 			: []),
 	]);
 
-	function missingCredential(connection: Connection) {
-		const api = props.credentials;
-		return credentialTarget(connection, saved.value, api?.loaded.value ? api.items.value : undefined);
-	}
-
 	function finishEditor(result?: Connection) {
 		const request = editing.value;
 		editing.value = undefined;
@@ -82,11 +76,11 @@
 			active.value !== request.owner ||
 			request.signal.aborted ||
 			result?.id !== request.id ||
-			!result.credentialId
+			result.credentialTarget === request.id
 		)
 			return;
 		const target = saved.value.find((connection) => connection.id === request.target);
-		if (!target || missingCredential(target) === request.id) return;
+		if (!target || target.credentialTarget === request.id) return;
 		connect(target.id, request.owner);
 	}
 
@@ -101,7 +95,7 @@
 			else report(new WorkspaceModuleError('WORKSPACE_CONNECTION_REQUIRED'));
 			return;
 		}
-		const missing = missingCredential(profile);
+		const missing = profile.credentialTarget;
 		if (missing) {
 			editing.value = {
 				id: missing,
@@ -180,18 +174,6 @@
 		if (request && (api !== previous || tab !== request.owner || !items.some((item) => item.id === request.target)))
 			editing.value = undefined;
 	});
-	watch(
-		() => props.credentials,
-		(api, _, cleanup) => {
-			if (!api || api.loaded.value) return;
-			const controller = new AbortController();
-			cleanup(() => controller.abort());
-			const signal = AbortSignal.any([controller.signal, props.view.signal]);
-			// A missing directory does not establish that a saved credential is invalid.
-			void api.refresh(signal).catch(() => undefined);
-		},
-		{ immediate: true },
-	);
 
 	const stops = [
 		props.view.registerTabs({

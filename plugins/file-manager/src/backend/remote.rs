@@ -1,6 +1,5 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use sha2::{Digest, Sha256};
 
 const CONNECTIONS: &str = "@nexus-terminal/connections";
 const REMOTE: &str = "@nexus-terminal/remote-tools";
@@ -33,24 +32,21 @@ fn issue(status: u16, body: &Value) -> Problem {
         // The adapter maps a lost SSH callback to this dependency error.
         "PLUGIN_DEPENDENCY_NOT_RUNNING" => REMOTE_UNAVAILABLE,
         "REMOTE_TOOLS_ARCHIVE_FAILED" => Problem(status, "REMOTE_TOOLS_ARCHIVE_FAILED"),
-        "WORKSPACE_FILE_EXISTS" => EXISTS,
-        "WORKSPACE_PERMISSION_DENIED" => Problem(403, "WORKSPACE_PERMISSION_DENIED"),
-        "WORKSPACE_FILE_NOT_FOUND" => Problem(404, "WORKSPACE_FILE_NOT_FOUND"),
-        "WORKSPACE_NOT_A_FILE" => Problem(400, "WORKSPACE_NOT_A_FILE"),
-        "WORKSPACE_NOT_A_DIRECTORY" => Problem(400, "WORKSPACE_NOT_A_DIRECTORY"),
-        "WORKSPACE_ATOMIC_SAVE_UNAVAILABLE" => Problem(501, "WORKSPACE_ATOMIC_SAVE_UNAVAILABLE"),
-        "WORKSPACE_TRANSFER_UNKNOWN" => UNKNOWN,
-        "WORKSPACE_TRANSFER_SAME_PATH" => Problem(409, "WORKSPACE_TRANSFER_SAME_PATH"),
-        "WORKSPACE_TRANSFER_SOURCE_CHANGED" => SOURCE_CHANGED,
-        "WORKSPACE_TRANSFER_SIZE_MISMATCH" => SIZE_MISMATCH,
-        "WORKSPACE_TRANSFER_METHOD_UNAVAILABLE" => METHOD_UNAVAILABLE,
-        "WORKSPACE_CONFLICT" => CONFLICT,
-        "WORKSPACE_INVALID_REQUEST" => INVALID_FILE,
-        "WORKSPACE_SESSION_DISCONNECTED" | "SSH_CONNECTION_CLOSED" => {
-            Problem(409, "WORKSPACE_SESSION_DISCONNECTED")
+        "SSH_FILE_EXISTS" | "REMOTE_TOOLS_FILE_EXISTS" => EXISTS,
+        "SSH_PERMISSION_DENIED" | "REMOTE_TOOLS_PERMISSION_DENIED" => {
+            Problem(403, "WORKSPACE_PERMISSION_DENIED")
         }
-        _ if status == 404 => Problem(404, "WORKSPACE_FILE_NOT_FOUND"),
-        _ if status == 403 => Problem(403, "WORKSPACE_PERMISSION_DENIED"),
+        "SSH_FILE_NOT_FOUND" | "REMOTE_TOOLS_FILE_NOT_FOUND" if status == 404 => {
+            Problem(404, "WORKSPACE_FILE_NOT_FOUND")
+        }
+        "SSH_ATOMIC_SAVE_UNAVAILABLE" | "REMOTE_TOOLS_ATOMIC_SAVE_UNAVAILABLE" => {
+            Problem(501, "WORKSPACE_ATOMIC_SAVE_UNAVAILABLE")
+        }
+        "SSH_TRANSFER_SAME_PATH" => Problem(409, "WORKSPACE_TRANSFER_SAME_PATH"),
+        "SSH_TRANSFER_SOURCE_CHANGED" => SOURCE_CHANGED,
+        "SSH_TRANSFER_SIZE_MISMATCH" => SIZE_MISMATCH,
+        "SSH_INVALID_OPTIONS" | "REMOTE_TOOLS_INVALID_REQUEST" => INVALID_FILE,
+        "SSH_CONNECTION_CLOSED" => Problem(409, "WORKSPACE_SESSION_DISCONNECTED"),
         _ => FAILED,
     }
 }
@@ -63,7 +59,7 @@ pub struct Session {
     pub connection: String,
     pub identity: String,
     pub handle: String,
-    pub routed: bool,
+    pub allow_direct_transfer: bool,
     pub socket: Option<String>,
     pub expires: u64,
 }
@@ -75,29 +71,31 @@ pub enum Open {
 
 const TARGET_CHANGED: Problem = Problem(409, "WORKSPACE_RECONNECT_TARGET_CHANGED");
 
-// Match Workspace's authenticated origin without returning the username,
-// credential reference, route or any connection handle to the browser.
-fn authenticated_origin(connection: &str, actual: &Value) -> ResultValue {
-    let host = text(&actual["host"])?;
-    text(&actual["credentialId"])?;
-    actual["credentialUpdatedAt"]
-        .as_i64()
-        .filter(|n| *n >= 0)
-        .ok_or(FAILED)?;
-    let binding = json!([
-        connection,
-        host.to_ascii_lowercase(),
-        actual["port"],
-        actual["username"],
-        actual["credentialId"],
-        actual["credentialUpdatedAt"],
-        actual["route"],
-        actual["fingerprint"]
-    ]);
-    Ok(
-        json!({"host":host,"port":actual["port"],"fingerprint":actual["fingerprint"],
-               "binding":format!("{:x}", Sha256::digest(binding.to_string()))}),
-    )
+fn digest(value: &Value) -> Option<&str> {
+    value.as_str().filter(|v| {
+        v.len() == 64
+            && v.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+// Connections owns the binding. Only the public origin crosses the browser boundary.
+fn validated_origin(value: &Value) -> ResultValue {
+    let host = text(&value["host"])?;
+    let port = value["port"]
+        .as_u64()
+        .filter(|v| (1..=65535).contains(v))
+        .ok_or(INVALID)?;
+    let fingerprint = text(&value["fingerprint"])?;
+    if !fingerprint.strip_prefix("SHA256:").is_some_and(|v| {
+        v.len() == 43
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+    }) {
+        return Err(INVALID);
+    }
+    let binding = digest(&value["binding"]).ok_or(INVALID)?;
+    Ok(json!({"host":host,"port":port,"fingerprint":fingerprint,"binding":binding}))
 }
 
 fn matches_terminal(endpoint: &Value, actual: &Value) -> bool {
@@ -108,47 +106,6 @@ fn matches_terminal(endpoint: &Value, actual: &Value) -> bool {
     }) && endpoint["port"] == actual["port"]
         && endpoint["fingerprint"] == actual["fingerprint"]
         && endpoint["binding"] == actual["binding"]
-}
-
-fn terminal_expectation(host: &dyn Host, connection: &str, endpoint: &Value) -> ResultValue {
-    if !endpoint.is_object() || endpoint["fingerprint"].as_str().is_none_or(str::is_empty) {
-        return Err(INVALID);
-    }
-    let (status, profile) = rpc(host, CONNECTIONS, "get", json!({"id":connection}))?;
-    if status != 200
-        || profile["id"] != connection
-        || profile["type"] != "ssh"
-        || !profile["credentialId"].is_string()
-    {
-        return Err(TARGET_CHANGED);
-    }
-    // Metadata only. Connections checks these same values again inside its
-    // own dial snapshot, before starting any hop and when resolving login.
-    let (status, login) = rpc(
-        host,
-        "@nexus-terminal/credentials",
-        "get",
-        json!({"id":profile["credentialId"]}),
-    )?;
-    if status != 200
-        || login["id"] != profile["credentialId"]
-        || !login["username"].is_string()
-        || !login["updatedAt"].is_i64()
-    {
-        return Err(TARGET_CHANGED);
-    }
-    let mut expected = json!({"host":profile["host"],"port":profile["port"],"route":profile["route"],
-      "username":login["username"],"credentialId":profile["credentialId"],
-      "credentialUpdatedAt":login["updatedAt"],"fingerprint":endpoint["fingerprint"]});
-    if !matches_terminal(endpoint, &authenticated_origin(connection, &expected)?) {
-        return Err(TARGET_CHANGED);
-    }
-    expected
-        .as_object_mut()
-        .ok_or(FAILED)?
-        .remove("fingerprint");
-    expected["manual"] = json!(false);
-    Ok(expected)
 }
 
 pub fn dial(
@@ -178,8 +135,8 @@ pub fn dial(
         if input.get("hostKeyFingerprint").is_some() {
             return Err(INVALID);
         }
-        args["expected"] = terminal_expectation(host, connection, old)?;
-        args["previousFingerprint"] = old["fingerprint"].clone();
+        args["expectedOrigin"] = validated_origin(old)?;
+        args["expectedOrigin"]["manual"] = json!(false);
     }
     let id = host.uuid()?;
     let (status, res) = rpc(host, CONNECTIONS, "dial", args)?;
@@ -216,7 +173,10 @@ pub fn dial(
             if let Some(previous) = res["previousFingerprint"].as_str() {
                 result["previousFingerprint"] = json!(previous)
             }
-            if res["code"].as_str().is_some_and(|c| c.contains("_JUMP_")) {
+            if matches!(
+                res["code"].as_str(),
+                Some("CONNECTIONS_JUMP_HOST_KEY_CONFIRM" | "CONNECTIONS_JUMP_HOST_KEY_CHANGED")
+            ) {
                 result["jump"] = json!({"connectionId":res["connectionId"],"host":res["host"],"port":res["port"]});
             }
             return Ok(Open::Trust(result));
@@ -229,10 +189,12 @@ pub fn dial(
         *cleanup_unconfirmed = true;
         return Err(FAILED);
     };
-    let (Ok(name), Ok(identity), Ok(origin), false) = (
+    let (Ok(name), Some(identity), Ok(origin), Some(allow_direct_transfer), true, false) = (
         text(&res["name"]),
-        server_identity(connection, &res),
-        authenticated_origin(connection, &res),
+        digest(&res["serverIdentity"]),
+        validated_origin(&res["origin"]),
+        res["allowDirectTransfer"].as_bool(),
+        res["connectionId"] == connection,
         host.cancelled(),
     ) else {
         *cleanup_unconfirmed |= !close_handle(host, handle);
@@ -245,40 +207,16 @@ pub fn dial(
     Ok(Open::Ready(
         Session {
             id,
-            identity,
+            identity: identity.into(),
             owner: owner.into(),
             name: name.into(),
             connection: connection.into(),
             handle: handle.into(),
-            routed: !res["route"].is_null(),
+            allow_direct_transfer,
             socket: None,
             expires: now() + 10000,
         },
         origin,
-    ))
-}
-
-fn server_identity(connection: &str, res: &Value) -> Result<String, Problem> {
-    if res["connectionId"] != connection
-        || !res["port"]
-            .as_u64()
-            .is_some_and(|port| (1..=65535).contains(&port))
-        || !res.get("route").is_some_and(|route| {
-            route.is_null() || matches!(route["kind"].as_str(), Some("jump" | "proxy"))
-        })
-    {
-        return Err(FAILED);
-    }
-    let endpoint = json!([
-        text(&res["host"])?.to_lowercase(),
-        res["port"],
-        text(&res["fingerprint"])?,
-        text(&res["username"])?,
-        res["route"]
-    ]);
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(endpoint.to_string().as_bytes())
     ))
 }
 
@@ -287,6 +225,26 @@ fn close_handle(host: &dyn Host, handle: &str) -> bool {
         rpc(host, REMOTE, "ssh.close", json!({"handle":handle})),
         Ok((200, _))
     )
+}
+
+fn entry_field(key: &str) -> bool {
+    matches!(
+        key,
+        "name" | "path" | "kind" | "size" | "mode" | "modifiedAt"
+    )
+}
+
+fn browser_page(mut page: Value, search: bool) -> ResultValue {
+    page.as_object_mut()
+        .ok_or(FAILED)?
+        .retain(|k, _| matches!(k.as_str(), "entries" | "truncated") || !search && k == "path");
+    for entry in page["entries"].as_array_mut().ok_or(FAILED)? {
+        entry
+            .as_object_mut()
+            .ok_or(FAILED)?
+            .retain(|k, _| entry_field(k) || search && k == "relativePath");
+    }
+    Ok(page)
 }
 
 impl Session {
@@ -308,7 +266,22 @@ impl Session {
         close_handle(host, &self.handle)
     }
     pub fn attrs(&self, host: &dyn Host, p: &str) -> ResultValue {
-        self.call(host, "sftp.stat", json!({"path":path(p)?}))
+        let mut attrs = self.call(host, "sftp.stat", json!({"path":path(p)?}))?;
+        if attrs["path"] != p
+            || !matches!(
+                attrs["kind"].as_str(),
+                Some("file" | "link" | "directory" | "other")
+            )
+        {
+            return Err(FAILED);
+        }
+        // Source checks compare file metadata. Provider extensions cannot
+        // invalidate a move or be forwarded to the browser.
+        attrs
+            .as_object_mut()
+            .ok_or(FAILED)?
+            .retain(|key, _| entry_field(key) || matches!(key.as_str(), "uid" | "gid"));
+        Ok(attrs)
     }
     pub fn optional(&self, host: &dyn Host, p: &str) -> Result<Option<Value>, Problem> {
         match self.attrs(host, p) {
@@ -361,6 +334,17 @@ impl Session {
         }
         Ok(())
     }
+    pub fn stage_path(&self, host: &dyn Host, dir: &str, kind: &str) -> Result<String, Problem> {
+        let out = self.call(host, "sftp.stage.path", json!({"path":dir,"kind":kind}))?;
+        let path = path_value(&out["path"])?;
+        if !path.starts_with('/')
+            || path[1..].split('/').any(|s| matches!(s, "" | "." | ".."))
+            || parent(path) != dir
+        {
+            return Err(FAILED);
+        }
+        Ok(path.into())
+    }
     pub fn close_stage(&self, host: &dyn Host, path: &str) -> Result<(), Problem> {
         let (status, data) = rpc(
             host,
@@ -368,9 +352,7 @@ impl Session {
             "sftp.stage.close",
             json!({"handle":self.handle,"path":path}),
         )?;
-        if (200..300).contains(&status)
-            || (status == 404 && data["code"] == "WORKSPACE_FILE_NOT_FOUND")
-        {
+        if (200..300).contains(&status) || (status == 404 && data["code"] == "SSH_FILE_NOT_FOUND") {
             return Ok(());
         }
         Err(issue(status, &data))
@@ -417,7 +399,7 @@ impl Session {
                     .transpose()
                     .map_err(|_| INVALID_FILE)?
                     .unwrap_or_default();
-                self.list_page(host, p, offset)?
+                browser_page(self.list_page(host, p, offset)?, false)?
             }
             ["files", "resolve"] => {
                 let resolved = self.resolved(host, p)?;
@@ -432,7 +414,10 @@ impl Session {
                 if query.is_empty() || query.encode_utf16().count() > 255 {
                     return Err(INVALID_FILE);
                 }
-                self.call(host, "sftp.search", json!({"path":p,"query":query}))?
+                browser_page(
+                    self.call(host, "sftp.search", json!({"path":p,"query":query}))?,
+                    true,
+                )?
             }
             _ => return Err(NOT_FOUND),
         };

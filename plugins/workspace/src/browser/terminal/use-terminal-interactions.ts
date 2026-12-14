@@ -1,3 +1,4 @@
+import { terminalScreen } from './terminal-screen';
 import { onMounted, onScopeDispose, ref, watch, type Ref } from 'vue';
 import { useClipboard, useEventListener, useResizeObserver, useDocumentVisibility } from '@vueuse/core';
 import { useInputScale } from '../../../../../shared/browser/composables/use-input-scale.mjs';
@@ -114,6 +115,8 @@ export function useTerminalInteractions(options: {
 
 	const scale = useInputScale({
 		target: options.root,
+		// 在 xterm 将滚轮解释成远端输入前处理本地字号。
+		capture: true,
 		value: size,
 		min: 8,
 		max: 40,
@@ -129,7 +132,7 @@ export function useTerminalInteractions(options: {
 
 	function scroll(point: Point, pixels: number) {
 		const t = options.terminal(),
-			screen = t?.element?.querySelector('.xterm-screen');
+			screen = terminalScreen(t);
 		if (!t || !screen) return;
 		const height = screen.getBoundingClientRect().height / t.rows;
 		if (!height) return;
@@ -157,7 +160,7 @@ export function useTerminalInteractions(options: {
 		const point = drag?.point ?? extending,
 			t = options.terminal();
 		if (!point || !t || !options.active()) return;
-		const box = t.element?.querySelector('.xterm-screen')?.getBoundingClientRect();
+		const box = terminalScreen(t)?.getBoundingClientRect();
 		const buffer = t.buffer.active;
 		if (!box || buffer.type !== 'normal') return;
 		const lines = point.y < box.top + 12 ? -1 : point.y > box.bottom - 12 ? 1 : 0;

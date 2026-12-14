@@ -3,7 +3,6 @@ use nexus_plugin::{Host, Problem, Request, INVALID, NOT_FOUND};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -59,7 +58,7 @@ pub struct Info {
 
 // A file pane must not infer a live terminal's origin from an editable profile.
 // Publish only the actual address, public host pin and an opaque equality check.
-#[derive(Serialize, Default)]
+#[derive(Deserialize, Serialize, Default)]
 struct PublicEndpoint {
     host: String,
     port: u64,
@@ -67,21 +66,17 @@ struct PublicEndpoint {
     binding: String,
 }
 
-#[derive(Default)]
-struct Endpoint {
-    host: String,
-    port: u64,
-    username: String,
-    credential: String,
-    updated: Value,
-    fingerprint: String,
-    route: Value,
+fn identity(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[derive(Default)]
 pub struct Session {
     pub info: Info,
-    endpoint: Endpoint,
+    route_identity: String,
     pub handle: String,
     pub shell: String,
     pub socket: String,
@@ -151,23 +146,44 @@ fn valid_trust(body: &Value) -> bool {
         })
 }
 
-// Only public challenge fields cross into the browser.
+// Only public challenge fields and machine identifiers cross into the browser.
+// A transient dial has the same HTTP semantics as a temporarily unavailable service.
 fn dial_failure(reply: &Value) -> Reply {
     let body = &reply["body"];
     let code = string(&body["code"]);
-    let status = match code {
+    let stage = string(&body["stage"]);
+    let source = string(&body["source"]);
+    let reason = string(&body["reason"]);
+    let unknown = Problem(502, "WORKSPACE_OPERATION_FAILED");
+    match code {
         "CONNECTIONS_TARGET_CHANGED" => return Err(TARGET_CHANGED),
         "CONNECTIONS_CREDENTIAL_CHANGED" => return Err(CREDENTIAL_CHANGED),
         "CONNECTIONS_NOT_FOUND" | "CONNECTIONS_SSH_ROUTE_UNSUPPORTED" => {
             return Err(Problem(409, "WORKSPACE_CONNECTION_REQUIRED"));
         }
-        "CONNECTIONS_CREDENTIAL_REQUIRED" | "CREDENTIALS_NOT_FOUND" if body["stage"] != "jump" => {
+        _ => {}
+    }
+    if !matches!(stage, "jump" | "target" | "proxy" | "route")
+        || !matches!(source, "ssh" | "credentials" | "connections")
+        || !(1..=100).contains(&code.len())
+        || !code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit())
+    {
+        return Err(unknown);
+    }
+    let status = match reason {
+        "credential"
+            if matches!(
+                code,
+                "CONNECTIONS_CREDENTIAL_REQUIRED"
+                    | "CREDENTIALS_NOT_FOUND"
+                    | "CONNECTIONS_PROXY_CREDENTIAL_INVALID"
+            ) =>
+        {
             return Err(Problem(409, "WORKSPACE_CREDENTIAL_REQUIRED"));
         }
-        "CONNECTIONS_TARGET_HOST_KEY_CONFIRM"
-        | "CONNECTIONS_TARGET_HOST_KEY_CHANGED"
-        | "CONNECTIONS_JUMP_HOST_KEY_CONFIRM"
-        | "CONNECTIONS_JUMP_HOST_KEY_CHANGED" => {
+        "hostKey" if matches!(stage, "target" | "jump") => {
             if !fingerprint(&body["fingerprint"]) {
                 return Err(FAILED);
             }
@@ -175,7 +191,7 @@ fn dial_failure(reply: &Value) -> Reply {
             if fingerprint(&body["previousFingerprint"]) {
                 out["previousFingerprint"] = body["previousFingerprint"].clone();
             }
-            if code.starts_with("CONNECTIONS_JUMP_") {
+            if stage == "jump" {
                 if !valid_id(string(&body["connectionId"]))
                     || string(&body["host"]).is_empty()
                     || !matches!(body["port"].as_u64(), Some(1..=65535))
@@ -186,9 +202,10 @@ fn dial_failure(reply: &Value) -> Reply {
             }
             return Ok(result(out));
         }
-        _ if code.starts_with("SSH_") || code.starts_with("REMOTE_TOOLS_") => 502,
-        _ if code.starts_with("CONNECTIONS_") || code.starts_with("CREDENTIALS_") => 409,
-        _ => return Err(Problem(502, "WORKSPACE_OPERATION_FAILED")),
+        "transient" => 503,
+        "credential" | "failure" | "cancelled" if source == "ssh" => 502,
+        "credential" | "failure" | "cancelled" => 409,
+        _ => return Err(unknown),
     };
     Ok(json!({"status":status,"body":{"code":code}}))
 }
@@ -286,12 +303,11 @@ impl Session {
         if !self.handle.is_empty() {
             return Ok(result(json!({"state":"reconnected"})));
         }
-        let old = &self.endpoint;
-        input["previousFingerprint"] = json!(old.fingerprint);
-        input["expected"] = json!({
-            "manual": manual, "host": old.host, "port": old.port, "route": old.route,
-            "credentialId": old.credential, "credentialUpdatedAt": old.updated, "username": old.username
-        });
+        input["expectedOrigin"] = json!(self.info.endpoint);
+        input["expectedOrigin"]["manual"] = json!(manual);
+        if !manual {
+            input["expectedRoute"] = json!(self.route_identity);
+        }
         self.dial_attempt = self.dial_attempt.wrapping_add(1);
         Ok(defer(
             input,
@@ -316,41 +332,29 @@ impl Session {
         if pending.handle.is_empty() || shell.is_empty() {
             return Err(DISCONNECTED);
         }
-        let next = Endpoint {
-            host: string(&data["host"]).to_owned(),
-            port: data["port"].as_u64().unwrap_or_default(),
-            username: string(&data["username"]).to_owned(),
-            credential: string(&data["credentialId"]).to_owned(),
-            updated: data["credentialUpdatedAt"].clone(),
-            fingerprint: string(&data["fingerprint"]).to_owned(),
-            route: data["route"].clone(),
-        };
+        let next = PublicEndpoint::deserialize(&data["origin"]).map_err(|_| FAILED)?;
+        let route_identity = string(&data["routeIdentity"]);
         if data["connectionId"] != self.info.connection_id
-            || next.host.is_empty()
+            || next.host.trim().is_empty()
             || !(1..=65535).contains(&next.port)
-            || !fingerprint(&data["fingerprint"])
-            || !valid_id(&next.credential)
-            || !matches!(next.updated.as_i64(), Some(0..))
-            || next.username.is_empty()
+            || !fingerprint(&data["origin"]["fingerprint"])
+            || !identity(&next.binding)
+            || !identity(route_identity)
             || string(&data["name"]).is_empty()
-            || data.get("route").is_none()
-            || !(next.route.is_null() || next.route.is_object())
         {
             return Err(FAILED);
         }
         if let Dial::Reconnect { manual, .. } = *dial {
-            let old = &self.endpoint;
+            let old = &self.info.endpoint;
             if !next.host.eq_ignore_ascii_case(&old.host)
                 || next.port != old.port
-                || (!manual && old.route != next.route)
+                || (!manual
+                    && (self.route_identity != route_identity
+                        || next.fingerprint != old.fingerprint))
             {
                 return Err(TARGET_CHANGED);
             }
-            if !manual
-                && (next.username != old.username
-                    || next.credential != old.credential
-                    || next.updated != old.updated)
-            {
+            if !manual && next.binding != old.binding {
                 return Err(CREDENTIAL_CHANGED);
             }
         }
@@ -364,24 +368,8 @@ impl Session {
         }
         self.handle = std::mem::take(&mut pending.handle);
         self.shell = shell.to_owned();
-        // The order is part of the file manager's /terminal-sessions contract.
-        let binding = json!([
-            self.info.connection_id,
-            next.host.to_ascii_lowercase(),
-            next.port,
-            next.username,
-            next.credential,
-            next.updated,
-            next.route,
-            next.fingerprint
-        ]);
-        self.info.endpoint = PublicEndpoint {
-            host: next.host.clone(),
-            port: next.port,
-            fingerprint: next.fingerprint.clone(),
-            binding: format!("{:x}", Sha256::digest(binding.to_string())),
-        };
-        self.endpoint = next;
+        self.info.endpoint = next;
+        self.route_identity = route_identity.to_owned();
         self.info.terminal = Terminal::Running;
         self.directory = Directory::default();
         if matches!(dial, Dial::Create { .. }) {
@@ -631,7 +619,17 @@ impl Registry {
                 self.remove(host, id);
                 Ok(empty)
             }
-            ("GET" | "POST", "terminal-directory") => s.terminal_directory(host, &req),
+            ("GET" | "POST", "terminal-directory") => {
+                // A reconnect may have changed the terminal since the file panel was mounted.
+                let binding = req.query.get("expectedBinding").ok_or(INVALID)?;
+                if req.query.len() != 1 || !identity(binding) {
+                    return Err(INVALID);
+                }
+                if *binding != s.info.endpoint.binding {
+                    return Err(TARGET_CHANGED);
+                }
+                s.terminal_directory(host, &req)
+            }
             ("PATCH", "mark") | ("POST", "release" | "suspend") => {
                 if action == "release" && s.info.state == State::Suspended {
                     return Ok(empty);

@@ -9,7 +9,6 @@ use nexus_plugin::{export_plugin, Host, Problem, Request, INTERNAL, INVALID, NOT
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     sync::{
@@ -158,18 +157,17 @@ struct Profile {
     id: String,
     #[serde(rename = "type")]
     protocol: String,
-    updated_at: u64,
+    revision: u64,
     host: String,
     port: u16,
     domain: String,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     credential_id: Option<String>,
-    #[serde(skip)]
-    revision: [u8; 32],
 }
 
 #[derive(Default)]
 struct Identity {
+    revision: Option<u64>,
     username: String,
     domain: String,
     password: String,
@@ -185,23 +183,43 @@ fn lookup(host: &dyn Host, plugin: &str, method: &str, id: &str) -> Option<Value
     (response["status"] == 200).then(|| response["body"].take())
 }
 
-fn connection(host: &dyn Host, id: &str) -> Option<Profile> {
-    let body = lookup(host, "@nexus-terminal/connections", "get", id)?;
-    let revision = Sha256::digest(serde_json::to_vec(&body).ok()?).into();
-    let mut profile: Profile = serde_json::from_value(body).ok()?;
-    profile.revision = revision;
-    (profile.id == id && !profile.host.is_empty() && profile.port != 0).then_some(profile)
+const MISSING: Problem = Problem(404, "DESKTOP_CONNECTION_NOT_FOUND");
+const CHANGED: Problem = Problem(409, "DESKTOP_CONNECTION_CHANGED");
+const UNSUPPORTED: Problem = Problem(422, "DESKTOP_PROTOCOL_UNSUPPORTED");
+const CREDENTIALS: &str = "@nexus-terminal/credentials";
+
+fn connection(host: &dyn Host, id: &str, expected: Option<u64>) -> Result<Profile, Problem> {
+    let body = lookup(host, "@nexus-terminal/connections", "get", id).ok_or(MISSING)?;
+    if body["id"] != id {
+        return Err(MISSING);
+    }
+    // Check the selected revision before reading a login or probing. SSH
+    // profiles expose only their identity and never a desktop endpoint.
+    let revision = body["revision"].as_u64().ok_or(MISSING)?;
+    if expected.is_some_and(|stamp| stamp != revision) {
+        return Err(CHANGED);
+    }
+    if !matches!(body["type"].as_str(), Some("vnc" | "rdp")) {
+        return Err(UNSUPPORTED);
+    }
+    let profile: Profile = serde_json::from_value(body).map_err(|_| MISSING)?;
+    if profile.host.is_empty() || profile.port == 0 || profile.credential_id.as_deref() == Some("")
+    {
+        return Err(MISSING);
+    }
+    Ok(profile)
 }
 
 fn resolve(host: &dyn Host, p: &Profile) -> Option<Identity> {
     let Some(id) = p.credential_id.as_deref() else {
         return (p.protocol == "vnc").then(Identity::default);
     };
-    let credentials = lookup(host, "@nexus-terminal/credentials", "resolve", id)?;
+    let credentials = lookup(host, CREDENTIALS, "resolve", id)?;
     if credentials["type"] != "password" {
         return None;
     }
     let mut login = Identity {
+        revision: Some(credentials["updatedAt"].as_u64()?),
         password: credentials["password"].as_str()?.to_owned(),
         ..Default::default()
     };
@@ -227,9 +245,37 @@ struct Grant {
     origin: String,
     expires: Instant,
     profile: Profile,
+    credential_revision: Option<u64>,
     display: Display,
     gateway: Option<Endpoint>,
     fingerprint: Option<String>,
+}
+
+impl Grant {
+    fn revalidate(&self, host: &dyn Host, need_login: bool) -> Result<Identity, Problem> {
+        let current = connection(host, &self.profile.id, None)?;
+        // Compare only the public endpoint projection. Additional fields and
+        // serialization order do not affect an in-flight desktop admission.
+        if current != self.profile {
+            return Err(MISSING);
+        }
+        if need_login {
+            let login = resolve(host, &current).ok_or(Problem(422, "DESKTOP_PASSWORD_REQUIRED"))?;
+            if login.revision != self.credential_revision {
+                return Err(CHANGED);
+            }
+            return Ok(login);
+        }
+        // A native client already has its login. Recheck the credential
+        // revision without obtaining plaintext again during attachment.
+        if let Some(id) = current.credential_id.as_deref() {
+            let meta = lookup(host, CREDENTIALS, "get", id).ok_or(CHANGED)?;
+            if meta["id"] != id || meta["updatedAt"].as_u64() != self.credential_revision {
+                return Err(CHANGED);
+            }
+        }
+        Ok(Identity::default())
+    }
 }
 
 const UNAVAILABLE: Problem = Problem(502, "DESKTOP_ENDPOINT_UNAVAILABLE");
@@ -352,18 +398,9 @@ impl Service {
         } else {
             None
         };
-        let p = connection(host, &input.connection_id)
-            .ok_or(Problem(404, "DESKTOP_CONNECTION_NOT_FOUND"))?;
-        // A saved profile may change between selection and receipt of this request.
-        // Check the exact profile that will be used, before resolving a login or probing.
-        if input
-            .expected_updated_at
-            .is_some_and(|stamp| stamp != p.updated_at)
-        {
-            return Err(Problem(409, "DESKTOP_CONNECTION_CHANGED"));
-        }
-        if p.protocol != "rdp" && (p.protocol != "vnc" || input.trust.is_some()) {
-            return Err(Problem(422, "DESKTOP_PROTOCOL_UNSUPPORTED"));
+        let p = connection(host, &input.connection_id, input.expected_updated_at)?;
+        if p.protocol != "rdp" && input.trust.is_some() {
+            return Err(UNSUPPORTED);
         }
         let login = resolve(host, &p).ok_or(Problem(422, "DESKTOP_PASSWORD_REQUIRED"))?;
         let grant = Grant {
@@ -371,6 +408,7 @@ impl Service {
             origin,
             expires: Instant::now() + Duration::from_secs(15),
             profile: p,
+            credential_revision: login.revision,
             display: input.display,
             gateway,
             fingerprint: None,
@@ -436,14 +474,11 @@ impl Service {
             .block_on(task)
             .map_err(|_| UNAVAILABLE)?
             .map_err(|_| UNAVAILABLE)?;
-        let profile = connection(host, &grant.profile.id)
-            .filter(|p| *p == grant.profile)
-            .ok_or(Problem(404, "DESKTOP_CONNECTION_NOT_FOUND"))?;
-        let login = resolve(host, &profile).ok_or(Problem(422, "DESKTOP_PASSWORD_REQUIRED"))?;
+        let login = grant.revalidate(host, true)?;
         if host.cancelled() || grant.expires <= Instant::now() {
             return Err(UNAVAILABLE);
         }
-        if let Some(prompt) = rdp::confirm(host, &profile, &cert, trust)? {
+        if let Some(prompt) = rdp::confirm(host, &grant.profile, &cert, trust)? {
             return Ok(reply(201, prompt));
         }
         grant.fingerprint = Some(cert.fingerprint);

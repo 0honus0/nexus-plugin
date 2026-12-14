@@ -20,7 +20,6 @@ export class VncDesktop implements NativeRemoteDesktopPeer {
 	private client: RFB | null = null;
 	private closed = false;
 	private connected = false;
-	private textInputActive = false;
 	private touch: DesktopTouch | null = null;
 
 	private readonly fail = (cause?: unknown) => {
@@ -95,7 +94,7 @@ export class VncDesktop implements NativeRemoteDesktopPeer {
 				if (!this.options.sendModifiedText(text)) this.sendText(text);
 			},
 			this.sendKey,
-			() => !this.textInputActive && !this.closed && this.connected,
+			() => !this.closed && this.connected,
 		);
 	}
 
@@ -188,13 +187,6 @@ export class VncDesktop implements NativeRemoteDesktopPeer {
 		this.touch?.setMode(mode);
 		this.touchMode = mode;
 		if (mode === 'direct') this.fullscreenPointer?.remove();
-	}
-
-	setTextInputActive(active: boolean): void {
-		this.textInputActive = active;
-		if (active) {
-			this.client?.blur();
-		}
 	}
 
 	close() {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { ref, watch } from 'vue';
+	import { onScopeDispose, ref, watch } from 'vue';
 	import { UiButton, UiDialog } from 'nexus-terminal/browser/ui';
 	import { DesktopClipboardError, type DesktopClipboard } from './adapters/desktop-clipboard';
 
@@ -24,6 +24,9 @@
 		'too-large': 'DESKTOP_CLIPBOARD_TOO_LARGE',
 	} as const;
 	let operation = 0;
+	onScopeDispose(() => {
+		operation++;
+	});
 
 	watch(
 		[open, () => props.clipboard],

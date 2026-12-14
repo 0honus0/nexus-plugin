@@ -1,10 +1,10 @@
 <script setup lang="ts">
 	import { credentialLabels } from '../../../../shared/browser/credentials/credential-labels.js';
-	import { readPrivateKey } from '../../../../shared/browser/credentials/private-key.js';
+	import { usePrivateKeyUpload } from '../../../../shared/browser/credentials/use-private-key-upload.js';
 	import type { Credential, CredentialInput } from '@nexus-terminal/credentials/credentials-client-api';
 	import { useI18n } from 'vue-i18n';
 	import { computed, onScopeDispose, ref, toRaw, useId, watch } from 'vue';
-	import { PluginHttpError, type PluginWindowApi } from 'nexus-terminal/browser';
+	import type { PluginWindowApi } from 'nexus-terminal/browser';
 	import { UiDialog, UiButton, UiInput, UiSelect, UiField } from 'nexus-terminal/browser/ui';
 	import { Activity, KeyRound, Save, Upload } from '@lucide/vue';
 	import type { ConnectionTestInput } from '../shared/connection-http-types.js';
@@ -183,17 +183,9 @@
 		applyQuickAddress(draft.value.host);
 	}
 
-	async function uploadPrivateKey(event: Event): Promise<void> {
-		const input = event.target as HTMLInputElement;
-		try {
-			const content = await readPrivateKey(input, signal);
-			if (content !== undefined && input === keyFileInput.value && !saving.value && !signal.aborted) {
-				inlineCredential.value.privateKey = content;
-			}
-		} catch (cause) {
-			if (input === keyFileInput.value && !signal.aborted) client.report(cause, signal);
-		}
-	}
+	const { readingKey, upload } = usePrivateKeyUpload(keyFileInput, signal, inlineCredential, (cause) =>
+		client.report(cause, signal),
+	);
 
 	// A global tag deletion changes the persisted row even while its editor
 	// is open. Advance only on our confirmed deletion and a fresh snapshot
@@ -299,7 +291,7 @@
 	}
 
 	function testConnection() {
-		if (testing.value || saving.value || signal.aborted) return;
+		if (testing.value || saving.value || readingKey.value || signal.aborted) return;
 		const prepared = prepare();
 		if (!prepared) return;
 		const { connection, credInput } = prepared;
@@ -316,13 +308,12 @@
 	}
 
 	async function save() {
-		if (saving.value || signal.aborted) return;
+		if (saving.value || readingKey.value || signal.aborted) return;
 		if (requiresReview.value) return;
 		const prepared = prepare();
 		if (!prepared) return;
 		const { connection, credInput } = prepared;
 		const editId = props.duplicate ? undefined : defaults?.id;
-		let submitting = false;
 		saving.value = true;
 		try {
 			if (credInput) {
@@ -351,31 +342,21 @@
 				}
 				if (!credentials.value) throw new Error('CREDENTIALS_CATALOG_UNAVAILABLE');
 			}
-			submitting = true;
 			const saved = await client.save(connection, editId, props.view, signal, {
 				inlineCredential: credInput,
 				expectedUpdatedAt: editBase?.updatedAt,
 			});
 			if (signal.aborted) return;
-			emit('saved', saved);
-		} catch (cause) {
-			if (signal.aborted) return;
-			if (submitting && credInput && !(cause instanceof PluginHttpError && cause.status < 500)) {
-				// No blind retry or guessed association after a lost receipt.
-				// Only the backend can finish a pending save.
+			if (!saved) {
 				requiresReview.value = true;
 				inlineCredential.value.password = '';
 				inlineCredential.value.privateKey = '';
 				inlineCredential.value.passphrase = '';
-				client.report(
-					cause instanceof PluginHttpError && cause.code === 'CONNECTIONS_SAVE_PENDING'
-						? cause
-						: new Error('CONNECTIONS_INLINE_CREDENTIAL_UNCERTAIN'),
-					signal,
-				);
-				await Promise.allSettled([client.refresh(signal), credentials.value?.refresh(signal)]);
 				return;
 			}
+			emit('saved', saved);
+		} catch (cause) {
+			if (signal.aborted) return;
 			client.report(cause, signal);
 		} finally {
 			saving.value = false;
@@ -559,7 +540,7 @@
 							type="file"
 							hidden
 							:aria-label="t('uploadPrivateKey')"
-							@change="uploadPrivateKey"
+							@change="upload"
 						/>
 						<UiButton block appearance="soft" :disabled="saving" @click="keyFileInput?.click()">
 							<template #leading><Upload :size="15" /></template>{{ t('uploadPrivateKey') }}
@@ -591,7 +572,7 @@
 					<UiButton
 						appearance="ghost"
 						density="compact"
-						:disabled="saving"
+						:disabled="saving || readingKey"
 						:loading="!!testing"
 						loading-focusable
 						@click="testConnection"
@@ -642,7 +623,7 @@
 				tone="primary"
 				appearance="solid"
 				:loading="saving"
-				:disabled="requiresReview"
+				:disabled="requiresReview || readingKey"
 				loading-animation="spinner"
 				><template #leading><Save :size="15" /></template>{{ t('save') }}</UiButton
 			></template

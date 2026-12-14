@@ -5,7 +5,7 @@ import type { ConnectionType } from '../shared/connection-types.js';
 type CredentialMode = 'select' | 'create';
 
 export function acceptsCredential(protocol: ConnectionType | 'proxy', type: Credential['type']): boolean {
-	return type === 'password' || protocol === 'ssh';
+	return type === 'password' || (protocol === 'ssh' && type === 'privateKey');
 }
 
 export function useCredentialSelection(

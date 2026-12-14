@@ -411,7 +411,10 @@ impl State {
                 task.view[key] = json!(v);
             }
         }
-        let destination = join(parent(p), &format!(".nexus-upload-{}", host.uuid()?));
+        let destination = s.stage_path(host, parent(p), "upload")?;
+        if destination == p {
+            return Err(FAILED);
+        }
         let id = task.id().to_owned();
         if let Some(prev) = self.tasks.iter().position(|t| t.id() == id) {
             let old = &self.tasks[prev];

@@ -21,7 +21,26 @@ import {
 
 let cancelActiveCeremony: (() => void) | undefined;
 
-export class PasskeyRegistrationUnconfirmed extends Error {
+class PasskeyFailure extends Error {
+	constructor(
+		readonly code: 'PASSKEY_UNAVAILABLE' | 'PASSKEY_LOGIN_FAILED' | 'PASSKEY_REGISTRATION_UNCONFIRMED',
+		options?: ErrorOptions,
+	) {
+		super(code, options);
+	}
+}
+
+const serverFailures = new Set([
+	'PASSKEY_UNAVAILABLE',
+	'PASSKEY_CHALLENGE_EXPIRED',
+	'PASSKEY_LOGIN_FAILED',
+	'PASSKEY_REGISTRATION_FAILED',
+	'PASSKEY_ALREADY_REGISTERED',
+	'PASSKEY_BUSY',
+	'PASSKEY_NOT_FOUND',
+]);
+
+export class PasskeyRegistrationUnconfirmed extends PasskeyFailure {
 	constructor(cause: Error) {
 		super('PASSKEY_REGISTRATION_UNCONFIRMED', { cause });
 	}
@@ -59,7 +78,7 @@ async function ceremony<Value>(signal: AbortSignal, run: () => Promise<Value>): 
 }
 
 export async function registerPasskey(context: PluginContextApi, signal: AbortSignal) {
-	if (!passkeysSupported()) throw new Error('PASSKEY_UNAVAILABLE');
+	if (!passkeysSupported()) throw new PasskeyFailure('PASSKEY_UNAVAILABLE');
 	const { options, transaction } = await context.app.http.json(
 		'/passkeys/options',
 		PasskeyRegistrationOptionsSchema,
@@ -90,14 +109,18 @@ const ErrorSchema = HttpProblemSchema.pick({ code: true });
 
 async function loginRequest<Schema extends z.ZodType>(
 	action: AuthLoginActionApi,
-	path: string,
+	path: 'options' | 'verify',
 	schema: Schema,
 	body: object,
 ): Promise<z.output<Schema>> {
 	// The host supplies the public auth namespace separately from the session-only plugin API.
 	const signal = passkeyRequestSignal(action.signal);
 	signal.throwIfAborted();
-	const response = await fetch(new URL(path, new URL(action.baseURL, location.origin)), {
+	const base = URL.parse(action.baseURL, location.origin);
+	if (!base || base.href !== location.origin + base.pathname || !base.pathname.endsWith('/') || base.pathname === '/')
+		throw new PasskeyFailure('PASSKEY_LOGIN_FAILED');
+	const response = await fetch(new URL(path, base), {
+		mode: 'same-origin',
 		method: 'POST',
 		signal,
 		credentials: 'same-origin',
@@ -116,7 +139,8 @@ async function loginRequest<Schema extends z.ZodType>(
 }
 
 export async function signInWithPasskey(action: AuthLoginActionApi) {
-	if (!passkeysSupported()) throw new Error('PASSKEY_UNAVAILABLE');
+	action.signal.throwIfAborted();
+	if (!passkeysSupported()) throw new PasskeyFailure('PASSKEY_UNAVAILABLE');
 	const { options } = await loginRequest(action, 'options', PasskeyAuthenticationOptionsSchema, {
 		origin: location.origin,
 	});
@@ -135,8 +159,8 @@ export function reportPasskeyFailure(context: PluginContextApi, cause: unknown, 
 			(cause.cause instanceof DOMException && cause.cause.name === 'NotAllowedError') ||
 			('code' in cause && cause.code === 'ERROR_CEREMONY_ABORTED'))
 			? 'PASSKEY_CANCELLED'
-			: cause instanceof Error && /^PASSKEY_[A-Z_]+$/u.test(cause.message)
-				? cause.message
+			: cause instanceof PasskeyFailure || (cause instanceof PluginHttpError && serverFailures.has(cause.code))
+				? cause.code
 				: 'PASSKEY_OPERATION_FAILED';
 	context.app.log.report({ level: 'warn', code, userVisible: true });
 }

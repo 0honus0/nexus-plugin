@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
-import type { PluginContextApi } from 'nexus-terminal/browser';
+import { PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
 import { SessionReconnectResultSchema } from '../shared/workspace-types';
 import type { SessionTransport } from './use-session-transport';
 import { WorkspaceClient } from './workspace-client';
@@ -12,24 +12,17 @@ import {
 
 const retryDelays = [2000, 4000, 8000];
 
-const transient = new Set([
-	'ERR_NETWORK',
-	'CONNECTIONS_PROXY_FAILED',
-	'CONNECTIONS_PROXY_TIMEOUT',
-	'SSH_CHANNEL_FAILED',
-	'SSH_CONNECTION_CLOSED',
-	'SSH_CONNECTION_FAILED',
-	'SSH_CONNECTION_REFUSED',
-	'SSH_CONNECTION_RESET',
-	'SSH_CONNECTION_TIMEOUT',
-	'SSH_HANDSHAKE_CLOSED',
-	'SSH_HANDSHAKE_TIMEOUT',
-	'SSH_HOST_LOOKUP_FAILED',
-	'SSH_HOST_UNREACHABLE',
-	'WORKSPACE_SESSION_BUSY',
-	'WORKSPACE_SESSION_DISCONNECTED',
-	'WORKSPACE_RECONNECT_TIMEOUT',
-]);
+function retryable(cause: unknown) {
+	// The SDK keeps Fetch's TypeError on network failure. Dial errors use HTTP 503.
+	return (
+		cause instanceof TypeError ||
+		(cause instanceof PluginHttpError &&
+			(cause.status === 503 ||
+				cause.code === 'WORKSPACE_SESSION_BUSY' ||
+				cause.code === 'WORKSPACE_SESSION_DISCONNECTED' ||
+				cause.code === 'WORKSPACE_RECONNECT_TIMEOUT'))
+	);
+}
 
 export function useSshRecovery(
 	ctx: PluginContextApi,
@@ -119,7 +112,7 @@ export function useSshRecovery(
 			const code = String(describeWorkspaceError(cause, 'reconnect', 'WORKSPACE_OPERATION_FAILED').code);
 			failure.value = code;
 			phase.value = 'failed';
-			if (manual || !(transient.has(code) || cause instanceof TypeError)) stopped.value = true;
+			if (manual || !retryable(cause)) stopped.value = true;
 		} finally {
 			if (pending === attempt) {
 				pending = undefined;

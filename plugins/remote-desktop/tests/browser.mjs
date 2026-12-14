@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import { chromium, expect } from '@playwright/test';
+import { applicationButton } from '../../../scripts/browser-fixtures.mjs';
 import manifest from '../package.json' with { type: 'json' };
 
 // Use only the freshly packaged catalog and local protocol fixtures. No external desktops.
@@ -221,7 +222,7 @@ try {
 		await delay(100);
 	}
 	await page.goto('/');
-	await page.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().click();
+	await applicationButton(page, 'Remote Desktop').click();
 	const empty = page.locator('.remote-desktop-setup [data-ui="empty-state"]');
 	for (const [width, height] of [
 		[1440, 900],
@@ -289,7 +290,7 @@ try {
 	);
 	try {
 		await mobile.goto('/');
-		await mobile.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().tap();
+		await applicationButton(mobile, 'Remote Desktop').tap();
 		const target = mobile.locator('[data-protocol=vnc]').first();
 		await target.tap();
 		await expect(target).toHaveAttribute('aria-busy', 'true');
@@ -319,7 +320,7 @@ try {
 		await mobile.close();
 	}
 	await page.goto('/');
-	await page.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().click();
+	await applicationButton(page, 'Remote Desktop').click();
 	await page.getByRole('button', { name: 'Native', exact: true }).click();
 	await page.locator('[data-protocol=vnc]').first().click();
 	await page.waitForFunction(() =>
@@ -329,7 +330,7 @@ try {
 	);
 	console.log('Native noVNC framebuffer verified');
 	await page.reload();
-	await page.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().click();
+	await applicationButton(page, 'Remote Desktop').click();
 	await page.getByRole('button', { name: 'Guacd', exact: true }).click();
 	await page.locator('[data-protocol=vnc]').first().click();
 	await page.waitForFunction(
@@ -339,14 +340,19 @@ try {
 	);
 	console.log('browser Guacamole connected');
 	await page.reload();
-	await page.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().click();
+	await applicationButton(page, 'Remote Desktop').click();
 	await page.getByRole('button', { name: 'Native', exact: true }).click();
 	await page.setViewportSize({ width: 320, height: 740 });
 	const missing = page.locator('[data-protocol=rdp]').filter({ hasText: 'Missing login' });
 	await missing.click();
 	const edit = page.getByRole('dialog', { name: 'Edit connection' });
 	await expect(edit).toBeVisible();
-	await expect(page.locator('.application-window:visible')).toHaveCount(1);
+	// A modal can temporarily hide the underlying window from the accessibility tree.
+	await expect(page.getByRole('region', { name: 'Remote Desktop', exact: true, includeHidden: true })).toBeVisible();
+	// The remote desktop picker itself is a Connections region. No separate catalog should open.
+	const regions = page.getByRole('region', { name: 'Connections', exact: true, includeHidden: true });
+	await expect(regions).toHaveCount(1);
+	await expect(regions.filter({ has: missing })).toHaveCount(1);
 	await edit.getByRole('button', { name: 'Cancel', exact: true }).click();
 	await expect(edit).toHaveCount(0);
 	await expect(missing).toBeVisible();
@@ -407,7 +413,7 @@ try {
 		const path = plugin('connections') + '/connections';
 		const saved = await request(path, { connection: original });
 		await page.reload();
-		await page.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().click();
+		await applicationButton(page, 'Remote Desktop').click();
 		await page.getByRole('button', { name: mode, exact: true }).click();
 		const selected = page.waitForRequest((req) =>
 			decodeURIComponent(new URL(req.url()).pathname).endsWith('/remote-desktop/sessions'),

@@ -176,7 +176,10 @@ fn upload(
     task.set_selection(&roots, manifest.entries.len());
     task.view["totalBytes"] = json!(total_bytes);
 
-    let tmp = join(dir, &format!(".nexus-upload-{}", host.uuid()?));
+    let tmp = s.stage_path(host, dir, "upload")?;
+    if roots.contains(&tmp) {
+        return Err(FAILED);
+    }
     if let Err(issue) = s.call(host, "sftp.mkdir", json!({"path":tmp,"stage":true})) {
         let issue = dispatch_error(issue);
         if issue == UNKNOWN {

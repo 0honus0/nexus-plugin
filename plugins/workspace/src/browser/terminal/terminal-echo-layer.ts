@@ -1,3 +1,4 @@
+import { terminalScreen } from './terminal-screen';
 import type { IDisposable, Terminal } from '@xterm/xterm';
 import type { LocalEchoMode } from '../../shared/workspace-catalog-types';
 import { TerminalLocalEcho, terminalTextWidth } from './terminal-local-echo';
@@ -10,7 +11,7 @@ export class TerminalEchoLayer {
 	readonly #echo: TerminalLocalEcho;
 	readonly #decoder = new TextDecoder();
 	readonly #element: HTMLElement;
-	readonly #screen: HTMLElement;
+	readonly #screen: HTMLElement | undefined;
 	readonly #layer = document.createElement('span');
 	readonly #subscriptions: IDisposable[];
 	#frame = 0;
@@ -31,10 +32,10 @@ export class TerminalEchoLayer {
 	) {
 		this.#echo = new TerminalLocalEcho(mode);
 		this.#element = terminal.element!;
-		this.#screen = this.#element.querySelector<HTMLElement>('.xterm-screen')!;
+		this.#screen = terminalScreen(terminal);
 		this.#layer.className = 'workspace-terminal-echo';
 		this.#layer.setAttribute('aria-hidden', 'true');
-		this.#screen.append(this.#layer);
+		this.#screen?.append(this.#layer);
 		this.#element.addEventListener('paste', this.ignoreInput, true);
 		this.#element.addEventListener('compositionstart', this.#compositionStart, true);
 		this.#element.addEventListener('compositionend', this.#compositionEnd, true);
@@ -53,6 +54,7 @@ export class TerminalEchoLayer {
 	#eligible() {
 		const buffer = this.terminal.buffer.active;
 		return (
+			!!this.#screen &&
 			!this.#composing &&
 			buffer.type === 'normal' &&
 			buffer.viewportY === buffer.baseY &&
@@ -96,6 +98,7 @@ export class TerminalEchoLayer {
 		this.#publishPrediction(predicting && eligible);
 		const width = terminalTextWidth(text);
 		if (
+			!this.#screen ||
 			!text ||
 			this.#writes ||
 			this.mode() === 'off' ||

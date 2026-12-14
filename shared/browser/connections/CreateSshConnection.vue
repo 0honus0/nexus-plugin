@@ -1,6 +1,6 @@
 <script setup lang="ts">
 	import { credentialLabels } from '../credentials/credential-labels.js';
-	import { readPrivateKey } from '../credentials/private-key.js';
+	import { usePrivateKeyUpload } from '../credentials/use-private-key-upload.js';
 	import './connection-catalog.css';
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialInput, CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
@@ -163,27 +163,13 @@
 		chooseDefaultCredential();
 	}
 
-	async function uploadPrivateKey(event: Event): Promise<void> {
-		const input = event.target as HTMLInputElement;
-		try {
-			const content = await readPrivateKey(input, props.view.signal);
-			if (
-				props.open &&
-				content !== undefined &&
-				input === keyFileInput.value &&
-				!saving.value &&
-				!props.view.signal.aborted
-			) {
-				inlineCredential.value.privateKey = content;
-			}
-		} catch (cause) {
-			if (props.open && input === keyFileInput.value && !props.view.signal.aborted) props.report(cause);
-		}
-	}
+	const { readingKey, upload } = usePrivateKeyUpload(keyFileInput, props.view.signal, inlineCredential, (cause) =>
+		props.report(cause),
+	);
 
 	async function submit(connectNow: boolean): Promise<void> {
 		const { connections, credentials } = props;
-		if (saving.value || !props.open || props.view.signal.aborted || !connections) return;
+		if (saving.value || readingKey.value || !props.open || props.view.signal.aborted || !connections) return;
 
 		const address = host.value.trim();
 		const trimmedHost = /^\[([^\]]+:[^\]]+)\]$/u.exec(address)?.[1] ?? address;
@@ -235,37 +221,26 @@
 		saving.value = true;
 		saveAction.value = connectNow ? 'connect' : 'save';
 		try {
-			let linkedCredentialId = existingCredential.value?.id ?? null;
-			if (credInput && credentials) {
-				const createdCredential = await credentials.create(credInput, {
-					view: props.view,
-					signal: props.view.signal,
-					silent: true,
-				});
-				if (!current()) return;
-				linkedCredentialId = createdCredential.id;
-				chooseCredential(createdCredential.id);
-				inlineCredential.value.password = '';
-				inlineCredential.value.privateKey = '';
-				inlineCredential.value.passphrase = '';
-			}
-
+			const linkedCredentialId = existingCredential.value?.id ?? null;
 			const created = await connections.create(
 				{
-					name: name.value.trim() || trimmedHost.slice(0, 120),
+					name: name.value.trim() || trimmedHost.slice(0, 120).replace(/[\uD800-\uDBFF]$/u, ''),
 					type: 'ssh',
 					host: trimmedHost,
 					port: numericPort,
 					credentialId: linkedCredentialId,
-					username: linkedCredentialId ? '' : addressUsername.value,
+					username: linkedCredentialId || credInput ? '' : addressUsername.value,
 					domain: '',
-					notes: '',
-					tags: [],
 				},
-				{ view: props.view, signal: props.view.signal },
+				{ view: props.view, signal: props.view.signal, inlineCredential: credInput },
 			);
 			if (!current()) return;
-			emit('created', created, connectNow && !!created.credentialId);
+			if (!created) {
+				resetForm();
+				emit('update:open', false);
+				return;
+			}
+			emit('created', created, connectNow && !created.credentialTarget);
 		} catch (cause) {
 			if (current()) props.report(cause);
 		} finally {
@@ -448,7 +423,7 @@
 							type="file"
 							hidden
 							:aria-label="t('quickConnect.uploadPrivateKey')"
-							@change="uploadPrivateKey"
+							@change="upload"
 						/>
 					</UiField>
 					<UiField :label="t('quickConnect.passphrase')" v-slot="field">
@@ -475,7 +450,7 @@
 		<template #footer>
 			<UiButton :disabled="saving" @click="emit('update:open', false)">{{ t('cancel') }}</UiButton>
 			<UiButton
-				:disabled="saving"
+				:disabled="saving || readingKey"
 				:loading="saving && saveAction === 'save'"
 				loading-animation="spinner"
 				:tone="hasCredential ? 'neutral' : 'primary'"
@@ -490,7 +465,7 @@
 				type="submit"
 				tone="primary"
 				appearance="solid"
-				:disabled="saving"
+				:disabled="saving || readingKey"
 				:loading="saving && saveAction === 'connect'"
 				loading-animation="spinner"
 			>

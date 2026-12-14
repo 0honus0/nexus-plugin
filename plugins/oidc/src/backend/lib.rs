@@ -152,11 +152,12 @@ fn read(host: &dyn Host) -> Result<Snapshot, Problem> {
         return Ok(Snapshot::default());
     }
     let fields = raw.as_object_mut().ok_or(FAILED)?;
-    let revision = match fields.remove("revision") {
-        Some(value) => value.as_u64().filter(|v| *v > 0).ok_or(FAILED)?,
-        None => 0,
-    };
-    if fields.is_empty() && revision > 0 {
+    let revision = fields
+        .remove("revision")
+        .and_then(|v| v.as_u64())
+        .filter(|v| *v > 0)
+        .ok_or(FAILED)?;
+    if fields.is_empty() {
         return Ok(Snapshot {
             config: None,
             revision,
@@ -186,42 +187,29 @@ impl Snapshot {
         Ok(Self { config, revision })
     }
 
-    fn status(&self, versioned: bool) -> Value {
+    fn status(&self) -> Value {
         let config = self.config.as_ref().map(|c| {
             json!({
                 "issuer":c.issuer, "origin":c.origin, "subject":c.subject,
                 "clientId":c.client_id, "authMethod":c.auth_method
             })
         });
-        let mut body = json!({"config":config,"callbackPath":CALLBACK});
-        if versioned {
-            body["revision"] = json!(self.revision.to_string());
-        }
-        reply(body)
+        reply(json!({"config":config,"callbackPath":CALLBACK,"revision":self.revision.to_string()}))
     }
 
-    // Unversioned direct requests keep their existing shape. The bundled
-    // editor always opts in, including before the first binding exists.
-    fn check(&self, req: &Request) -> Result<bool, Problem> {
-        if req.query.is_empty() {
-            return Ok(false);
-        }
-        if req.query.len() != 1 {
-            return Err(INVALID);
-        }
+    fn check(&self, req: &Request) -> Result<(), Problem> {
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/configuration")
-                if req.query.get("includeRevision").is_some_and(|v| v == "1") =>
-            {
-                Ok(true)
-            }
             ("DELETE", "/configuration") | ("POST", "/binding/start" | "/binding/finish") => {
+                if req.query.len() != 1 {
+                    return Err(INVALID);
+                }
                 let expected = req.query.get("expectedRevision").ok_or(INVALID)?;
                 if *expected != self.revision.to_string() {
                     return Err(Problem(409, "OIDC_CONFIGURATION_CHANGED"));
                 }
-                Ok(true)
+                Ok(())
             }
+            _ if req.query.is_empty() => Ok(()),
             _ => Err(INVALID),
         }
     }
@@ -285,7 +273,7 @@ impl<C: SyncHttpClient> Service<C> {
             return Err(INVALID);
         }
         let current = read(host)?;
-        let versioned = current.check(&req)?;
+        current.check(&req)?;
         match (req.method.as_str(), req.path.as_str()) {
             ("GET" | "DELETE", "/configuration") => {
                 if !req.body.is_null() && req.body != json!({}) {
@@ -294,9 +282,9 @@ impl<C: SyncHttpClient> Service<C> {
                 if req.method == "DELETE" {
                     let cleared = current.store(host, None)?;
                     self.clear();
-                    return Ok(cleared.status(versioned));
+                    return Ok(cleared.status());
                 }
-                Ok(current.status(versioned))
+                Ok(current.status())
             }
             ("POST", "/binding/start") => {
                 let config = binding(host, req.body, &req.origin, current.config.as_ref())?;
@@ -311,9 +299,7 @@ impl<C: SyncHttpClient> Service<C> {
                     .clone();
                 self.start(req.session, current, config, None)
             }
-            ("POST", "/auth/finish" | "/binding/finish") => {
-                self.finish(host, req, current, versioned)
-            }
+            ("POST", "/auth/finish" | "/binding/finish") => self.finish(host, req, current),
             _ => Err(NOT_FOUND),
         }
     }

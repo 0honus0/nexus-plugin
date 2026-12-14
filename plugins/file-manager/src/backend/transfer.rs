@@ -227,7 +227,7 @@ impl State {
                     task.retry = None;
                 }
                 task.view["error"] =
-                    json!({"source":"workspace","operation":"transfer","code":e.1});
+                    json!({"source":"file-manager","operation":"transfer","code":e.1});
             }
             task.view["retryable"] = json!(task.retry.is_some());
         }
@@ -784,7 +784,7 @@ impl Copy {
                 Method::Sftp
             } else if same {
                 Method::Local
-            } else if dst.routed {
+            } else if !dst.allow_direct_transfer {
                 Method::Sftp
             } else {
                 self.plan.method
@@ -845,7 +845,10 @@ impl Copy {
                     local_move,
                 )?;
             } else if matches!(attrs["kind"].as_str(), Some("file" | "link" | "directory")) {
-                let tmp = join(parent(&to), &format!(".nexus-copy-{}", host.uuid()?));
+                let tmp = dst.stage_path(host, parent(&to), "copy")?;
+                if tmp == to || tmp == from && src.identity == dst.identity {
+                    return Err(FAILED);
+                }
                 if !directory
                     && t.view["totalItems"] == 1
                     && self.next_root == self.plan.paths.len()

@@ -1139,7 +1139,7 @@
 		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 25%, var(--ui-border));
 		flex: none;
 	}
-	.workspace-file-tools > :deep([data-ui='button']:is([data-state='open'], [aria-pressed='true'])) {
+	.workspace-file-tools > :deep([data-ui='button']:is([aria-expanded='true'], [aria-pressed='true'])) {
 		--ui-button-background: color-mix(in srgb, var(--ui-primary) 14%, var(--ui-surface));
 		--ui-button-text: var(--ui-primary);
 	}

@@ -43,7 +43,7 @@ impl Task {
             return Err(UNSAFE);
         }
         if self.archive.is_empty() {
-            let source = format!("{}/packed.{}", self.stage, self.format);
+            let source = self.artifact.clone();
             if self.stat(host, &source)?["kind"] != "file" {
                 return Err(UNSAFE);
             }
@@ -54,7 +54,7 @@ impl Task {
             });
             self.phase = Phase::Checking;
         } else {
-            if self.stat(host, &join(&self.stage, "output"))?["kind"] != "directory" {
+            if self.stat(host, &self.artifact)?["kind"] != "directory" {
                 return Err(UNSAFE);
             }
             self.publication.pages.push_back((String::new(), 0));
@@ -66,14 +66,14 @@ impl Task {
     pub(super) fn inspect_page(&mut self, host: &dyn Host) -> Result<(), Problem> {
         let plan = &mut self.publication;
         let (relative, offset) = plan.pages.pop_front().ok_or(FAILED)?;
-        let from = format!("{}/output{relative}", self.stage);
+        let from = format!("{}{relative}", self.artifact);
         let result = call(
             host,
             "sftp.list",
             json!({"handle":self.handle,"path":from,"offset":offset}),
         )?;
         let items = result["entries"].as_array().ok_or(FAILED)?;
-        let truncated = result["truncated"] == true;
+        let truncated = result["truncated"].as_bool().ok_or(FAILED)?;
         if truncated && items.is_empty() {
             return Err(FAILED);
         }
@@ -138,7 +138,7 @@ impl Task {
             )
             .map_err(|_| FAILED)?;
             match status {
-                404 => {}
+                404 if info["code"] == "SSH_FILE_NOT_FOUND" => {}
                 200 => {
                     member.exists = true;
                     if member.directory && info["kind"] != "directory" {

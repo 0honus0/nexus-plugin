@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 const CONNECTION: &str = "80b909a6-ec8a-4f6d-af07-a6c29f156b10";
 const CREDENTIAL: &str = "528d8b3f-5e61-4c4a-939a-ea7241085195";
+const ROUTE: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
 const PIN: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const HANDLE: &str = "fixture-private";
 
@@ -128,19 +129,19 @@ fn complete(host: &Local, plan: Value) -> Value {
             json!({"term":"xterm-256color","cols":80,"rows":24})
         );
     }
-    let expected = &input["expected"];
-    let reply = if input["hostKeyFingerprint"] != PIN && input["previousFingerprint"] != PIN {
-        json!({"status":409,"body":{"code":"CONNECTIONS_TARGET_HOST_KEY_CONFIRM","fingerprint":PIN,"private":HANDLE}})
+    let expected = &input["expectedOrigin"];
+    let binding = format!("{:064x}", host.revision.get());
+    let reply = if input["hostKeyFingerprint"] != PIN && expected["fingerprint"] != PIN {
+        json!({"status":409,"body":{"source":"connections","stage":"target","reason":"hostKey","code":"CONNECTIONS_TARGET_HOST_KEY_CONFIRM","fingerprint":PIN,"private":HANDLE}})
     } else if host.changed.get() {
-        json!({"status":409,"body":{"code":"CONNECTIONS_TARGET_CHANGED"}})
-    } else if expected["manual"] == false && expected["credentialUpdatedAt"] != host.revision.get()
-    {
-        json!({"status":409,"body":{"code":"CONNECTIONS_CREDENTIAL_CHANGED"}})
+        json!({"status":409,"body":{"source":"connections","stage":"target","reason":"failure","code":"CONNECTIONS_TARGET_CHANGED"}})
+    } else if expected["manual"] == false && expected["binding"] != binding {
+        json!({"status":409,"body":{"source":"connections","stage":"target","reason":"failure","code":"CONNECTIONS_CREDENTIAL_CHANGED"}})
     } else {
         host.disconnected.set(false);
         ok(
-            json!({"shell":"fixture-shell","connectionId":CONNECTION,"name":"fixture","route":null,"host":"fixture","port":22,
-            "username":"user","credentialId":CREDENTIAL,"credentialUpdatedAt":host.revision.get(),"handle":HANDLE,"fingerprint":PIN}),
+            json!({"shell":"fixture-shell","connectionId":CONNECTION,"name":"fixture","routeIdentity":ROUTE,
+          "handle":HANDLE,"origin":{"binding":binding,"fingerprint":PIN,"host":"fixture","port":22,"extra":HANDLE}}),
         )
     };
     json!({"state":plan["state"],"reply":reply})
@@ -266,8 +267,9 @@ fn trust_suspend_and_history() {
     assert_eq!(
         h.state.borrow()["items"][0]["endpoint"],
         json!({"host":"fixture","port":22,
-        "fingerprint":PIN, "binding":"c92f64920a588291d4b6770dc557eaef8df2db733a1b6c1d640cef862bd8aa4e"})
+        "fingerprint":PIN, "binding":"0".repeat(64)})
     );
+    assert!(!h.state.borrow().to_string().contains(ROUTE));
     assert!(valid_id(string(&attachment)));
     assert_eq!(first["attachmentId"], attachment);
     send(
@@ -596,15 +598,36 @@ fn shell_directory_requires_a_fresh_prompt_and_quotes_paths() {
     let id = create(&mut r, &h).unwrap();
     open(&mut r, &h, &id, "ws", false);
     let path = format!("/sessions/{id}/terminal-directory");
-    let change = |r: &mut Registry| request(r, &h, "POST", &path, json!({"path":"/a'b"}));
+    let sync = |r: &mut Registry, method: &str, expected: &str| {
+        r.http(
+            &h,
+            Request {
+                path: path.clone(),
+                method: method.into(),
+                body: if method == "GET" {
+                    Value::Null
+                } else {
+                    json!({"path":"/a'b"})
+                },
+                query: [("expectedBinding".into(), expected.repeat(64))].into(),
+                ..Default::default()
+            },
+        )
+    };
+    let change = |r: &mut Registry| sync(r, "POST", "0");
+    assert_eq!(request(&mut r, &h, "GET", &path, Value::Null), Err(INVALID));
     assert!(change(&mut r).is_err());
     let d = &mut r.items.get_mut(&id).unwrap().directory;
     d.observe("\x1b]7;file://fixture/a%20b\x1b");
     d.observe("\\\x1b]133;B\x07");
-    assert_eq!(
-        request(&mut r, &h, "GET", &path, Value::Null).unwrap()["body"]["path"],
-        "/a b"
-    );
+    for method in ["GET", "POST"] {
+        assert_eq!(
+            sync(&mut r, method, "f"),
+            Err(Problem(409, "WORKSPACE_RECONNECT_TARGET_CHANGED"))
+        );
+    }
+    assert!(h.input.borrow().is_empty());
+    assert_eq!(sync(&mut r, "GET", "0").unwrap()["body"]["path"], "/a b");
     change(&mut r).unwrap();
     assert_eq!(h.input.take(), "cd '/a'\\''b'\r");
     assert!(change(&mut r).is_err());
@@ -699,11 +722,10 @@ fn stale_reconnect_results_cannot_replace_a_new_attachment_or_a_new_attempt() {
             json!({"manual":false}),
         );
         assert_eq!(
-            plan["rpc"]["input"]["expected"],
-            json!({"host":"fixture","port":22,"route":null,
-            "credentialId":CREDENTIAL,"credentialUpdatedAt":0,"username":"user","manual":false})
+            plan["rpc"]["input"]["expectedOrigin"],
+            json!({"host":"fixture","port":22,"fingerprint":PIN,"binding":"0".repeat(64),"manual":false})
         );
-        assert_eq!(plan["rpc"]["input"]["previousFingerprint"], PIN);
+        assert_eq!(plan["rpc"]["input"]["expectedRoute"], ROUTE);
         complete(&host, plan)
     };
     let stale = reconnect(&mut r);
@@ -721,13 +743,13 @@ fn stale_reconnect_results_cannot_replace_a_new_attachment_or_a_new_attempt() {
         Err(Problem(409, "WORKSPACE_SESSION_BUSY"))
     );
     let mut wrong = latest;
-    wrong["reply"]["body"]["credentialUpdatedAt"] = json!(1);
+    wrong["reply"]["body"]["origin"]["binding"] = json!("1".repeat(64));
     assert_eq!(
         r.resume(&host, wrong),
         Err(Problem(409, "WORKSPACE_RECONNECT_CREDENTIAL_CHANGED"))
     );
     let mut rerouted = reconnect(&mut r);
-    rerouted["reply"]["body"]["route"] = json!({"kind":"jump","connectionIds":[CONNECTION]});
+    rerouted["reply"]["body"]["routeIdentity"] = json!("2".repeat(64));
     assert_eq!(
         r.resume(&host, rerouted),
         Err(Problem(409, "WORKSPACE_RECONNECT_TARGET_CHANGED"))
@@ -772,6 +794,19 @@ fn failed_resume_always_releases_its_handle() {
     input["reply"]["body"]["shell"] = Value::Null;
     assert_eq!(r.resume(&host, input), Err(sessions::DISCONNECTED));
     assert_eq!(host.closed.get(), 4);
+    for field in [
+        "routeIdentity",
+        "origin",
+        "origin/binding",
+        "origin/host",
+        "origin/fingerprint",
+        "origin/port",
+    ] {
+        let mut input = create(&mut r);
+        *input.pointer_mut(&format!("/reply/body/{field}")).unwrap() = json!("");
+        assert_eq!(r.resume(&host, input), Err(FAILED), "{field}");
+    }
+    assert_eq!(host.closed.get(), 10);
     assert!(r.items.is_empty());
 }
 
@@ -950,4 +985,53 @@ fn first_terminal_dial_preserves_the_selected_revision_through_confirmation() {
         let plan = begin(&mut registry, &host, "/sessions", value);
         assert_eq!(plan["rpc"]["input"]["expectedUpdatedAt"], 1234);
     }
+}
+
+#[test]
+fn dial_errors_use_declared_categories_and_project_only_public_fields() {
+    let host = Local::default();
+    let mut r = Registry::default();
+    let mut failure = |body: Value| {
+        let plan = begin(
+            &mut r,
+            &host,
+            "/sessions",
+            json!({"connectionId":CONNECTION}),
+        );
+        r.resume(
+            &host,
+            json!({"state":plan["state"],"reply":{"status":409,"body":body}}),
+        )
+    };
+    let unknown = Err(Problem(502, "WORKSPACE_OPERATION_FAILED"));
+    assert_eq!(failure(json!({"code":"SSH_CONNECTION_FAILED"})), unknown);
+    assert_eq!(
+        failure(
+            json!({"source":"ssh","stage":"target","reason":"unknown","code":"SSH_CONNECTION_FAILED"})
+        ),
+        unknown
+    );
+    assert_eq!(failure(json!({"source":"ssh","stage":"target","reason":"failure","code":"SSH_CONNECTION_FAILED"})).unwrap()["status"],502);
+    assert_eq!(failure(json!({"source":"connections","stage":"proxy","reason":"transient","code":"OTHER_TIMEOUT","extra":HANDLE})).unwrap(),
+        json!({"status":503,"body":{"code":"OTHER_TIMEOUT"}}));
+    assert_eq!(
+        failure(
+            json!({"source":"credentials","stage":"target","reason":"credential","code":"CREDENTIALS_NOT_FOUND"})
+        ),
+        Err(Problem(409, "WORKSPACE_CREDENTIAL_REQUIRED"))
+    );
+    for stage in ["proxy", "jump"] {
+        assert_eq!(
+            failure(
+                json!({"source":"credentials","stage":stage,"reason":"credential","code":"CREDENTIALS_NOT_FOUND"})
+            ),
+            Err(Problem(409, "WORKSPACE_CREDENTIAL_REQUIRED"))
+        );
+    }
+    let jump = failure(json!({"source":"connections","stage":"jump","reason":"hostKey","code":"VERIFY_PIN","host":"fixture","port":22,"connectionId":CONNECTION,"fingerprint":PIN,"internal":HANDLE})).unwrap();
+    assert_eq!(
+        jump["body"]["result"],
+        json!({"state":"confirm-host","fingerprint":PIN,"jump":{"host":"fixture","port":22,"connectionId":CONNECTION}})
+    );
+    assert!(r.items.is_empty());
 }

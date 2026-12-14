@@ -1,11 +1,9 @@
 use crate::{valid_id, Object, BAD, FAILED, MISSING};
-use nexus_document::Document;
+use nexus_document::{Document, SecretChange};
 use nexus_plugin::{Host, Problem, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
-
-const CONSUMER: &str = "@nexus-terminal/connections";
+use std::collections::{BTreeSet, HashMap};
 
 // Only this projection may leave the vault through HTTP or the public get RPC.
 #[derive(Default, Deserialize, Serialize)]
@@ -22,16 +20,15 @@ pub struct Metadata {
 }
 
 #[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Stored {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt: Option<crate::receipt::Receipt>,
     pub metadata: Metadata,
-    pub sealed: String,
 }
 
-// The id is also the operation UUID. Only the serialized Connections
-// reservation can create this marker. The item stays sealed inside items so
-// portable backups re-seal it in exactly the same way as published entries.
+// The consumer proves whether this operation committed. Its private record
+// was stored atomically with the marker and stays hidden until completion.
 #[derive(Deserialize, Serialize)]
 pub struct PendingInline {
     id: String,
@@ -66,32 +63,57 @@ pub struct Vault {
     pub revision: i64,
     #[serde(skip)]
     pub document: Document,
+    #[serde(skip)]
+    pub secret: Option<SecretChange>,
 }
 
+// Only the consumer knows where each ID is used. If an ID is required
+// both ways the password restriction wins, including during reservation.
 #[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct References {
-    pub targets: Vec<String>,
-    pub proxies: Vec<String>,
-    pub desktops: Vec<String>,
+    any: BTreeSet<String>,
+    password: BTreeSet<String>,
 }
 
 impl References {
-    pub fn requires_password(&self, id: &str) -> bool {
-        self.proxies
-            .iter()
-            .chain(&self.desktops)
-            .any(|item| item == id)
+    pub fn contains(&self, id: &str) -> bool {
+        self.any.contains(id) || self.password.contains(id)
     }
 
-    pub fn read(host: &dyn Host) -> Result<Self, Problem> {
+    pub fn requires_password(&self, id: &str) -> bool {
+        self.password.contains(id)
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.any.extend(other.any);
+        self.password.extend(other.password);
+    }
+
+    fn current(host: &dyn Host) -> Result<Self, Problem> {
         let mut result = host
-            .invoke(c"references.get", json!({"consumer":CONSUMER}))
+            .invoke(c"references.get", json!({}))
             .map_err(|_| FAILED)?;
         let value = result.get_mut("value").ok_or(FAILED)?.take();
         if value.is_null() {
             return Ok(Self::default());
         }
         serde_json::from_value(value).map_err(|_| FAILED)
+    }
+
+    pub fn read(host: &dyn Host) -> Result<Self, Problem> {
+        let mut result = host
+            .invoke(c"references.list", json!({}))
+            .map_err(|_| FAILED)?;
+        let values = result
+            .get_mut("values")
+            .and_then(Value::as_array_mut)
+            .ok_or(FAILED)?;
+        let mut all = Self::default();
+        for value in values {
+            all.merge(serde_json::from_value(value.take()).map_err(|_| FAILED)?);
+        }
+        Ok(all)
     }
 }
 
@@ -135,9 +157,10 @@ impl Vault {
     }
 
     fn persist(&mut self, host: &dyn Host) -> Result<(), Problem> {
+        let secret = self.secret.take();
         self.document = self
             .document
-            .write(host, "vault", self)
+            .write_with_secret(host, "vault", self, secret)
             .map_err(|_| FAILED)?;
         Ok(())
     }
@@ -145,8 +168,7 @@ impl Vault {
     fn stage(&mut self, host: &dyn Host, stage: Stage, refs: &References) -> Result<(), Problem> {
         if !valid_id(&stage.id)
             || stage.revision < 1
-            || !(refs.targets.contains(&stage.id) || refs.desktops.contains(&stage.id))
-            || refs.proxies.contains(&stage.id)
+            || !refs.contains(&stage.id)
             || self.items.iter().any(|item| item.metadata.id == stage.id)
         {
             return Err(BAD);
@@ -179,13 +201,10 @@ impl Vault {
             .position(|item| item.metadata.id == pending.id)
             .ok_or(FAILED)?;
         let item = &self.items[index].metadata;
-        if snapshot.pending_id != pending.id
-            || item.updated_at != pending.updated_at
-            || refs.proxies.contains(&pending.id)
-        {
+        if snapshot.pending_id != pending.id || item.updated_at != pending.updated_at {
             return Err(FAILED);
         }
-        let linked = refs.targets.contains(&pending.id) || refs.desktops.contains(&pending.id);
+        let linked = refs.contains(&pending.id);
         let applied = snapshot.inline_id.as_ref() == Some(&pending.id);
         if !(applied && linked && snapshot.revision == pending.revision
             || !applied && !linked && snapshot.revision.checked_add(1) == Some(pending.revision))
@@ -206,7 +225,7 @@ impl Vault {
             .map(serde_json::from_value::<Snapshot>)
             .transpose()
             .map_err(|_| BAD)?;
-        if input.len() != 4 {
+        if input.len() != 3 {
             return Err(BAD);
         }
         let reserve = input
@@ -241,46 +260,34 @@ impl Vault {
             .iter()
             .map(|item| (&item.metadata.id, item.metadata.kind.as_str()))
             .collect();
-        for id in &refs.targets {
+        for id in &refs.any {
             if !types.contains_key(id) {
                 return Err(MISSING);
             }
         }
-        for id in &refs.desktops {
+        for id in &refs.password {
             if *types.get(id).ok_or(MISSING)? != "password" {
-                return Err(Problem(409, "CREDENTIALS_KEY_TYPE_UNSUPPORTED"));
+                return Ok((
+                    409,
+                    json!({"code":"CREDENTIALS_KEY_TYPE_UNSUPPORTED","id":id}),
+                ));
             }
         }
-        for id in &refs.proxies {
-            if *types.get(id).ok_or(MISSING)? != "password" {
-                return Err(Problem(409, "CONNECTIONS_PROXY_CREDENTIAL_INVALID"));
-            }
-        }
-        // Keep both sets protected until the connections write commits.
+        // Keep the current caller's old and new requirements until publication.
         if reserve {
-            let old = References::read(host)?;
+            let old = References::current(host)?;
             if let Some(stage) = &self.pending_inline {
-                if old.targets.contains(&stage.id) || old.requires_password(&stage.id) {
+                if old.contains(&stage.id) || References::read(host)?.contains(&stage.id) {
                     return Err(FAILED);
                 }
                 self.persist(host)?;
             }
-            refs.targets.extend(old.targets);
-            refs.proxies.extend(old.proxies);
-            refs.desktops.extend(old.desktops);
+            refs.merge(old);
         }
-        for ids in [&mut refs.targets, &mut refs.proxies, &mut refs.desktops] {
-            ids.sort_unstable();
-            ids.dedup();
-        }
-        let value =
-            (!refs.targets.is_empty() || !refs.proxies.is_empty() || !refs.desktops.is_empty())
-                .then_some(refs);
-        host.invoke(
-            c"references.set",
-            json!({"consumer":CONSUMER,"value":value}),
-        )
-        .map_err(|_| FAILED)?;
+        refs.any.retain(|id| !refs.password.contains(id));
+        let value = (!refs.any.is_empty() || !refs.password.is_empty()).then_some(refs);
+        host.invoke(c"references.set", json!({"value":value}))
+            .map_err(|_| FAILED)?;
         // A failed or uncertain references.set never makes a provisional item
         // public and never drops it. A later sync repeats from the same catalog.
         if let Some((index, applied)) = completion {
@@ -288,7 +295,7 @@ impl Vault {
             if applied {
                 self.commit(host)?;
             } else {
-                self.items.remove(index);
+                self.retire(index)?;
                 self.persist(host)?;
             }
         }

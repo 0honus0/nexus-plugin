@@ -14,7 +14,6 @@ import {
 import { acceptHost, type HostTrust } from '../../../../shared/browser/connections/ssh-host-trust.js';
 import { WorkspaceClient } from './workspace-client';
 import type { WorkspaceSessionPresentation } from '../shared/workspace-layout-types';
-import { credentialTarget } from '../../../../shared/browser/connections/credential-target.js';
 import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 
 /** View navigation never releases a session. Only close, suspend or view disposal changes ownership. */
@@ -246,7 +245,6 @@ export function useWorkspaceSessions(props: {
 			forgetCredentials();
 		});
 		credentials.value = client;
-		if (!client.loaded.value) void client.refresh(readSignal).catch(() => undefined);
 	});
 
 	function reconcileSessions(items: SessionInfo[]) {
@@ -288,10 +286,7 @@ export function useWorkspaceSessions(props: {
 		controller.abort();
 	});
 	const savedConnections = computed<Connection[]>(
-		() =>
-			connections.value?.catalog.value.connections
-				.filter(({ type }) => type === 'ssh')
-				.map((connection) => ({ ...connection, tags: [...connection.tags] })) ?? [],
+		() => connections.value?.catalog.value.connections.filter(({ type }) => type === 'ssh') ?? [],
 	);
 	const markedSessions = computed(() => sessions.value.filter((s) => s.markedForSuspend));
 	const suspended = computed(() =>
@@ -311,20 +306,11 @@ export function useWorkspaceSessions(props: {
 	const changingTabs = () =>
 		closingWindow.value || suspending.value || removingSuspended.value || suspendedClose.value;
 
-	function missingCredential(connection: Connection) {
-		const available = credentials.value;
-		return credentialTarget(
-			connection,
-			savedConnections.value,
-			available?.loaded.value ? available.items.value : undefined,
-		);
-	}
-
 	function start(id: string) {
 		if (signal.aborted || connecting.value || changingTabs() || editing.value) return;
 		const connection = savedConnections.value.find((c) => c.id === id);
 		if (!connection) return;
-		const missing = missingCredential(connection);
+		const missing = connection.credentialTarget;
 		if (missing) return editCredential(missing, id);
 		selection.value = connection;
 		trust = {};
@@ -347,11 +333,11 @@ export function useWorkspaceSessions(props: {
 			editor.signal.aborted ||
 			active.value !== 'home' ||
 			saved?.id !== editor.id ||
-			!saved.credentialId
+			saved.credentialTarget === editor.id
 		)
 			return;
 		const connection = savedConnections.value.find((item) => item.id === editor.target);
-		if (!connection || missingCredential(connection) === editor.id) return;
+		if (!connection || connection.credentialTarget === editor.id) return;
 		start(editor.target);
 	}
 
@@ -408,17 +394,11 @@ export function useWorkspaceSessions(props: {
 				report(cause);
 				return;
 			}
-			if (
-				cause instanceof PluginHttpError &&
-				[
-					'WORKSPACE_CREDENTIAL_REQUIRED',
-					'CONNECTIONS_CREDENTIAL_REQUIRED',
-					'CREDENTIALS_NOT_FOUND',
-					'CONNECTIONS_PROXY_CREDENTIAL_INVALID',
-					'CONNECTIONS_PROXY_AUTH_FAILED',
-				].includes(cause.code)
-			)
-				editCredential(missingCredential(connection) ?? connectionId, connectionId);
+			if (cause instanceof PluginHttpError && cause.code === 'WORKSPACE_CREDENTIAL_REQUIRED')
+				editCredential(
+					savedConnections.value.find((item) => item.id === connectionId)?.credentialTarget ?? connectionId,
+					connectionId,
+				);
 			else report(cause);
 		} finally {
 			if (opening.value === attempt) opening.value = undefined;

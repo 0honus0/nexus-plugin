@@ -23,7 +23,11 @@ import {
 	FileTransferSchema,
 	SendFilesSchema,
 } from '../src/shared/workspace-file-operation-types.ts';
-import { SendMethodSchema, TransferEventSchema } from '../src/shared/workspace-transfer-types.ts';
+import {
+	SendMethodSchema,
+	TransferEventSchema,
+	isUncertainTransferError,
+} from '../src/shared/workspace-transfer-types.ts';
 import {
 	ArchiveDownloadSelectionSchema,
 	FolderUploadManifestSchema,
@@ -59,6 +63,20 @@ const task = {
 	updatedAt: 1,
 	retryable: false,
 };
+
+test('transfer uncertainty requires an explicit outcome code', () => {
+	for (const code of [
+		'WORKSPACE_TRANSFER_UNKNOWN',
+		'OPERATION_OUTCOME_UNKNOWN',
+		'WORKSPACE_TRANSFER_ROLLBACK_FAILED',
+		'REMOTE_TOOLS_TRANSFER_CLEANUP',
+	]) {
+		assert.equal(isUncertainTransferError(code), true);
+	}
+	for (const code of ['UNKNOWN_FILENAME', 'WORKSPACE_UNKNOWN_FORMAT', 404]) {
+		assert.equal(isUncertainTransferError(code), false);
+	}
+});
 
 test('accepted moves consume only their own cut even when the target panel closes', async (t) => {
 	const signal = new AbortController().signal;
@@ -252,7 +270,7 @@ test('a local cancel does not flicker or log a failure when the interrupted uplo
 	const record = {
 		...item,
 		state: 'failed',
-		error: { source: 'workspace', operation: 'transfer', code: 'WORKSPACE_UPLOAD_INTERRUPTED' },
+		error: { source: 'file-manager', operation: 'transfer', code: 'WORKSPACE_UPLOAD_INTERRUPTED' },
 	};
 	change(record);
 	assert.equal(transfers.history.value[0].state, 'canceled');
@@ -606,7 +624,7 @@ test('transfer events carry direct methods and omitted ZIP paths cannot trigger 
 				...task,
 				kind: 'compress',
 				state: 'failed',
-				error: { source: 'workspace', operation: 'compress', code: 'REMOTE_TOOLS_ARCHIVE_TOOL_MISSING' },
+				error: { source: 'file-manager', operation: 'compress', code: 'REMOTE_TOOLS_ARCHIVE_TOOL_MISSING' },
 			},
 		],
 	});

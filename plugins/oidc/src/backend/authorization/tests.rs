@@ -200,6 +200,11 @@ fn post(
         host,
         Request {
             path: path.into(),
+            query: if matches!(path, "/binding/start" | "/binding/finish") {
+                [("expectedRevision".into(), read(host)?.revision.to_string())].into()
+            } else {
+                Default::default()
+            },
             method: "POST".into(),
             session: session.into(),
             origin: SITE.into(),
@@ -310,6 +315,7 @@ fn verified_binding_and_login() {
             Request {
                 path: "/configuration".into(),
                 method: "DELETE".into(),
+                query: [("expectedRevision".into(), "1".into())].into(),
                 session: "owner".into(),
                 ..Request::default()
             },
@@ -399,7 +405,7 @@ fn challenge_lifetime_and_ownership() {
             "changed" => {
                 let mut replacement = binding(&host, binding_body("none"), SITE, None).unwrap();
                 replacement.subject = "different owner".into();
-                host.set(CONFIG, &json!(replacement)).unwrap();
+                Snapshot::default().store(&host, Some(replacement)).unwrap();
             }
             "issuer" => query.push_str("&iss=https%3A%2F%2Fother.invalid"),
             "error" => query.push_str("&error=access_denied"),
@@ -409,6 +415,7 @@ fn challenge_lifetime_and_ownership() {
                         &host,
                         Request {
                             method: "DELETE".into(),
+                            query: [("expectedRevision".into(), "0".into())].into(),
                             path: "/configuration".into(),
                             session: "owner".into(),
                             ..Request::default()
@@ -442,7 +449,7 @@ fn configuration_revision_tracks_edits_clears_and_restarts() {
         origin: SITE.into(),
         body,
         query: if method == "GET" {
-            [("includeRevision".into(), "1".into())].into()
+            Default::default()
         } else {
             [("expectedRevision".into(), rev.into())].into()
         },
@@ -494,50 +501,40 @@ fn configuration_revision_tracks_edits_clears_and_restarts() {
 }
 
 #[test]
-fn configuration_revision_counts_direct_writes_not_reads() {
+fn configuration_requires_a_revision_before_mutation() {
     let host = Store::default();
     let mut service = Service::new(Issuer::new("none"));
     let mut bound = binding(&host, binding_body("none"), SITE, None).unwrap();
     bound.subject = "fixture-owner".into();
-    let original = json!(bound);
-    host.set(CONFIG, &original).unwrap();
-    let get = || Request {
-        method: "GET".into(),
-        path: "/configuration".into(),
+    host.set(CONFIG, &json!(bound)).unwrap();
+    let request = |method: &str, path: &str| Request {
+        method: method.into(),
+        path: path.into(),
         session: "owner".into(),
-        query: [("includeRevision".into(), "1".into())].into(),
+        origin: SITE.into(),
         ..Request::default()
     };
-    let first = service.handle(&host, get()).unwrap();
-    assert_eq!(first["body"]["revision"], "0");
+    assert!(!ready_at(&host, SITE));
+    assert_eq!(
+        service.handle(&host, request("GET", "/configuration")),
+        Err(FAILED)
+    );
+    assert_eq!(host.get(CONFIG).unwrap(), json!(bound));
+    Snapshot::default().store(&host, Some(bound)).unwrap();
+    let original = host.get(CONFIG).unwrap();
+    let first = service
+        .handle(&host, request("GET", "/configuration"))
+        .unwrap();
+    assert_eq!(first["body"]["revision"], "1");
     assert_eq!(first["body"]["config"]["subject"], "fixture-owner");
+    for (method, path) in [
+        ("DELETE", "/configuration"),
+        ("POST", "/binding/start"),
+        ("POST", "/binding/finish"),
+    ] {
+        assert_eq!(service.handle(&host, request(method, path)), Err(INVALID));
+    }
     assert_eq!(host.get(CONFIG).unwrap(), original);
-    let response = post(
-        &mut service,
-        &host,
-        "/binding/start",
-        "owner",
-        binding_body("none"),
-    )
-    .unwrap();
-    let query = service.http.authorize(&response, "bind");
-    let finish = json!({"transaction":response["body"]["transaction"],"query":query});
-    let direct = post(&mut service, &host, "/binding/finish", "owner", finish).unwrap();
-    assert!(direct["body"].get("revision").is_none());
-    assert_eq!(
-        service.handle(&host, get()).unwrap()["body"]["revision"],
-        "1"
-    );
-    let remove = Request {
-        method: "DELETE".into(),
-        path: "/configuration".into(),
-        session: "owner".into(),
-        ..Request::default()
-    };
-    let cleared = service.handle(&host, remove).unwrap();
-    assert_eq!(
-        cleared["body"],
-        json!({"config":null,"callbackPath":CALLBACK})
-    );
-    assert_eq!(host.get(CONFIG).unwrap(), json!({"revision":2}));
+    assert_eq!(service.http.discoveries.get(), 0);
+    assert!(service.pending.is_empty());
 }

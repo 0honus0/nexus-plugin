@@ -158,3 +158,50 @@ test('registration distinguishes a usable receipt, explicit rejection and cancel
 		assert.deepEqual(calls, ['/passkeys/options', '/passkeys/verify']);
 	});
 });
+
+test('passkey login uses the supplied same-origin directory and rejects other destinations before fetch', async (t) => {
+	browser(t);
+	const signal = new AbortController().signal;
+	const request = t.mock.method(globalThis, 'fetch', async (url, options) => {
+		assert.equal(url.href, 'https://nexus.example/alternate/provider/options');
+		assert.equal(options.mode, 'same-origin');
+		assert.equal(options.redirect, 'error');
+		return Response.json({ code: 'PASSKEY_LOGIN_FAILED' }, { status: 401 });
+	});
+	for (const baseURL of [
+		'https://other.example/login/',
+		'https://test@nexus.example/login/',
+		'/invalid',
+		'/invalid/?',
+		'/invalid/#',
+	]) {
+		await assert.rejects(signInWithPasskey({ baseURL, signal, onComplete: assert.fail }), /PASSKEY_LOGIN_FAILED/);
+	}
+	assert.equal(request.mock.callCount(), 0);
+	await assert.rejects(signInWithPasskey({ baseURL: '/alternate/provider/', signal, onComplete: assert.fail }), {
+		status: 401,
+		code: 'PASSKEY_LOGIN_FAILED',
+	});
+	assert.equal(request.mock.callCount(), 1);
+});
+
+test('passkey notifications only use declared failure codes and do not outlive their action', async (t) => {
+	const { reportPasskeyFailure } = await import('../src/browser/passkey-client-api.ts');
+	const report = t.mock.fn();
+	const controller = new AbortController();
+	const context = { signal: new AbortController().signal, app: { log: { report } } };
+	for (const cause of [
+		new Error('PASSKEY_BUSY'),
+		new PluginHttpError(400, 'PASSKEY_ADDED'),
+		new PluginHttpError(429, 'PASSKEY_BUSY'),
+		new DOMException('dismiss', 'NotAllowedError'),
+	]) {
+		reportPasskeyFailure(context, cause, controller.signal);
+	}
+	controller.abort();
+	reportPasskeyFailure(context, new PluginHttpError(429, 'PASSKEY_BUSY'), controller.signal);
+	assert.deepEqual(
+		report.mock.calls.map(({ arguments: [entry] }) => entry.code),
+		['PASSKEY_OPERATION_FAILED', 'PASSKEY_OPERATION_FAILED', 'PASSKEY_BUSY', 'PASSKEY_CANCELLED'],
+	);
+});

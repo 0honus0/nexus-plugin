@@ -408,7 +408,9 @@ test('file retry and missing-session recovery stay bound to the original termina
 		connectionId: f.connectionId,
 		endpoint: { host: 'alpha', port: 22, fingerprint: 'SHA256:' + 'a'.repeat(43), binding: 'c'.repeat(64) },
 	};
-	f.files.openSession('a', target);
+	assert.equal(f.files.openSession('a', target), target.endpoint.binding);
+	const changed = { ...target, endpoint: { ...target.endpoint, binding: 'd'.repeat(64) } };
+	assert.equal(f.files.openSession('a', changed), target.endpoint.binding);
 	const original = f.files.get('a');
 	await original.opening;
 	const socket = f.sockets.get('/file-session?sessionId=' + original.session.id);

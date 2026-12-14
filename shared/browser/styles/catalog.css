@@ -112,11 +112,7 @@
 	width: 40px;
 	height: 40px;
 	border-radius: 10px;
-}
-
-.plugin-catalog__card[data-ui='card'] [data-ui-part='card-icon'] svg {
-	width: 20px;
-	height: 20px;
+	--ui-card-icon-size: 20px;
 }
 
 .plugin-catalog__card[data-ui='card'] [data-ui-part='card-body'] {
@@ -124,7 +120,7 @@
 	gap: 4px;
 }
 
-.plugin-catalog__card[data-ui='card'] [data-ui-part='card-body'] strong {
+.plugin-catalog__card[data-ui='card'] [data-ui-part='card-title'] {
 	font-weight: 520;
 	line-height: 20px;
 }
@@ -181,7 +177,7 @@
 }
 
 @container (width < 430px) {
-	.plugin-catalog__card[data-ui='card'] [data-ui-part='card-title-line'] strong {
+	.plugin-catalog__card[data-ui='card'] [data-ui-part='card-title-line'] [data-ui-part='card-title'] {
 		display: -webkit-box;
 		-webkit-box-orient: vertical;
 		-webkit-line-clamp: 2;
@@ -208,7 +204,7 @@
 	padding-block: 12px;
 }
 
-.plugin-catalog-editor [data-ui-part='dialog-footer'] > button {
+.plugin-catalog-editor [data-ui-part='dialog-footer'] [data-ui='button'] {
 	flex: 0 1 auto;
 	min-inline-size: 88px;
 }

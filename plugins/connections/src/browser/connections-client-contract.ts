@@ -1,16 +1,32 @@
 import type { PluginViewApi, PluginWindowApi } from 'nexus-terminal/browser';
 import type { DefineSetupFnComponent, Ref } from 'vue';
-import type { Connection, ConnectionCatalog, ConnectionInput } from '../shared/connection-types.js';
+import type { CredentialInput } from '@nexus-terminal/credentials/credentials-client-api';
+import type { ConnectionInput, ConnectionType } from '../shared/connection-types.js';
 
-export type {
-	Connection,
-	ConnectionCatalog,
+/** Summary for choosing a saved connection. Route and credential details stay in the editor. */
+export interface Connection {
+	readonly id: string;
+	readonly type: ConnectionType;
+	readonly name: string;
+	readonly host: string;
+	readonly port: number;
+	readonly tags: readonly string[];
+	readonly updatedAt: number;
+	/** ID to edit before connecting, or null when no repair is known to be necessary. */
+	readonly credentialTarget: string | null;
+}
+
+export interface ConnectionCatalog {
+	readonly connections: readonly Connection[];
+}
+
+export type NewConnection = Pick<
 	ConnectionInput,
-	ConnectionType,
-	Tag,
-} from '../shared/connection-types.js';
+	'type' | 'name' | 'host' | 'port' | 'credentialId' | 'username' | 'domain'
+>;
 
 export interface ConnectionCreateOptions {
+	readonly inlineCredential?: CredentialInput;
 	readonly view?: PluginViewApi;
 	readonly signal?: AbortSignal;
 }
@@ -31,7 +47,8 @@ export interface ConnectionsClientApi {
 	readonly catalog: Readonly<Ref<ConnectionCatalog>>;
 	readonly loaded: Readonly<Ref<boolean>>;
 	refresh(signal?: AbortSignal): Promise<void>;
-	create(input: ConnectionInput, options?: ConnectionCreateOptions): Promise<Connection>;
+	/** An unconfirmed inline creation returns undefined after reporting and requesting a catalog refresh. Do not replay it. */
+	create(input: NewConnection, options?: ConnectionCreateOptions): Promise<Connection | undefined>;
 }
 
 declare module 'nexus-terminal/browser' {

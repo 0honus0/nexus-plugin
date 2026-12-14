@@ -75,6 +75,7 @@
 }
 
 .connections-app .connections-card[data-ui='card'] [data-ui-part='card-icon'] {
+	--ui-card-icon-size: clamp(16px, 6cqi, 20px);
 	width: clamp(28px, 11cqi, 36px);
 	height: auto;
 	aspect-ratio: 1;
@@ -82,12 +83,7 @@
 	background: color-mix(in srgb, var(--_protocol-tone) 12%, transparent);
 }
 
-.connections-app .connections-card[data-ui='card'] [data-ui-part='card-icon'] svg {
-	width: clamp(16px, 6cqi, 20px);
-	height: auto;
-}
-
-.connections-app .connections-card[data-ui='card'] [data-ui-part='card-body'] strong {
+.connections-app .connections-card[data-ui='card'] [data-ui-part='card-title'] {
 	font-size: clamp(14px, 4.6cqi, 15px);
 	font-weight: 630;
 }

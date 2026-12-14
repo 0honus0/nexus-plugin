@@ -390,6 +390,7 @@ async fn cancellation_between_password_prompts() {
     let temp = tempfile::tempdir().unwrap();
     let progress = Progress {
         stage: String::new(),
+        artifact: String::new(),
         bytes: Default::default(),
         ready: Default::default(),
         release: Default::default(),
@@ -427,6 +428,7 @@ async fn released_archive_cannot_wait_forever_for_exit_confirmation() {
     let temp = tempfile::tempdir().unwrap();
     let progress = Progress {
         stage: String::new(),
+        artifact: String::new(),
         bytes: Default::default(),
         ready: true.into(),
         release: Default::default(),

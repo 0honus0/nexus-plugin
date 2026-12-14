@@ -64,6 +64,9 @@ impl Service {
         // Failed, expired and malformed samples interrupt the rate baseline.
         let previous = self.samples.remove(handle);
         let (code, data) = reply?;
+        if matches!(code, 502 | 504) && data["code"] == "SSH_STATUS_UNAVAILABLE" {
+            return Ok((code, json!({"code":UNAVAILABLE.1})));
+        }
         if code != 200 {
             return Ok((code, data));
         }

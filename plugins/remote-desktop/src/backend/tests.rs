@@ -23,6 +23,7 @@ const WAIT: Duration = Duration::from_secs(5);
 struct Fixture {
     conn: Value,
     login: Value,
+    metadata: Value,
     pins: RefCell<HashMap<String, Value>>,
     cancelled: Cell<Option<usize>>,
 }
@@ -30,8 +31,9 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         Self {
-            conn: json!({"id":ID,"type":"vnc","host":"127.0.0.1","port":5900,"domain":"","credentialId":null,"updatedAt":1}),
-            login: json!({"type":"password","username":"domain\\owner","password":"fixture"}),
+            conn: json!({"id":ID,"type":"vnc","host":"127.0.0.1","port":5900,"domain":"","credentialId":null,"revision":1}),
+            login: json!({"type":"password","username":"domain\\owner","password":"fixture","updatedAt":3}),
+            metadata: json!({"id":"cred","updatedAt":3}),
             pins: RefCell::new(HashMap::new()),
             cancelled: Cell::new(None),
         }
@@ -60,10 +62,9 @@ impl Host for Fixture {
             && id == ID
         {
             Ok(json!({"status":200,"body":self.conn}))
-        } else if input["pluginId"] == "@nexus-terminal/credentials"
-            && input["method"] == "resolve"
-            && id == "cred"
-        {
+        } else if input["pluginId"] == CREDENTIALS && input["method"] == "get" && id == "cred" {
+            Ok(json!({"status":200,"body":self.metadata}))
+        } else if input["pluginId"] == CREDENTIALS && input["method"] == "resolve" && id == "cred" {
             Ok(json!({"status":200,"body":self.login}))
         } else {
             Err(NOT_FOUND)
@@ -183,11 +184,19 @@ fn expect(c: &mut impl Read, bytes: &[u8]) {
 #[test]
 fn connection_requires_explicit_domain_and_nullable_credential() {
     let f = Fixture::new();
-    assert!(connection(&f, ID).is_some());
-    for field in ["domain", "credentialId"] {
+    assert!(connection(&f, ID, None).is_ok());
+    for field in [
+        "id",
+        "type",
+        "host",
+        "port",
+        "domain",
+        "credentialId",
+        "revision",
+    ] {
         let mut f = Fixture::new();
         f.conn.as_object_mut().unwrap().remove(field);
-        assert!(connection(&f, ID).is_none(), "{field}");
+        assert!(connection(&f, ID, None).is_err(), "{field}");
     }
 }
 
@@ -211,7 +220,7 @@ fn stale_profile_never_starts_a_probe_or_grants_a_desktop() {
     for mode in ["native", "guacamole"] {
         let mut s = Service::new(Some(("127.0.0.1".into(), 4822)), &TEST_WORKERS).unwrap();
         for mut f in [Fixture::new(), Fixture::rdp(3389)] {
-            f.conn["updatedAt"] = json!(2);
+            f.conn["revision"] = json!(2);
             let mut req = request(mode);
             req.body["expectedUpdatedAt"] = json!(1);
             assert_eq!(
@@ -263,7 +272,7 @@ fn admission_and_limits() {
         req[key] = json!("mismatch");
         assert_eq!(s.socket(&f, req)["close"], 1008);
     }
-    f.conn["updatedAt"] = json!(2);
+    f.conn["revision"] = json!(2);
     assert_eq!(s.socket(&f, open(&result))["close"], 1011);
     let mut last = Value::Null;
     for _ in 0..MAX_GRANTS {
@@ -279,6 +288,79 @@ fn admission_and_limits() {
 }
 
 #[test]
+fn admission_uses_only_required_public_fields() {
+    let mut f = Fixture::new();
+    let mut s = Service::new(None, &TEST_WORKERS).unwrap();
+    let grant = issue(&mut s, &f, request("native"));
+    let ticket = grant["ticket"].as_str().unwrap();
+    f.conn["unrelated"] = json!({"display":"ignored","items":[3,2,1]});
+    f.conn["updatedAt"] = json!("unused extension");
+    assert!(s.grants[ticket].revalidate(&f, false).is_ok());
+    for (field, bad) in [
+        ("revision", json!("1")),
+        ("revision", json!(-1)),
+        ("revision", Value::Null),
+        ("host", json!("")),
+        ("credentialId", json!("")),
+        ("domain", Value::Null),
+        ("port", json!(0)),
+    ] {
+        let mut invalid = Fixture::new();
+        invalid.conn[field] = bad;
+        assert!(s.handle(&invalid, request("native")).is_err(), "{field}");
+    }
+    assert_eq!(s.grants.len(), 1);
+    assert!(s.peers.is_empty() && s.probes.is_empty());
+}
+
+#[test]
+fn native_attachment_requires_only_matching_credential_metadata() {
+    let mut f = Fixture::new();
+    f.conn["credentialId"] = json!("cred");
+    let mut s = Service::new(None, &TEST_WORKERS).unwrap();
+    let result = issue(&mut s, &f, request("native"));
+    let grant = &s.grants[result["ticket"].as_str().unwrap()];
+    f.login = Value::Null;
+    f.metadata["extension"] = json!({"display":"ignored"});
+    assert!(grant.revalidate(&f, false).is_ok());
+    for id in [Value::Null, json!("other")] {
+        f.metadata["id"] = id;
+        assert!(matches!(grant.revalidate(&f, false), Err(CHANGED)));
+    }
+}
+
+#[test]
+fn endpoint_and_credential_changes_invalidate_native_and_gateway_grants() {
+    for mode in ["native", "guacamole"] {
+        let mut s = Service::new(Some(("127.0.0.1".into(), 4822)), &TEST_WORKERS).unwrap();
+        for (field, value) in [
+            ("host", json!("other.test")),
+            ("port", json!(5901)),
+            ("type", json!("rdp")),
+            ("domain", json!("changed")),
+            ("credentialId", Value::Null),
+            ("revision", json!(2)),
+        ] {
+            let mut f = Fixture::new();
+            f.conn["credentialId"] = json!("cred");
+            let result = issue(&mut s, &f, request(mode));
+            f.conn[field] = value;
+            assert_eq!(s.socket(&f, open(&result))["close"], 1011, "{field}");
+            assert!(s.grants.is_empty() && s.peers.is_empty());
+        }
+        for stamp in [json!(4), Value::Null, json!("3")] {
+            let mut f = Fixture::new();
+            f.conn["credentialId"] = json!("cred");
+            let result = issue(&mut s, &f, request(mode));
+            f.metadata["updatedAt"] = stamp.clone();
+            f.login["updatedAt"] = stamp;
+            assert_eq!(s.socket(&f, open(&result))["close"], 1011);
+            assert!(s.grants.is_empty() && s.peers.is_empty());
+        }
+    }
+}
+
+#[test]
 fn vnc_and_expiry() {
     let (l, port) = listener();
     let mut f = Fixture::new();
@@ -286,6 +368,7 @@ fn vnc_and_expiry() {
     let mut s = Service::new(None, &TEST_WORKERS).unwrap();
     for expire in [false, true] {
         let result = issue(&mut s, &f, request("native"));
+        f.conn["auxiliary"] = json!({"label":expire});
         assert_eq!(s.socket(&f, open(&result)), json!({}));
         let mut retry = open(&result);
         retry["id"] = json!("other");
@@ -447,7 +530,8 @@ async fn gateway_instructions_and_pinning() {
     }
     let f = Fixture::rdp(3389);
     let g = Grant {
-        profile: connection(&f, ID).unwrap(),
+        profile: connection(&f, ID, None).unwrap(),
+        credential_revision: Some(3),
         display: Display {
             width: 960,
             height: 640,
@@ -710,24 +794,29 @@ fn abort_expire_and_shutdown_probes() {
 
 #[test]
 fn revalidate_snapshot_before_confirming() {
-    let (l, port) = listener();
-    let mut s = Service::new(None, &TEST_WORKERS).unwrap();
-    let mut f = Fixture::rdp(port);
-    let cert = EndpointCert::new();
-    let res = s.handle(&f, cert.approval(port, true)).unwrap();
-    let mut c = cert.accept(&l);
-    assert_eq!(c.read(&mut [0]).unwrap(), 0);
-    f.conn["updatedAt"] = json!(2);
-    let deadline = Instant::now() + WAIT;
-    while !s.probes.values().next().unwrap().task.is_finished() {
-        assert!(Instant::now() < deadline);
-        thread::yield_now();
+    for credential_changed in [false, true] {
+        let (l, port) = listener();
+        let mut s = Service::new(None, &TEST_WORKERS).unwrap();
+        let mut f = Fixture::rdp(port);
+        let cert = EndpointCert::new();
+        let res = s.handle(&f, cert.approval(port, true)).unwrap();
+        let mut c = cert.accept(&l);
+        assert_eq!(c.read(&mut [0]).unwrap(), 0);
+        let expected = if credential_changed {
+            f.login["updatedAt"] = json!(4);
+            CHANGED
+        } else {
+            f.conn["revision"] = json!(2);
+            MISSING
+        };
+        let deadline = Instant::now() + WAIT;
+        while !s.probes.values().next().unwrap().task.is_finished() {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert_eq!(s.handle(&f, probe_request(&res, "poll")), Err(expected));
+        assert!(f.pins.borrow().is_empty() && s.grants.is_empty() && s.probes.is_empty());
     }
-    assert_eq!(
-        s.handle(&f, probe_request(&res, "poll")),
-        Err(Problem(404, "DESKTOP_CONNECTION_NOT_FOUND"))
-    );
-    assert!(f.pins.borrow().is_empty() && s.grants.is_empty() && s.probes.is_empty());
 }
 
 #[test]

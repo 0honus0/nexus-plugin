@@ -29,11 +29,12 @@ pub fn check(value: &Value, register: bool) -> Result<&str, Problem> {
         _ => return Err(INVALID),
     }
     let fields = value["response"].as_object().ok_or(INVALID)?;
-    if !fields.contains_key("clientDataJSON")
-        || (register && !fields.contains_key("attestationObject"))
-        || (!register
-            && !(fields.contains_key("authenticatorData") && fields.contains_key("signature")))
-    {
+    let complete = if register {
+        fields.contains_key("attestationObject")
+    } else {
+        fields.contains_key("authenticatorData") && fields.contains_key("signature")
+    };
+    if !complete || !fields.contains_key("clientDataJSON") {
         return Err(INVALID);
     }
     if !fields

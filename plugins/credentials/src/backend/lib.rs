@@ -126,7 +126,7 @@ fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
         ("DELETE", Some(i)) => {
             let refs = References::read(host)?;
             let id = &vault.items[i].metadata.id;
-            if refs.targets.contains(id) || refs.requires_password(id) {
+            if refs.contains(id) {
                 return Err(IN_USE);
             }
             vault.retire(i)?;
@@ -139,17 +139,21 @@ fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
 }
 
 fn rpc(host: &dyn Host, method: &str, input: Object) -> Response {
-    let vault = Vault::load(host)?;
     match method {
-        "connections.references" => vault.references(host, input),
+        "references" => Vault::load(host)?.references(host, input),
         "get" | "resolve" => {
             let id = input.get("id").and_then(Value::as_str).ok_or(BAD)?;
             if !valid_id(id) || input.len() != 1 {
                 return Err(BAD);
             }
+            let vault = Vault::load(host)?;
             let item = &vault.items[vault.find(id)?];
             if method == "get" {
-                Ok((200, json!(item.metadata)))
+                let m = &item.metadata;
+                Ok((
+                    200,
+                    json!({"id":m.id, "username":m.username, "updatedAt":m.updated_at}),
+                ))
             } else {
                 let mut resolved = item.open(host)?;
                 resolved.insert("updatedAt".into(), json!(item.metadata.updated_at));

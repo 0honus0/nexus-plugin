@@ -10,7 +10,7 @@
 
 宿主通过 `auth.status` 的 `input.origin` 检查当前访问地址的登记。没有固定 `PUBLIC_ORIGIN` 时，市场用空字符串查询全局登记状态，登录页仍按每次请求的来源过滤。登录页并行查询各插件，最多等待 250 毫秒。若插件正忙，登录页仅保留当前实例已为该地址确认的入口，避免打断正在进行的登录。写入插件存储或停用插件时清空记录。提交登录时，宿主会再次实时校验。
 
-登录和管理操作的每次 HTTP 请求各有 15 秒的等待时间。设备上的确认使用认证器自身的交互时限。
+登录贡献只从宿主提供的同源 `baseURL` 解析 `options` 和 `verify`。登录和管理操作的每次 HTTP 请求各有 15 秒的等待时间。设备上的确认使用认证器自身的交互时限。操作取消或插件停用时只取消当前操作持有的认证提示，迟到的返回值不能触发登录完成。用户取消、登记回执不确定和后端明确拒绝分别处理。界面通过浏览器异常类型及声明的错误代码区分结果。
 
 ## 实现
 
@@ -38,7 +38,7 @@ bash scripts/package-native.sh http://127.0.0.1:8765 dist/passkey passkey
 宿主集成测试使用可信的本地 [完整发布包](../../scripts/package-all.sh)。请在插件仓库根目录执行，替换目录为实际绝对路径。运行前需要安装浏览器依赖和 Playwright Chromium。
 
 ```sh
-NEXUS_TEST_PASSKEY_CATALOG=/path/to/catalog.json go -C ../host test -race -count=1 ./cmd/nexus -run '^TestPasskeyLogin$'
+NEXUS_TEST_PASSKEY_CATALOG=/path/to/catalog.json go -C ../host test -race -count=1 ./tests/host -run '^TestPasskeyLogin$'
 ```
 
 该测试会构建当前本体前端，在临时目录启动真实 Go 宿主，通过回环仓库安装通行密钥插件。Chromium 会验证账户登录、登记、重命名、注销后的通行密钥登录、删除及入口状态。实体设备仍需单独验证。

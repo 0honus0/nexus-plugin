@@ -14,6 +14,7 @@ struct Storage {
     fail_write: Cell<Option<&'static str>>,
     fail_delete: Cell<Option<&'static str>>,
     lose_delete_reply: Cell<bool>,
+    lose_index_reply: Cell<bool>,
     deletes: RefCell<Vec<String>>,
 }
 
@@ -30,6 +31,9 @@ impl Host for Storage {
             return Err(FAILED);
         }
         self.rows.borrow_mut().insert(key.to_owned(), value.clone());
+        if key == NAME && self.lose_index_reply.get() {
+            return Err(FAILED);
+        }
         Ok(())
     }
 
@@ -153,4 +157,59 @@ fn interrupted_rollback_of_rejected_index_is_retried_on_reuse() {
     host.fail_write.set(None);
     host.fail_delete.set(None);
     host.short_writes("current");
+}
+
+#[test]
+fn failed_index_reclaims_every_unpublished_block() {
+    let f = Storage::default();
+    let large = "a".repeat(1200 * 1024);
+    f.fail_write.set(Some(NAME));
+    assert!(Document::default().write(&f, NAME, &large).is_err());
+    assert!(f.rows.borrow().is_empty());
+    f.fail_write.set(None);
+    let old = Document::default().write(&f, NAME, &"old").unwrap();
+    f.fail_write.set(Some(NAME));
+    assert!(old.write(&f, NAME, &large).is_err());
+    assert_eq!(f.rows.borrow().len(), 2);
+    assert_eq!(Document::load::<String>(&f, NAME).unwrap().0, "old");
+    f.fail_write.set(None);
+    old.write(&f, NAME, &"new").unwrap();
+    assert_eq!(f.rows.borrow().len(), 2);
+}
+
+#[test]
+fn ambiguous_index_keeps_both_slots_until_a_confirmed_rewrite() {
+    for lost_success in [false, true] {
+        let f = Storage::default();
+        let old = Document::default().write(&f, NAME, &"old").unwrap();
+        f.fail_write.set((!lost_success).then_some(NAME));
+        f.lose_index_reply.set(lost_success);
+        f.fail_read.set(Some(NAME));
+        let large = "x".repeat(1200 * 1024);
+        assert!(old.write(&f, NAME, &large).is_err());
+        assert!(f.get("catalog.true.0").unwrap().is_string());
+        assert!(f.get("catalog.false.2").unwrap().is_string());
+        f.fail_write.set(None);
+        f.lose_index_reply.set(false);
+        f.fail_read.set(None);
+        let (current, doc) = Document::load::<String>(&f, NAME).unwrap();
+        assert_eq!(current, if lost_success { large.as_str() } else { "old" });
+        doc.write(&f, NAME, &"next").unwrap();
+        assert_eq!(f.rows.borrow().len(), 2);
+        assert_eq!(Document::load::<String>(&f, NAME).unwrap().0, "next");
+    }
+}
+
+#[test]
+fn invalid_index_or_corrupt_active_block_never_initializes_a_new_document() {
+    let f = Storage::default();
+    let doc = Document::default().write(&f, NAME, &"old").unwrap();
+    f.set(NAME, &json!({"document":doc,"extra":true})).unwrap();
+    assert!(Document::load::<String>(&f, NAME).is_err());
+    f.set(NAME, &json!({"document":doc})).unwrap();
+    f.set(&doc.key(NAME, 0), &json!("----")).unwrap();
+    assert!(Document::load::<String>(&f, NAME).is_err());
+    f.set(NAME, &json!({"document":{"slot":true,"size":usize::MAX}}))
+        .unwrap();
+    assert!(Document::load::<String>(&f, NAME).is_err());
 }

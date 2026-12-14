@@ -97,6 +97,7 @@ export const canCancelTransfer = (task: TransferTask) =>
 	task.state !== 'committing' && task.state !== 'canceling' && !isTransferFinished(task.state);
 
 export const isUncertainTransferError = (code: string | number) =>
-	String(code).includes('UNKNOWN') ||
+	code === 'WORKSPACE_TRANSFER_UNKNOWN' ||
+	code === 'OPERATION_OUTCOME_UNKNOWN' ||
 	code === 'WORKSPACE_TRANSFER_ROLLBACK_FAILED' ||
 	code === 'REMOTE_TOOLS_TRANSFER_CLEANUP';

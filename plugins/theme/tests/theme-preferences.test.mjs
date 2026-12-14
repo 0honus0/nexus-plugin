@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { themeMessages } from '../src/browser/messages.ts';
 import { defaultProfiles, readProfiles } from '../src/browser/theme-preferences.ts';
-import { profileStyles } from '../src/browser/theme-styles.ts';
+import { profileStyles, themeTokens } from '../src/browser/theme-styles.ts';
 
 test('saved corner sizes survive the new defaults and previews keep separate palettes', () => {
 	const profiles = structuredClone(defaultProfiles);
@@ -33,4 +33,27 @@ test('one invalid profile falls back independently to the current theme defaults
 test('the apply hint points to the current theme source in both locales', () => {
 	assert.match(themeMessages('zh-CN').apply, /设置 → 界面 → 主题来源/u);
 	assert.match(themeMessages('en-US').apply, /Settings → Interface → Theme source/u);
+});
+
+test('saved palettes cannot override host tokens until a theme is selected', () => {
+	const saved = structuredClone(defaultProfiles);
+	saved.light.colors.primary = '#123456; --ui-text: red';
+	saved.dark.radii.cards = 33;
+	const profiles = readProfiles(JSON.stringify(saved));
+	assert.deepEqual(profiles, defaultProfiles);
+	assert.deepEqual(readProfiles('{'), defaultProfiles);
+	const css = profileStyles(profiles);
+	assert.doesNotMatch(css, /--ui-/u);
+	for (const mode of ['light', 'dark']) {
+		const tokens = themeTokens(mode);
+		assert.ok(Object.keys(tokens).every((name) => name.startsWith('--ui-')));
+		const references = Object.values(tokens)
+			.join(' ')
+			.match(/--nexus-theme-[a-z-]+/gu);
+		assert.ok(references.length);
+		for (const name of references) {
+			assert.ok(name.startsWith('--nexus-theme-' + mode + '-'));
+			assert.ok(css.includes(name + ':'));
+		}
+	}
 });

@@ -113,12 +113,15 @@ test('each editor owns one draft and one completion even across late catalog rea
 		const ready = Promise.withResolvers();
 		const app = renderer.createApp({
 			setup() {
-				const render = client.editor.setup(
+				const render = client.service.editor.setup(
 					{ connectionId: record.id, view, signal: owner.signal },
 					{
 						emit(event, item) {
 							assert.equal(event, 'finish');
 							results.push(item);
+							// A failed or timed-out import can finish before setup.
+							// Settle the fixture so the awaiting assertion can fail.
+							ready.resolve(undefined);
 						},
 					},
 				);
@@ -192,9 +195,13 @@ test('each editor owns one draft and one completion even across late catalog rea
 	second.editor.route.value = { kind: 'jump', connectionIds: jumps };
 	await second.editor.save();
 	assert.equal(c.results.length, 1);
-	assert.equal(c.results[0].notes, 'latest');
-	assert.equal(c.results[0].credentialId, chosen.id);
-	assert.deepEqual(c.results[0].route.connectionIds, jumps);
+	assert.equal(persisted.notes, 'latest');
+	assert.equal(persisted.credentialId, chosen.id);
+	assert.deepEqual(persisted.route.connectionIds, jumps);
+	assert.deepEqual(c.results[0], client.service.catalog.value.connections[0]);
+	assert.equal(c.results[0].credentialTarget, record.id);
+	for (const key of ['notes', 'credentialId', 'route', 'createdAt', 'username', 'domain'])
+		assert.equal(Object.hasOwn(c.results[0], key), false);
 	assert.deepEqual(c.results[0].tags, ['saved']);
 	assert.equal(client.catalog.value.connections[0].notes, 'latest');
 	assert.equal(first.editor.draft.value.notes, 'untouched draft');

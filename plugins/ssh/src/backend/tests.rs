@@ -937,7 +937,7 @@ async fn late_status_channel_is_closed_without_exec_or_duplicate_opens() {
         for _ in 0..3 {
             let result = rpc(&mut p, "status.poll", request.clone()).await;
             if expired {
-                assert_eq!(result, Err(Problem(504, "REMOTE_TOOLS_STATUS_UNAVAILABLE")));
+                assert_eq!(result, Err(Problem(504, "SSH_STATUS_UNAVAILABLE")));
             } else {
                 assert_eq!(result.unwrap().0, 202);
             }

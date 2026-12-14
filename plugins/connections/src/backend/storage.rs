@@ -66,6 +66,9 @@ pub struct Catalog {
 pub struct Database {
     #[serde(flatten)]
     pub catalog: Catalog,
+    // Keep the highest profile stamp even after deletion. A retry can reuse
+    // the same requestId, including within the same millisecond.
+    pub(super) last_modified_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     inline_id: Option<String>,
     pub target_pins: BTreeMap<String, String>,
@@ -175,14 +178,14 @@ impl Database {
         reserve: bool,
         inline: Option<Value>,
     ) -> Result<(), Problem> {
-        let mut targets = BTreeSet::new();
-        let mut proxies = BTreeSet::new();
-        let mut desktops = BTreeSet::new();
+        let mut any = BTreeSet::new();
+        let mut password = BTreeSet::new();
+        let mut proxy_ids = BTreeSet::new();
         for c in &self.catalog.connections {
             if let Some(id) = &c.profile.credential_id {
                 match c.profile.kind {
-                    Kind::Ssh => targets.insert(id),
-                    Kind::Rdp | Kind::Vnc => desktops.insert(id),
+                    Kind::Ssh => any.insert(id),
+                    Kind::Rdp | Kind::Vnc => password.insert(id),
                 };
             }
             if let Some(Route::Proxy {
@@ -190,26 +193,35 @@ impl Database {
                 ..
             }) = &c.profile.route
             {
-                proxies.insert(id);
+                if inline.is_some() && self.inline_id.as_ref() == Some(id) {
+                    return Err(BAD);
+                }
+                proxy_ids.insert(id.as_str());
+                password.insert(id);
             }
         }
-        let mut input =
-            json!({"targets":targets,"proxies":proxies,"desktops":desktops,"reserve":reserve});
+        any.retain(|id| !password.contains(id));
+        let mut input = json!({"any":any,"password":password,"reserve":reserve});
         let staged = inline.is_some();
         if let Some(credential) = inline {
             input["inline"] = json!({"id": self.inline_id, "revision": self.catalog.revision, "credential": credential});
         }
         let (status, body) = if reserve {
-            call(host, CREDENTIALS, "connections.references", input)
+            call(host, CREDENTIALS, "references", input)
         } else {
-            let reply = call(host, CREDENTIALS, "connections.references", input.clone());
+            let reply = call(host, CREDENTIALS, "references", input.clone());
             if reply.0 == 202 && self.document.size() != 0 {
                 let pending = reply.1["pendingInline"]
                     .as_str()
                     .filter(|id| valid_id(id))
                     .ok_or(FAILED)?;
+                // Inline material can only be assigned to a target. Never
+                // confirm an inconsistent restored proxy reference.
+                if proxy_ids.contains(pending) {
+                    return Err(FAILED);
+                }
                 input["snapshot"] = json!({"revision":self.catalog.revision, "inlineId":self.inline_id, "pendingId":pending});
-                call(host, CREDENTIALS, "connections.references", input)
+                call(host, CREDENTIALS, "references", input)
             } else {
                 reply
             }
@@ -218,7 +230,7 @@ impl Database {
             200 if staged && body["stagedInline"].as_str() != self.inline_id.as_deref() => {
                 Err(FAILED)
             }
-            200 => Ok(()),
+            200 if body.is_object() => Ok(()),
             400 if reserve => match body["code"].as_str() {
                 Some("CREDENTIALS_PRIVATE_KEY_REQUIRED") => {
                     Err(Problem(400, "CREDENTIALS_PRIVATE_KEY_REQUIRED"))
@@ -229,14 +241,22 @@ impl Database {
                 }
                 _ => Err(FAILED),
             },
-            404 if reserve => Err(Problem(409, "CREDENTIALS_NOT_FOUND")),
+            404 if reserve && body["code"] == "CREDENTIALS_NOT_FOUND" => {
+                Err(Problem(409, "CREDENTIALS_NOT_FOUND"))
+            }
             409 if reserve && body["code"] == "CREDENTIALS_REENTRANT_WRITE" => {
                 Err(Problem(409, "CREDENTIALS_REENTRANT_WRITE"))
             }
             409 if reserve && body["code"] == "CREDENTIALS_KEY_TYPE_UNSUPPORTED" => {
-                Err(Problem(409, "CREDENTIALS_KEY_TYPE_UNSUPPORTED"))
+                let id = body["id"].as_str().ok_or(FAILED)?;
+                if proxy_ids.contains(id) {
+                    Err(Problem(409, "CONNECTIONS_PROXY_CREDENTIAL_INVALID"))
+                } else if password.iter().any(|entry| entry.as_str() == id) {
+                    Err(Problem(409, "CREDENTIALS_KEY_TYPE_UNSUPPORTED"))
+                } else {
+                    Err(FAILED)
+                }
             }
-            409 if reserve => Err(Problem(409, "CONNECTIONS_PROXY_CREDENTIAL_INVALID")),
             _ => Err(FAILED),
         }
     }
@@ -334,6 +354,10 @@ impl Database {
         Ok(())
     }
 
+    fn next_stamp(&self) -> Result<i64, Problem> {
+        Ok(now()?.max(self.last_modified_at.checked_add(1).ok_or(FAILED)?))
+    }
+
     pub fn save(&mut self, host: &dyn Host, index: Option<usize>, mut input: Value) -> Response {
         let body = input.as_object_mut().ok_or(BAD)?;
         let request_id = match (index, body.remove("requestId")) {
@@ -386,8 +410,8 @@ impl Database {
                 return Ok((200, json!(existing)));
             }
         }
-        let now = now()?;
-        let (id, created_at, updated_at) = if let Some(i) = index {
+        let stamp = self.next_stamp()?;
+        let (id, created_at) = if let Some(i) = index {
             let prior = &self.catalog.connections[i];
             if (p.kind != Kind::Ssh || p.route.is_some()) && self.in_use(&prior.id) {
                 return Err(Problem(409, "CONNECTIONS_JUMP_IN_USE"));
@@ -396,19 +420,14 @@ impl Database {
                 self.target_pins.remove(&prior.id);
                 self.jump_pins.remove(&prior.id);
             }
-            (
-                prior.id.clone(),
-                prior.created_at,
-                now.max(prior.updated_at.checked_add(1).ok_or(FAILED)?),
-            )
+            (prior.id.clone(), prior.created_at)
         } else {
             (
                 match request_id {
                     Some(id) => id,
                     None => new_id(host)?,
                 },
-                now,
-                now,
+                stamp,
             )
         };
         let names: BTreeMap<_, _> = p
@@ -420,7 +439,7 @@ impl Database {
             id,
             profile: p,
             created_at,
-            updated_at,
+            updated_at: stamp,
         };
         if !self.valid_jumps(&c) {
             return Err(Problem(409, "CONNECTIONS_JUMP_INVALID"));
@@ -456,6 +475,7 @@ impl Database {
             }
         }
         c.profile.tags.sort_unstable();
+        self.last_modified_at = stamp;
         let saved = json!(c);
         if let Some(i) = index {
             self.catalog.connections[i] = c;
@@ -486,11 +506,12 @@ impl Database {
             .position(|tag| tag.id == id)
             .ok_or(Problem(404, "CONNECTIONS_TAG_NOT_FOUND"))?;
         let tag = self.catalog.tags.remove(index);
-        let now = now()?;
+        let stamp = self.next_stamp()?;
         for c in &mut self.catalog.connections {
             if let Some(i) = c.profile.tags.iter().position(|name| name == &tag.name) {
                 c.profile.tags.remove(i);
-                c.updated_at = now.max(c.updated_at.checked_add(1).ok_or(FAILED)?);
+                c.updated_at = stamp;
+                self.last_modified_at = stamp;
             }
         }
         self.commit(host)?;

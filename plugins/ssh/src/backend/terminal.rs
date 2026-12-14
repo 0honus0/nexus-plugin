@@ -9,7 +9,7 @@ use tokio::{
 };
 use tokio_util::task::AbortOnDropHandle;
 
-const EXPIRED: Problem = Problem(504, "REMOTE_TOOLS_STATUS_UNAVAILABLE");
+const EXPIRED: Problem = Problem(504, "SSH_STATUS_UNAVAILABLE");
 
 #[derive(Default)]
 pub(super) struct Terminals {
@@ -314,7 +314,7 @@ async fn sample(
     deadline: Instant,
     sender: &mut oneshot::Sender<Response>,
 ) -> Response {
-    const FAILED: Problem = Problem(502, "REMOTE_TOOLS_STATUS_UNAVAILABLE");
+    const FAILED: Problem = Problem(502, "SSH_STATUS_UNAVAILABLE");
     if sender.is_closed() || Instant::now() >= deadline {
         return Err(EXPIRED);
     }

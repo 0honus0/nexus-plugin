@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { effectScope, ref, shallowRef } from 'vue';
+import { usePrivateKeyUpload } from '../../../shared/browser/credentials/use-private-key-upload.ts';
 import { readPrivateKey } from '../../../shared/browser/credentials/private-key.ts';
 import { PrivateKeySecretSchema } from '../src/shared/credentials-types.ts';
 
@@ -63,5 +65,41 @@ test('a late read is discarded after a dialog unmount or view cancellation', asy
 		else controller.abort();
 		read.resolve('a');
 		assert.equal(await result, undefined);
+	}
+});
+
+test('file reads cannot replace later text or a replacement input, even if the old read fails', async () => {
+	for (const action of ['type', 'replace', 'unmount', 'finish']) {
+		const scope = effectScope();
+		const task = Promise.withResolvers();
+		const field = shallowRef({
+			value: 'selected',
+			isConnected: true,
+			files: [
+				{
+					size: 1,
+
+					text: () => task.promise,
+				},
+			],
+		});
+		const draft = ref({ privateKey: 'original' });
+		const owner = new AbortController();
+		const { readingKey, upload } = scope.run(() => usePrivateKeyUpload(field, owner.signal, draft, assert.fail));
+		const pending = upload();
+		assert.equal(readingKey.value, true);
+		if (action === 'type') {
+			draft.value.privateKey = 'typed';
+			assert.equal(field.value.value, '');
+		}
+		if (action === 'replace') field.value = undefined;
+		if (action === 'unmount') scope.stop();
+		assert.equal(readingKey.value, action === 'finish');
+		if (action === 'replace') task.reject(new Error('late error'));
+		else task.resolve('file');
+		await pending;
+		assert.equal(draft.value.privateKey, action === 'type' ? 'typed' : action === 'finish' ? 'file' : 'original');
+		assert.equal(readingKey.value, false);
+		scope.stop();
 	}
 });

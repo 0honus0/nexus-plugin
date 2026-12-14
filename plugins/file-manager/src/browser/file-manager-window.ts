@@ -209,9 +209,12 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		return this.#entries.get(id);
 	}
 
-	openSession(id: string, { connectionId, endpoint }: TerminalFileTarget): void {
-		if (this.#signal.aborted || this.#entries.has(id)) return;
-		this.#open(id, this.#registerSession(id, connectionId, 'tab', { connectionId, endpoint }));
+	openSession(id: string, { connectionId, endpoint }: TerminalFileTarget): string | undefined {
+		if (this.#signal.aborted) return;
+		if (!this.#entries.has(id)) {
+			this.#open(id, this.#registerSession(id, connectionId, 'tab', { connectionId, endpoint: { ...endpoint } }));
+		}
+		return this.#entries.get(id)?.pinned?.endpoint.binding;
 	}
 
 	openFileSession(id: string, connectionId: string, purpose: FileWindowSession['purpose'] = 'tab'): void {

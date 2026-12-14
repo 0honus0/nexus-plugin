@@ -1,7 +1,14 @@
 import { useEventListener } from '@vueuse/core';
+import { watch } from 'vue';
 
 export function usePinchZoom(target, begin, zoom) {
 	let distance = 0;
+
+	const reset = () => {
+		distance = 0;
+	};
+
+	watch(target, reset, { flush: 'sync' });
 
 	function separation(touches) {
 		const first = touches[0];
@@ -14,24 +21,29 @@ export function usePinchZoom(target, begin, zoom) {
 		'touchstart',
 		(event) => {
 			distance = 0;
-			if (event.touches.length !== 2) return;
+			if (event.currentTarget !== target.value || event.defaultPrevented || event.touches.length !== 2) return;
 			distance = separation(event.touches);
+			if (!distance) return;
 			begin();
 			event.preventDefault();
 		},
-		{ passive: false, capture: true },
+		{ passive: false },
 	);
 	useEventListener(
 		target,
 		'touchmove',
 		(event) => {
-			if (!distance || event.touches.length !== 2) return;
+			if (
+				!distance ||
+				event.currentTarget !== target.value ||
+				event.defaultPrevented ||
+				event.touches.length !== 2
+			)
+				return reset();
 			event.preventDefault();
 			zoom(separation(event.touches) / distance);
 		},
-		{ passive: false, capture: true },
+		{ passive: false },
 	);
-	useEventListener(target, ['touchend', 'touchcancel'], () => {
-		distance = 0;
-	});
+	useEventListener(target, ['touchend', 'touchcancel'], reset, { capture: true });
 }

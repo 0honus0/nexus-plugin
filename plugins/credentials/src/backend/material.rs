@@ -34,7 +34,7 @@ fn validate_key(host: &dyn Host, input: &Object) -> Result<(), Problem> {
 impl Stored {
     pub fn open(&self, host: &dyn Host) -> Result<Object, Problem> {
         let decoded = host
-            .invoke(c"crypto.open", json!({"value":self.sealed}))
+            .invoke(c"secret.get", json!({"id":self.metadata.id}))
             .map_err(|_| FAILED)?;
         let mut secret: Object =
             serde_json::from_str(decoded["value"].as_str().ok_or(FAILED)?).map_err(|_| FAILED)?;
@@ -44,12 +44,33 @@ impl Stored {
         {
             return Err(FAILED);
         }
-        secret.insert("name".into(), json!(m.name));
+        let present = |key: &str| {
+            secret
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+        };
+        let valid = match m.kind.as_str() {
+            "password" => !m.has_passphrase && secret.len() == 2 && present("password"),
+            "privateKey" => {
+                secret.len() == 2 + usize::from(m.has_passphrase)
+                    && present("privateKey")
+                    && (!m.has_passphrase || present("passphrase"))
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(FAILED);
+        }
         secret.insert("username".into(), json!(m.username));
         Ok(secret)
     }
 
-    fn seal(&mut self, host: &dyn Host, input: &Object) -> Result<(), Problem> {
+    fn material(
+        &mut self,
+        host: &dyn Host,
+        input: &Object,
+    ) -> Result<nexus_document::SecretChange, Problem> {
         let mut secret = Object::new();
         match self.metadata.kind.as_str() {
             "password" => {
@@ -84,16 +105,10 @@ impl Stored {
         }
         secret.insert("id".into(), json!(self.metadata.id));
         secret.insert("type".into(), json!(self.metadata.kind));
-        let raw = Value::Object(secret).to_string();
-        let result = host
-            .invoke(c"crypto.seal", json!({"value":raw}))
-            .map_err(|_| FAILED)?;
-        self.sealed = result["value"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or(FAILED)?
-            .to_owned();
-        Ok(())
+        Ok(nexus_document::SecretChange {
+            id: self.metadata.id.clone(),
+            value: Some(Value::Object(secret).to_string()),
+        })
     }
 }
 
@@ -177,7 +192,6 @@ impl Vault {
                     created_at: now,
                     ..Metadata::default()
                 },
-                sealed: String::new(),
                 receipt: None,
             }
         };
@@ -197,7 +211,7 @@ impl Vault {
             .to_owned();
         m.updated_at = now.max(m.updated_at.checked_add(1).ok_or(FAILED)?);
         if index.is_none() || has_secret {
-            item.seal(host, &input)?;
+            self.secret = Some(item.material(host, &input)?);
         }
         Ok((item, true))
     }

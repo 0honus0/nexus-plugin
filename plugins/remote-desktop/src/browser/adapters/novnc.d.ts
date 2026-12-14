@@ -13,11 +13,7 @@ declare module '@novnc/novnc' {
 
 		focus(): void;
 
-		blur(): void;
-
 		sendKey(keysym: number, code: string | null, down?: boolean): void;
-
-		sendCredentials(credentials: { username: string; password: string }): void;
 
 		clipboardPasteFrom(text: string): void;
 	}

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect } from '@playwright/test';
+import { applicationButton } from '../../../scripts/browser-fixtures.mjs';
 
 export async function verifyProxyPicker(page) {
 	const path = '/api/plugins/' + encodeURIComponent('@nexus-terminal/credentials') + '/credentials';
@@ -13,7 +14,7 @@ export async function verifyProxyPicker(page) {
 	try {
 		await page.setViewportSize({ width: 320, height: 568 });
 		await page.goto('/');
-		await page.getByRole('button', { name: 'Connections', exact: true }).click();
+		await applicationButton(page, 'Connections').click();
 		await page.getByRole('button', { name: 'Add connection', exact: true }).click();
 		const editor = page.getByRole('dialog', { name: 'Add connection' });
 		await editor.getByRole('combobox', { name: 'Route type' }).click();
@@ -36,7 +37,7 @@ export async function verifyProxyPicker(page) {
 
 export async function verifyConnectionActions(page, duplicateCount) {
 	await page.goto('/');
-	await page.getByRole('button', { name: 'Connections', exact: true }).click();
+	await applicationButton(page, 'Connections').click();
 	const cards = page.getByRole('article').filter({ hasText: 'Duplicate' });
 	await expect(cards).toHaveCount(duplicateCount);
 	const actions = cards.getByRole('button');

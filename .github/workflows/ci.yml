@@ -3,9 +3,9 @@ name: Plugin CI
 on:
   workflow_call:
   push:
-    branches: [refactor/go-host, dev]
+    branches: [dev]
   pull_request:
-    branches: [main, refactor/go-host, dev]
+    branches: [main, dev]
   workflow_dispatch:
     inputs:
       host_ref:
@@ -98,13 +98,13 @@ jobs:
           pnpm exec playwright install --with-deps --only-shell chromium
           pnpm --dir ../host build:frontend
           pnpm --dir ../host build:backend
-          NEXUS_TEST_OIDC_BROWSER=1 NEXUS_TEST_PASSKEY_CATALOG="$NEXUS_TEST_CATALOG" go -C ../host test -count=1 -run '^(TestNativeOIDC|TestPasskeyLogin)$' ./cmd/nexus
+          NEXUS_TEST_OIDC_BROWSER=1 NEXUS_TEST_PASSKEY_CATALOG="$NEXUS_TEST_CATALOG" go -C ../host test -count=1 -run '^(TestNativeOIDC|TestPasskeyLogin)$' ./tests/host
           node plugins/workspace/tests/browser.mjs
           node plugins/remote-desktop/tests/browser.mjs
       - name: Install packaged plugins in the host image
         run: |
           docker build -t nexus-terminal:plugin-ci ../host
-          NEXUS_TEST_IMAGE=nexus-terminal:plugin-ci go -C ../host test -count=1 -run '^TestNativeImage$' ./cmd/nexus
+          NEXUS_TEST_IMAGE=nexus-terminal:plugin-ci go -C ../host test -count=1 -run '^TestNativeImage$' ./tests/host
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nexus-plugins-linux-${{ matrix.arch }}

@@ -1,6 +1,7 @@
 import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 import { PluginHttpError, type PluginContextApi, type PluginViewApi } from 'nexus-terminal/browser';
 import {
+	computed,
 	defineComponent,
 	h,
 	markRaw,
@@ -31,8 +32,12 @@ import {
 } from '../shared/connection-types.js';
 import type { ConnectionTestResult } from '../shared/ssh-route-types.js';
 
+import { credentialTarget } from './credential-target.js';
+import { acceptsCredential } from './credential-selection.js';
 import { connectionsKey } from './connections-view.js';
 import type {
+	Connection as ConnectionSummary,
+	NewConnection,
 	ConnectionCreateOptions,
 	ConnectionsClientApi,
 	ConnectionEditorProps,
@@ -51,7 +56,7 @@ function createRequestId(): string {
 	return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
 
-export class ConnectionsClient implements ConnectionsClientApi {
+export class ConnectionsClient {
 	readonly #catalog = shallowRef<ConnectionCatalog>({ connections: [], tags: [] });
 	readonly #requests = ref(0);
 	readonly #loaded = ref(false);
@@ -75,6 +80,8 @@ export class ConnectionsClient implements ConnectionsClientApi {
 			scope.signal.throwIfAborted();
 			const credentials = scope.plugin.credentials;
 			this.#credentials.value = credentials;
+			if (!credentials.loaded.value)
+				void credentials.refresh(scope.signal).catch((cause) => this.report(cause, scope.signal, false));
 			scope.signal.addEventListener(
 				'abort',
 				() => {
@@ -102,12 +109,12 @@ export class ConnectionsClient implements ConnectionsClientApi {
 				}>();
 				onScopeDispose(() => lifetime.abort());
 
-				function finish(saved?: Connection) {
+				const finish = (saved?: Connection) => {
 					if (lifetime.signal.aborted) return;
 					lifetime.abort();
 					current.value = undefined;
-					emit('finish', saved);
-				}
+					emit('finish', saved && this.#summary(saved));
+				};
 
 				signal.addEventListener('abort', () => finish(), { once: true });
 
@@ -156,6 +163,40 @@ export class ConnectionsClient implements ConnectionsClientApi {
 		),
 	);
 
+	readonly #profiles = computed(() => new Map(this.#catalog.value.connections.map((item) => [item.id, item])));
+	readonly #methods = computed(() => {
+		const credentials = this.#credentials.value;
+		return credentials?.loaded.value
+			? new Map(credentials.items.value.map(({ id, type }) => [id, type]))
+			: undefined;
+	});
+
+	#summary(profile: Connection): ConnectionSummary {
+		const { id, type, name, host, port, tags, updatedAt } = profile;
+		return Object.freeze({
+			id,
+			type,
+			name,
+			host,
+			port,
+			tags: Object.freeze([...tags]),
+			updatedAt,
+			credentialTarget: credentialTarget(profile, this.#profiles.value, this.#methods.value),
+		});
+	}
+
+	readonly service: ConnectionsClientApi = {
+		catalog: computed(() =>
+			Object.freeze({
+				connections: Object.freeze(this.#catalog.value.connections.map((profile) => this.#summary(profile))),
+			}),
+		),
+		loaded: this.loaded,
+		editor: this.editor,
+		refresh: this.refresh.bind(this),
+		create: this.create.bind(this),
+	};
+
 	async refresh(signal?: AbortSignal): Promise<void> {
 		this.#context.signal.throwIfAborted();
 		signal?.throwIfAborted();
@@ -191,7 +232,7 @@ export class ConnectionsClient implements ConnectionsClientApi {
 				},
 
 				unconfirmed: () => {
-					if (this.#revision !== undefined) this.#generation++;
+					this.#generation++;
 					this.#revision = undefined;
 					this.#snapshotRevision = undefined;
 				},
@@ -254,11 +295,21 @@ export class ConnectionsClient implements ConnectionsClientApi {
 		}
 	}
 
-	async create(input: ConnectionInput, options?: ConnectionCreateOptions): Promise<Connection> {
+	async create(input: NewConnection, options?: ConnectionCreateOptions): Promise<ConnectionSummary | undefined> {
+		this.#context.signal.throwIfAborted();
+		options?.view?.signal.throwIfAborted();
+		options?.signal?.throwIfAborted();
 		const parsed = ConnectionInputSchema.safeParse(input);
-		if (!parsed.success)
+		const inlineCredential = options?.inlineCredential;
+		if (
+			!parsed.success ||
+			parsed.data.route ||
+			(inlineCredential &&
+				(parsed.data.credentialId || !acceptsCredential(parsed.data.type, inlineCredential.type)))
+		)
 			throw Object.assign(new Error('CONNECTIONS_INVALID_REQUEST'), { code: 'CONNECTIONS_INVALID_REQUEST' });
-		return this.save(parsed.data, undefined, options?.view, options?.signal);
+		const saved = await this.save(parsed.data, undefined, options?.view, options?.signal, { inlineCredential });
+		return saved && this.#summary(saved);
 	}
 
 	save(
@@ -283,20 +334,37 @@ export class ConnectionsClient implements ConnectionsClientApi {
 					}
 				}
 				const atDispatch = this.#catalog.value;
-				const result = await this.#context.app.http.json(
-					id ? '/connections/' + encodeURIComponent(id) : '/connections',
-					ConnectionSchema,
-					{
-						method: id ? 'PUT' : 'POST',
-						signal: AbortSignal.any([activeSignal, AbortSignal.timeout(15_000)]),
-						headers: { 'content-type': 'application/json' },
-						body: JSON.stringify({
-							connection,
-							requestId: pending?.id,
-							...options,
-						} satisfies ConnectionSaveInput),
-					},
-				);
+				let result: Connection;
+				try {
+					result = await this.#context.app.http.json(
+						id ? '/connections/' + encodeURIComponent(id) : '/connections',
+						ConnectionSchema,
+						{
+							method: id ? 'PUT' : 'POST',
+							signal: AbortSignal.any([activeSignal, AbortSignal.timeout(15_000)]),
+							headers: { 'content-type': 'application/json' },
+							body: JSON.stringify({
+								connection,
+								requestId: pending?.id,
+								...options,
+							} satisfies ConnectionSaveInput),
+						},
+					);
+				} catch (cause) {
+					activeSignal.throwIfAborted();
+					if (!options?.inlineCredential || (cause instanceof PluginHttpError && cause.status < 500))
+						throw cause;
+					// The server may have committed the secret. End this submission
+					// and reload the two snapshots without replaying the write.
+					this.report(
+						cause instanceof PluginHttpError && cause.code === 'CONNECTIONS_SAVE_PENDING'
+							? cause
+							: new Error('CONNECTIONS_INLINE_CREDENTIAL_UNCERTAIN'),
+						activeSignal,
+					);
+					void Promise.allSettled([this.refresh(), this.#credentials.value?.refresh(this.#context.signal)]);
+					return undefined;
+				}
 				activeSignal.throwIfAborted();
 				if (pending && this.#pendingCreates.get(owner) === pending) this.#pendingCreates.delete(owner);
 				this.#generation++;
@@ -316,6 +384,18 @@ export class ConnectionsClient implements ConnectionsClientApi {
 					this.#catalog.value = { ...catalog, connections };
 				}
 				void this.refresh().catch((cause) => this.report(cause, undefined, false));
+				// The inline commit publishes a separate credential revision. Do not
+				// send the caller back to the editor because of a stale snapshot.
+				const credentials = this.#credentials.value;
+				if (
+					options?.inlineCredential &&
+					credentials?.loaded.value &&
+					result.credentialId &&
+					!this.#methods.value?.has(result.credentialId)
+				) {
+					await credentials.refresh(activeSignal).catch((cause) => this.report(cause, activeSignal, false));
+					activeSignal.throwIfAborted();
+				}
 				this.#context.app.log.report({ level: 'info', code: 'CONNECTION_SAVED', userVisible: true });
 				return result;
 			},
@@ -323,7 +403,10 @@ export class ConnectionsClient implements ConnectionsClientApi {
 		);
 	}
 
-	testConnection(input: ConnectionTestInput, { view, signal }: ConnectionCreateOptions = {}) {
+	testConnection(
+		input: ConnectionTestInput,
+		{ view, signal }: Pick<ConnectionCreateOptions, 'view' | 'signal'> = {},
+	) {
 		return this.#context.app.tasks.run(
 			async (active) =>
 				(

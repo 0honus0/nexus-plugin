@@ -86,7 +86,7 @@
 		const type = protocol.value;
 		const choice = selectedCredential.value;
 		const creatingCredential = authMode.value === 'password';
-		const connectionName = name.value.trim() || address.slice(0, 120);
+		const connectionName = name.value.trim() || address.slice(0, 120).replace(/[\uD800-\uDBFF]$/u, '');
 		const account = type === 'rdp' ? username.value.trim() : 'vnc';
 		if (
 			!address ||
@@ -103,47 +103,34 @@
 		}
 
 		saving.value = true;
-		let createdCredentialId: string | undefined;
 		try {
-			let linkedCredentialId = choice && choice !== 'none' ? choice : null;
-			if (creatingCredential) {
-				const saved = await props.credentials.create(
-					{
-						type: 'password',
-						name: credentialName.value.trim() || defaultCredentialName.value.slice(0, 120),
+			const inlineCredential = creatingCredential
+				? {
+						type: 'password' as const,
+						name:
+							credentialName.value.trim() ||
+							defaultCredentialName.value.slice(0, 120).replace(/[\uD800-\uDBFF]$/u, ''),
 						username: account,
 						password: password.value,
-					},
-					{ view: props.view, signal, silent: true },
-				);
-				if (signal.aborted) return;
-				createdCredentialId = saved.id;
-				linkedCredentialId = saved.id;
-				password.value = '';
-			}
-
+					}
+				: undefined;
 			await props.connections.create(
 				{
 					type,
 					name: connectionName,
 					host: address,
 					port: numericPort,
-					credentialId: linkedCredentialId,
+					credentialId: !creatingCredential && choice && choice !== 'none' ? choice : null,
 					username: '',
 					domain: type === 'rdp' ? domain.value.trim() : '',
-					notes: '',
-					tags: [],
 				},
-				{ view: props.view, signal },
+				{ view: props.view, signal, inlineCredential },
 			);
-			if (!signal.aborted) emit('close');
-		} catch {
 			if (signal.aborted) return;
-			if (createdCredentialId) {
-				credentialId.value = createdCredentialId;
-				authMode.value = 'saved';
-			}
-			emit('failure', 'DESKTOP_CONNECTION_SAVE_FAILED');
+			password.value = '';
+			emit('close');
+		} catch {
+			if (!signal.aborted) emit('failure', 'DESKTOP_CONNECTION_SAVE_FAILED');
 		} finally {
 			if (!signal.aborted) saving.value = false;
 		}

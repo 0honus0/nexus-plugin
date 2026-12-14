@@ -31,7 +31,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			return () => h(App, { ...props, runtime: client });
 		},
 	});
-	context.provide('credentials', client);
+	context.provide('credentials', client.service);
 	context.contribute({
 		applications: [
 			{

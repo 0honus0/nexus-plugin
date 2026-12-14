@@ -2,7 +2,7 @@ use super::*;
 use std::cell::RefCell;
 use std::ffi::CStr;
 
-const STAGE: &str = "/dest/.nexus-ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const STAGE: &str = "/dest/private-job";
 const UNKNOWN: Problem = Problem(409, "OPERATION_OUTCOME_UNKNOWN");
 const UNSAFE: Problem = Problem(400, "REMOTE_TOOLS_ARCHIVE_UNSAFE");
 
@@ -11,10 +11,12 @@ struct Fixture {
     calls: RefCell<Vec<Value>>,
     listings: HashMap<String, Vec<Value>>,
     existing: HashMap<String, String>,
+    ready: Option<Value>,
     issue: Option<&'static str>,
     cancel_pending: bool,
     cleanup_failed: bool,
     rename_failed: bool,
+    missing_method: bool,
     late_conflict: bool,
     overwrite: bool,
     status: Option<Value>,
@@ -87,7 +89,9 @@ impl Host for Fixture {
             "status.close" if self.fail_sample_close => return Err(INTERNAL),
             "ssh.close" | "status.close" => json!({}),
             "transfer.start" | "transfer.poll" | "transfer.close" | "shell.open"
-            | "sftp.readlink" | "sftp.symlink" | "sftp.stage.close" => req.clone(),
+            | "sftp.readlink" | "sftp.symlink" | "sftp.stage.path" | "sftp.stage.close" => {
+                req.clone()
+            }
             "sftp.realpath" => json!({"path":path}),
             "archive.create" | "archive.extract" | "archive.append" => {
                 assert_eq!(
@@ -102,18 +106,23 @@ impl Host for Fixture {
             "archive.poll" => {
                 assert_eq!(req["job"], "remote");
                 if self.count(rpc) == 1 {
-                    json!({"pending":true,"bytes":12u64<<20})
+                    json!({"job":"remote","pending":true,"bytes":12u64<<20})
                 } else if let Some(code) = self.issue {
                     status = 400;
                     json!({"code":code})
                 } else {
-                    json!({"executed":true,"stage":STAGE,"bytes":54u64<<20})
+                    let file = if self.count("archive.create") > 0 {
+                        "bundle"
+                    } else {
+                        "members"
+                    };
+                    self.ready.clone().unwrap_or_else(|| json!({"job":"remote","executed":true,"stage":STAGE,"artifact":format!("{STAGE}/{file}"),"bytes":54u64<<20}))
                 }
             }
-            "sftp.stat" if path == STAGE || path == format!("{STAGE}/output") => {
+            "sftp.stat" if path == STAGE || path == format!("{STAGE}/members") => {
                 json!({"kind":"directory"})
             }
-            "sftp.stat" if path.starts_with(&format!("{STAGE}/packed.")) => {
+            "sftp.stat" if path.starts_with(&format!("{STAGE}/bundle")) => {
                 json!({"kind":"file","size":55u64<<20})
             }
             "sftp.stat" => {
@@ -121,12 +130,12 @@ impl Host for Fixture {
                     json!({"kind":kind})
                 } else {
                     status = 404;
-                    json!({"code":"WORKSPACE_FILE_NOT_FOUND"})
+                    json!({"code":if self.missing_method {"METHOD_NOT_FOUND"}else{"SSH_FILE_NOT_FOUND"}})
                 }
             }
             "sftp.list" => {
                 assert!(req.get("page").is_none());
-                let relative = path.strip_prefix(&format!("{STAGE}/output")).unwrap();
+                let relative = path.strip_prefix(&format!("{STAGE}/members")).unwrap();
                 let items = self
                     .listings
                     .get(relative)
@@ -137,7 +146,7 @@ impl Host for Fixture {
                 json!({"entries":items[offset..end],"truncated":end<items.len()})
             }
             "sftp.chmod" => {
-                assert!(path.starts_with(&format!("{STAGE}/packed.")));
+                assert!(path.starts_with(&format!("{STAGE}/bundle")));
                 assert_eq!(req["mode"], 0o600);
                 json!({})
             }
@@ -147,30 +156,21 @@ impl Host for Fixture {
                 assert_eq!(req["overwrite"], self.overwrite);
                 if self.late_conflict && self.count(rpc) == 2 {
                     status = 409;
-                    json!({"code":"WORKSPACE_FILE_EXISTS"})
+                    json!({"code":"SSH_FILE_EXISTS"})
                 } else if self.rename_failed {
                     status = 409;
-                    json!({"code":"WORKSPACE_TRANSFER_UNKNOWN"})
+                    json!({"code":"OPERATION_OUTCOME_UNKNOWN"})
                 } else {
                     json!({})
                 }
             }
-            "archive.stage.close" => {
-                assert_eq!(path, STAGE);
+            "archive.job.close" => {
+                assert_eq!(req, &json!({"handle":"fixture","job":"remote"}));
                 if self.cleanup_failed {
                     status = 409;
                     json!({"code":UNKNOWN.1})
                 } else {
-                    json!({"pending":self.count(rpc)==1})
-                }
-            }
-            "archive.cancel.close" => {
-                assert_eq!(req["job"], "remote");
-                if self.cleanup_failed {
-                    status = 409;
-                    json!({"code":UNKNOWN.1})
-                } else {
-                    json!({"pending":self.cancel_pending})
+                    json!({"pending": if self.count("sftp.stat") > 0 {self.count(rpc)==1} else {self.cancel_pending}})
                 }
             }
             _ => panic!("unexpected RPC {rpc}"),
@@ -203,10 +203,14 @@ fn routing_and_direct_transfer() {
         ("transfer.poll", job()),
         ("transfer.close", job()),
         ("shell.open", json!({"handle":"fixture","cols":80})),
+        (
+            "sftp.stage.path",
+            json!({"handle":"fixture","path":"/","kind":"copy"}),
+        ),
         ("sftp.readlink", json!({"handle":"fixture","path":"/link"})),
         (
             "sftp.stage.close",
-            json!({"handle":"fixture","path":"/.nexus-copy-00000000-0000-4000-8000-000000000000"}),
+            json!({"handle":"fixture","path":"/candidate"}),
         ),
         (
             "sftp.symlink",
@@ -357,8 +361,11 @@ fn status_pending_invalid_and_close() {
     host.status = Some(sample(now, 200));
     let (_, reopened) = service.rpc(&host, "status.poll", job()).unwrap();
     assert!(reopened["netRxRate"].is_null());
-    host.status = Some(json!({"status":504,"body":{"code":"REMOTE_TOOLS_STATUS_UNAVAILABLE"}}));
-    assert_eq!(service.rpc(&host, "status.poll", job()).unwrap().0, 504);
+    host.status = Some(json!({"status":504,"body":{"code":"SSH_STATUS_UNAVAILABLE"}}));
+    assert_eq!(
+        service.rpc(&host, "status.poll", job()).unwrap(),
+        (504, json!({"code":"REMOTE_TOOLS_STATUS_UNAVAILABLE"}))
+    );
     assert!(service.samples.is_empty());
     host.status = Some(sample(now, 250));
     service.rpc(&host, "status.poll", job()).unwrap();
@@ -385,7 +392,7 @@ fn archive_rpc() {
         assert_eq!(started, (200, json!({"id":"local"})));
         assert_eq!(
             service.rpc(&host, "archive.poll", job()),
-            Err(Problem(400, "WORKSPACE_INVALID_REQUEST"))
+            Err(Problem(400, "REMOTE_TOOLS_INVALID_REQUEST"))
         );
         let mut more = job();
         more["paths"] = json!(paths[3000..]);
@@ -393,7 +400,7 @@ fn archive_rpc() {
         assert_eq!(service.rpc(&host, "archive.append", more).unwrap(), started);
         host.finish(&mut service).unwrap();
         assert_eq!(host.count("sftp.rename"), 1);
-        assert_eq!(host.count("archive.stage.close"), 2);
+        assert_eq!(host.count("archive.job.close"), 2);
         let calls = host.calls.borrow();
         assert_eq!(calls[1]["input"]["format"], format);
         assert_eq!(
@@ -434,6 +441,23 @@ fn paged_metadata_and_checkpoint_progress() {
 }
 
 #[test]
+fn unrelated_not_found_never_authorizes_publication() {
+    let mut host = Fixture {
+        missing_method: true,
+        ..Default::default()
+    };
+    host.listings.insert("".into(), vec![entry("file", "file")]);
+    let mut service = Service::default();
+    service.rpc(&host, "archive.start", extract()).unwrap();
+    assert_eq!(
+        host.finish(&mut service),
+        Err(Problem(502, "REMOTE_TOOLS_ARCHIVE_FAILED"))
+    );
+    assert_eq!(host.count("sftp.rename"), 0);
+    assert_eq!(host.count("archive.job.close"), 2);
+}
+
+#[test]
 fn conflicts_are_checked_before_any_rename() {
     for (entries, existing, expected) in [
         (
@@ -455,7 +479,7 @@ fn conflicts_are_checked_before_any_rename() {
         (
             vec![entry("good", "file"), entry("old", "file")],
             Some(("/dest/old", "file")),
-            Problem(409, "WORKSPACE_FILE_EXISTS"),
+            Problem(409, "REMOTE_TOOLS_FILE_EXISTS"),
         ),
     ] {
         let mut host = Fixture::default();
@@ -467,22 +491,58 @@ fn conflicts_are_checked_before_any_rename() {
         service.rpc(&host, "archive.start", extract()).unwrap();
         assert_eq!(host.finish(&mut service), Err(expected));
         assert_eq!(host.count("sftp.rename"), 0);
-        assert_eq!(host.count("archive.stage.close"), 2);
+        assert_eq!(host.count("archive.job.close"), 2);
+    }
+}
+
+#[test]
+fn malformed_ready_only_releases_the_original_job() {
+    for (job, stage, artifact) in [
+        ("other", STAGE, "/dest/private-job/members"),
+        ("remote", "/other/job", "/other/job/members"),
+        ("remote", STAGE, "/dest/foreign/members"),
+        ("remote", STAGE, "/dest/private-job/../members"),
+        ("remote", STAGE, ""),
+    ] {
+        let host = Fixture {
+            ready: Some(
+                json!({"job":job,"executed":true,"stage":stage,"artifact":artifact,"bytes":1}),
+            ),
+            ..Default::default()
+        };
+        let mut service = Service::default();
+        service.rpc(&host, "archive.start", extract()).unwrap();
+        assert_eq!(host.finish(&mut service), Err(UNKNOWN));
+        assert_eq!(host.count("sftp.stat"), 0);
+        assert_eq!(host.count("sftp.rename"), 0);
+        assert_eq!(host.count("archive.job.close"), 1);
     }
 }
 
 #[test]
 fn remote_failure_never_replays() {
-    for expected in [
-        Problem(400, "REMOTE_TOOLS_ARCHIVE_TOOL_MISSING"),
-        Problem(400, "REMOTE_TOOLS_ARCHIVE_PASSWORD_REQUIRED"),
-        Problem(400, "REMOTE_TOOLS_ARCHIVE_PASSWORD_INVALID"),
-        UNSAFE,
-        Problem(502, "REMOTE_TOOLS_ARCHIVE_FAILED"),
-        UNKNOWN,
+    for (upstream, expected) in [
+        (
+            "SSH_ARCHIVE_TOOL_MISSING",
+            Problem(400, "REMOTE_TOOLS_ARCHIVE_TOOL_MISSING"),
+        ),
+        (
+            "SSH_ARCHIVE_PASSWORD_REQUIRED",
+            Problem(400, "REMOTE_TOOLS_ARCHIVE_PASSWORD_REQUIRED"),
+        ),
+        (
+            "SSH_ARCHIVE_PASSWORD_INVALID",
+            Problem(400, "REMOTE_TOOLS_ARCHIVE_PASSWORD_INVALID"),
+        ),
+        ("SSH_ARCHIVE_UNSAFE", UNSAFE),
+        (
+            "SSH_ARCHIVE_FAILED",
+            Problem(502, "REMOTE_TOOLS_ARCHIVE_FAILED"),
+        ),
+        (UNKNOWN.1, UNKNOWN),
     ] {
         let host = Fixture {
-            issue: Some(expected.1),
+            issue: Some(upstream),
             ..Default::default()
         };
         let mut service = Service::default();
@@ -491,7 +551,7 @@ fn remote_failure_never_replays() {
         assert_eq!(host.count("archive.extract"), 1);
         assert_eq!(host.count("sftp.list"), 0);
         assert_eq!(
-            host.count("archive.cancel.close"),
+            host.count("archive.job.close"),
             usize::from(expected == UNKNOWN)
         );
         assert_eq!(result, Err(expected));
@@ -524,7 +584,7 @@ fn overwrite_existing_member_and_report_uncertain_mutation() {
             assert_eq!(result.unwrap()["currentFile"], "/dest/dir/a");
         }
         assert_eq!(host.count("sftp.rename"), 1);
-        assert!(host.count("archive.stage.close") > 0);
+        assert!(host.count("archive.job.close") > 0);
         assert_eq!(service.cleanup_unconfirmed, cleanup_failed);
     }
 }
@@ -561,10 +621,10 @@ fn cancellation_is_bound_to_the_handle_and_stop_releases_jobs() {
                 service.rpc(&host, "archive.close", job()).unwrap().1["state"],
                 "closed"
             );
-            assert_eq!(host.count("archive.cancel.close"), 3);
+            assert_eq!(host.count("archive.job.close"), 3);
         } else {
             assert_eq!(result["state"], "closed");
-            assert_eq!(host.count("archive.cancel.close"), 1);
+            assert_eq!(host.count("archive.job.close"), 1);
         }
         assert!(service.archives.is_empty());
         assert!(!service.cleanup_unconfirmed);
@@ -579,7 +639,7 @@ fn cancellation_is_bound_to_the_handle_and_stop_releases_jobs() {
             service.rpc(&host, "ssh.close", job()).unwrap();
         }
         assert!(service.archives.is_empty());
-        assert_eq!(host.count("archive.cancel.close"), 1);
+        assert_eq!(host.count("archive.job.close"), 1);
     }
 }
 
@@ -603,7 +663,7 @@ fn pending_cancel_preserves_cleanup_failure_and_lost_ready_uncertainty() {
         host.cleanup_failed = !lost_reply;
         assert_eq!(close(&mut service, &host)["state"], "unknown");
         assert!(service.archives.is_empty());
-        assert_eq!(host.count("archive.cancel.close"), 2);
+        assert_eq!(host.count("archive.job.close"), 2);
         assert_eq!(service.cleanup_unconfirmed, host.cleanup_failed);
         assert_eq!(host.count("archive.extract"), 1);
     }
@@ -620,7 +680,7 @@ fn cancellation_during_stage_cleanup_reports_actual_publication() {
             .insert("".into(), vec![entry("a", "file"), entry("b", "file")]);
         let mut service = Service::default();
         service.rpc(&host, "archive.start", extract()).unwrap();
-        while host.count("archive.stage.close") == 0 {
+        while host.count("archive.job.close") == 0 {
             let (_, data) = service.rpc(&host, "archive.poll", job()).unwrap();
             assert_eq!(data["state"], "running");
         }
@@ -635,7 +695,7 @@ fn cancellation_during_stage_cleanup_reports_actual_publication() {
         );
         assert_eq!(result["completedItems"], if late_conflict { 1 } else { 2 });
         assert_eq!(host.count("sftp.rename"), 2);
-        assert_eq!(host.count("archive.stage.close"), 2);
+        assert_eq!(host.count("archive.job.close"), 2);
         assert!(service.archives.is_empty());
     }
 }
@@ -654,7 +714,7 @@ fn reuse_requires_confirmed_archive_cleanup() {
         drop(service);
         dispatch(&host, "plugin.stop", json!({})).unwrap();
         assert_eq!(reset(), !pending && !failed);
-        assert_eq!(host.count("archive.cancel.close"), 1);
+        assert_eq!(host.count("archive.job.close"), 1);
         let state = SERVICE.lock().unwrap();
         assert!(state.samples.is_empty() && state.archives.is_empty());
     }
@@ -672,7 +732,7 @@ fn reuse_requires_confirmed_archive_cleanup() {
         drop(service);
         dispatch(&host, "plugin.stop", json!({})).unwrap();
         assert_eq!(reset(), !failed);
-        assert_eq!(host.count("archive.cancel.close"), 1);
+        assert_eq!(host.count("archive.job.close"), 1);
     }
     let host = Fixture::default();
     SERVICE
@@ -681,7 +741,7 @@ fn reuse_requires_confirmed_archive_cleanup() {
         .rpc(&host, "archive.start", extract())
         .unwrap();
     assert!(!reset(), "reset cannot cancel a job without host callbacks");
-    assert_eq!(host.count("archive.cancel.close"), 0);
+    assert_eq!(host.count("archive.job.close"), 0);
 
     let mut service = SERVICE.lock().unwrap();
     service.pending_samples.insert("fixture".into());

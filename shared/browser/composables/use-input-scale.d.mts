@@ -8,6 +8,8 @@ export interface InputScaleOptions {
 	step?: number;
 	precision?: number;
 	enabled?: () => boolean;
+	/** 嵌入视图需要在子节点消费 Ctrl+滚轮前拦截时显式启用。 */
+	capture?: boolean;
 	onChange?: (value: number) => void;
 }
 

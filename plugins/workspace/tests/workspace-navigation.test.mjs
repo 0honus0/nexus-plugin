@@ -85,8 +85,8 @@ test('editing a missing jump credential retries only the target, once after a sa
 	const { source, catalog, json } = setup(
 		t,
 		[
-			{ ...base, id: 'jump' },
-			{ ...base, id: 'target', credentialId: 'cred', route: { kind: 'jump', connectionIds: ['jump'] } },
+			{ ...base, id: 'jump', credentialTarget: 'jump' },
+			{ ...base, id: 'target', credentialTarget: 'jump' },
 		],
 		[{ id: 'cred', type: 'password' }],
 	);
@@ -96,7 +96,8 @@ test('editing a missing jump credential retries only the target, once after a sa
 	assert.equal(source.editing.value, undefined);
 	assert.equal(json.mock.callCount(), 0);
 	source.start('target');
-	const saved = { ...base, id: 'jump', credentialId: 'cred' };
+	const saved = { ...base, id: 'jump', credentialTarget: null };
+	catalog.value.connections[1].credentialTarget = null;
 	catalog.value.connections[0] = saved;
 	source.finishEditor(saved);
 	source.finishEditor(saved);
@@ -108,9 +109,8 @@ test('proxy with an invalid credential edits the target and disposal cancels the
 	const profile = {
 		type: 'ssh',
 		id: 'target',
-		credentialId: 'cred',
+		credentialTarget: 'target',
 		tags: [],
-		route: { kind: 'proxy', credentialId: 'cred' },
 	};
 	const { source, json, view } = setup(t, [profile], [{ id: 'cred', type: 'privateKey' }]);
 	source.start('target');
@@ -163,7 +163,7 @@ test('a file panel opens its owner only on first reveal and survives reactivatio
 	const { default: Pane } = await server.ssrLoadModule('/src/browser/WorkspaceFilePane.vue');
 	const { workspaceFileWindowKey } = await server.ssrLoadModule('/src/browser/workspace-file-window.ts');
 	const { panePresentationKey } = await server.ssrLoadModule('/src/browser/presentation/pane-presentation.ts');
-	const owner = shallowRef({ openSession: t.mock.fn() });
+	const owner = shallowRef({ openSession: t.mock.fn((_id, target) => target.endpoint.binding) });
 	const props = reactive({
 		ctx: { signal: new AbortController().signal },
 		active: false,
@@ -206,7 +206,7 @@ test('a file panel opens its owner only on first reveal and survives reactivatio
 	await nextTick();
 	assert.equal(owner.value.openSession.mock.callCount(), 1);
 	props.active = false;
-	owner.value = { openSession: t.mock.fn() };
+	owner.value = { openSession: t.mock.fn((_id, target) => target.endpoint.binding) };
 	await nextTick();
 	assert.equal(owner.value.openSession.mock.callCount(), 0);
 	props.active = true;
@@ -287,4 +287,25 @@ test('only a confirmed handoff can retire the stale tab when releasing it return
 		assert.equal(source.tabs.value.length, scenario === 'handoff' ? 0 : 1, scenario);
 		assert.equal(report.mock.callCount(), scenario === 'handoff' ? 0 : 1, scenario);
 	}
+});
+
+test('a failed dial uses only the workspace repair signal and the current connection projection', async (t) => {
+	const report = t.mock.fn();
+	const profile = { type: 'ssh', id: 'target', updatedAt: 1, tags: [], credentialTarget: null };
+	const { source, catalog, json } = setup(t, [profile, { ...profile, id: 'jump' }], [], report);
+	json.mock.mockImplementationOnce(async () => {
+		throw new PluginHttpError(409, 'CONNECTIONS_CREDENTIAL_REQUIRED');
+	});
+	source.start('target');
+	await Promise.resolve();
+	assert.equal(source.editing.value, undefined);
+	assert.equal(report.mock.callCount(), 1);
+	json.mock.mockImplementationOnce(async () => {
+		throw new PluginHttpError(409, 'WORKSPACE_CREDENTIAL_REQUIRED');
+	});
+	source.start('target');
+	catalog.value.connections[0].credentialTarget = 'jump';
+	await Promise.resolve();
+	assert.equal(source.editing.value.id, 'jump');
+	assert.equal(source.editing.value.target, 'target');
 });

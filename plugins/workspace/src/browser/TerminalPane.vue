@@ -1,5 +1,6 @@
 <script setup lang="ts">
 	import { onMounted, onScopeDispose, ref, watch, nextTick, computed, inject, useId } from 'vue';
+	import { terminalScreen } from './terminal/terminal-screen';
 	import { Terminal } from '@xterm/xterm';
 	import { FitAddon } from '@xterm/addon-fit';
 	import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -260,7 +261,7 @@
 		onFind: () => search.value?.open(true),
 
 		onLinkTap(point) {
-			const screen = terminal?.element?.querySelector('.xterm-screen');
+			const screen = terminalScreen(terminal);
 			if (!screen || !interactive.value) return false;
 			const box = screen.getBoundingClientRect();
 			if (point.x < box.left || point.x >= box.right || point.y < box.top || point.y >= box.bottom) return false;

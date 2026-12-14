@@ -57,7 +57,7 @@ test('configuration reads request a version; clear matches only the version show
 		/OIDC_CONFIGURATION_CHANGED/,
 	);
 	assert.deepEqual(calls, [
-		['GET', '/configuration?includeRevision=1'],
+		['GET', '/configuration'],
 		['DELETE', '/configuration?expectedRevision=9007199254740993'],
 	]);
 });

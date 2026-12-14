@@ -194,7 +194,7 @@
 			props.ctx.app.lifecycle.state.value.online &&
 			props.ctx.app.lifecycle.state.value.foreground &&
 			(suspended.value.some(({ terminal }) => terminal === 'running') ||
-				savedConnections.value.some(({ credentialId }) => !!credentialId)),
+				savedConnections.value.some(({ credentialTarget }) => !credentialTarget)),
 		(available, _, onCleanup) => {
 			if (!available) return;
 			if (typeof window.requestIdleCallback === 'function') {

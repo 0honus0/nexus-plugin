@@ -52,7 +52,7 @@ export const activate: PluginModuleApi['activate'] = async (context) => {
 		},
 	});
 
-	context.provide('connections', client);
+	context.provide('connections', client.service);
 	const application = {
 		id: 'main',
 

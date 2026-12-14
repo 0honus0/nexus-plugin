@@ -4,6 +4,6 @@ export function attachPluginStylesheet(scope, entryURL) {
 	const stylesheet = document.createElement('link');
 	stylesheet.rel = 'stylesheet';
 	stylesheet.href = new URL('index.css', entryURL).href;
-	document.head.append(stylesheet);
 	scope.onDispose(() => stylesheet.remove());
+	document.head.append(stylesheet);
 }

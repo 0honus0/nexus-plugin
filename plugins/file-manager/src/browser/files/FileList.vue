@@ -367,7 +367,9 @@
 						>
 					</button>
 				</div>
-				<UiEmptyState class="file-list-empty" v-if="emptyTitle && !busy" :title="emptyTitle" :icon="Folder" />
+				<UiEmptyState class="file-list-empty" v-if="emptyTitle && !busy" :title="emptyTitle">
+					<template #icon><Folder :size="18" /></template>
+				</UiEmptyState>
 			</div>
 		</UiContextMenu>
 		<div v-if="busy" class="workspace-file-loading" role="status" :aria-label="t('loadingFiles')">
@@ -660,11 +662,7 @@
 		height: 36px;
 		border-radius: 9px;
 	}
-	.file-list-empty :deep([data-ui-part='empty-state-icon'] > svg) {
-		width: 18px;
-		height: 18px;
-	}
-	.file-list-empty :deep(h3) {
+	.file-list-empty :deep([data-ui-part='empty-state-title']) {
 		font-size: 13px;
 	}
 </style>

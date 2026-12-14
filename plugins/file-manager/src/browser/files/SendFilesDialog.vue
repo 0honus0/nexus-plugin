@@ -521,7 +521,7 @@
 		gap: 9px;
 		margin-inline: var(--send-panel-padding);
 	}
-	.workspace-send-common :deep(label) {
+	.workspace-send-common :deep([data-ui-part='field-label']) {
 		font-size: 12px;
 		font-weight: 600;
 	}
@@ -672,7 +672,7 @@
 		align-items: center;
 		gap: 7px;
 	}
-	.workspace-send-method :deep(label) {
+	.workspace-send-method :deep([data-ui-part='field-label']) {
 		color: var(--ui-muted);
 		font-size: 12px;
 	}
@@ -692,8 +692,8 @@
 			grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
 			gap: 9px;
 		}
-		.workspace-send-tabs
-			:deep([data-ui-part='tabs-panels'][data-stable] > [data-ui-part='tabs-panel'][data-state]) {
+		.workspace-send-tabs[data-ui='tabs']
+			:deep([data-ui-part='tabs-panels'][data-stable] [data-ui-part='tabs-panel']) {
 			grid-area: auto;
 			visibility: visible;
 			pointer-events: auto;

@@ -6,11 +6,11 @@
 
 ## 嵌入文件面板
 
-新插件在清单声明对 `@nexus-terminal/file-manager` 的依赖，通过 `context.use` 取得 `files` 服务，在依赖作用域内调用 `files.bindWindow(view, scope)`。每个窗口绑定一次。调用 `openSession(ownerId, { connectionId, endpoint })` 后，给 `panel` 传入相同的 `ownerId` 和可见状态 `active`。关闭标签前用 `prepareClose` 核对草稿，确认关闭后调用 `closeSession`。
+新插件在清单声明对 `@nexus-terminal/file-manager` 的依赖，通过 `context.use` 取得 `files` 服务，在依赖作用域内调用 `files.bindWindow(view, scope)`。每个窗口绑定一次。调用 `openSession(ownerId, { connectionId, endpoint })` 后，给 `panel` 传入相同的 `ownerId` 和可见状态 `active`。此方法返回该标签首次固定的 `binding`，作用域失效时返回 `undefined`。面板重新挂载时，调用方据此检查是否仍可与终端同步目录。关闭标签前用 `prepareClose` 核对草稿，确认关闭后调用 `closeSession`。
 
 工作区传入该终端连接时的 `endpoint`。嵌入面板首次打开、重试或恢复丢失的文件会话都调用 `POST /terminal-sessions`，提交 `connectionId`、`endpoint` 和可选的跳板指纹。此入口不接受目标指纹替换。工作区和文件管理器必须成套更新，不按当前档案或旧入口兜底。独立窗口和明确指定的发送目标仍走 `POST /sessions`。浏览器在选定档案时记下版本，首次打开和逐次确认都提交同一 `expectedUpdatedAt`。连接管理在实际拨号所用的档案快照中核对该可选版本，变化时返回 409，文件管理器撤回过期的确认。请核对已更新的档案后重新选择。
 
-`binding` 是紧凑 JSON 数组 `[connectionId, host（ASCII 小写）, port, username, credentialId, credentialUpdatedAt, route, fingerprint]` 的 SHA-256 小写十六进制摘要，直接连接的路由为 `null`。这是来源一致性检查，不代替宿主授权。元数据比对通过后，由连接管理在拨号快照中通过 `expected.manual=false` 和 `previousFingerprint` 再校验。结果不匹配时关闭新句柄，不创建文件会话。连接或身份已变更时拒绝自动切换；原连接仍可使用，切换需显式新建终端。
+`binding` 由连接管理器在实际拨号时生成，调用方只核对相等性。恢复时提交 `expectedOrigin` 中的主机、端口、指纹和绑定标识，并固定 `manual: false`。连接管理器在启动任何跳板前核对目标和登录来源。文件管理器还会复核返回的 `origin`，若不一致则关闭新句柄。原连接仍可使用，切换需显式新建终端。来源校验不能代替宿主授权。
 
 `filesOnly` 选择独立文件布局，`sheet` 表示面板位于抽屉内。可选的 `scale` 与 `@scale` 同步缩放，`terminalDirectory` 提供目录读写。每个窗口只挂载一次 `transferCenter`，用 `narrow` 指定窄屏模式。组件参数和事件由[窗口服务契约](src/browser/file-manager-api.ts)声明，样式随文件管理器装载。新调用方只需在自己的插件中声明依赖和接入组件。
 
@@ -70,7 +70,7 @@ cargo test --locked --manifest-path plugins/file-manager/Cargo.toml
 cargo clippy --locked --all-targets --manifest-path plugins/file-manager/Cargo.toml -- -D warnings
 cargo test --manifest-path ../host/sdk/rust/Cargo.toml
 bash scripts/package-all.sh http://127.0.0.1:8765 "$PWD/dist/catalog"
-NEXUS_TEST_CATALOG="$PWD/dist/catalog/catalog.json" go -C ../host test -count=1 -run '^TestNative(FileManager|SFTP)$' ./cmd/nexus
+NEXUS_TEST_CATALOG="$PWD/dist/catalog/catalog.json" go -C ../host test -count=1 -run '^TestNative(FileManager|SFTP)$' ./tests/host
 ```
 
 集成测试使用临时宿主和本地测试服务。手动安装时可用 `python3 -m http.server 8765 --bind 127.0.0.1 --directory dist/catalog` 托管构建产物，在同机宿主市场添加 `http://127.0.0.1:8765/catalog.json`，按依赖计划安装。容器内的宿主需要使用可访问的仓库地址。插件与宿主共享进程权限，仅安装可信来源。
@@ -100,7 +100,7 @@ NEXUS_TEST_CATALOG="$PWD/dist/catalog/catalog.json" go -C ../host test -count=1 
 | DELETE            | `/transfers/history`                                                                           | 移除当前登录会话已结束的任务                                |
 | WebSocket         | `/file-session?sessionId=…`、`/transfers`                                                      | 持有文件会话、订阅传输状态快照及增量更新                    |
 
-偏好、收藏、路径历史通过宿主按插件 ID 隔离的 SQLite 存储保存。单次写请求含键名最多 1 MiB。收藏版本从 1 开始，修改时正文中的 `version` 必须是整数，删除时通过查询参数传入。修改或删除时若记录已移除或版本过期，返回 409 和 `WORKSPACE_CONFLICT`。任务和连接仅保存在内存中。文件会话从连接管理器同一次 `dial` 的结果中读取连接名称、服务器身份和路由，避免档案更新影响连接判断。收到建连结果时若请求已取消或连接信息不完整，立即释放返回的连接句柄。新建文件会话须在 10 秒内绑定 WebSocket，异常断开后可在 120 秒内重新绑定。正常关闭立即释放连接。插件停止时关闭持有的连接并清空内存状态。
+偏好、收藏、路径历史通过宿主按插件 ID 隔离的 SQLite 存储保存。单次写请求含键名最多 1 MiB。收藏版本从 1 开始，修改时正文中的 `version` 必须是整数，删除时通过查询参数传入。修改或删除时若记录已移除或版本过期，返回 409 和 `WORKSPACE_CONFLICT`。任务和连接仅保存在内存中。文件会话从连接管理器同一次 `dial` 取得名称、来源、服务器身份 `serverIdentity` 与直传许可 `allowDirectTransfer`。同机判定只比较服务器身份，直传选择只消费许可，文件管理器不解释路由或凭据内容。收到建连结果时若请求已取消或连接信息不完整，立即释放返回的连接句柄。新建文件会话须在 10 秒内绑定 WebSocket，异常断开后可在 120 秒内重新绑定。正常关闭立即释放连接。插件停止时关闭持有的连接并清空内存状态。
 
 停用时，`plugin.stop` 取消传输、关闭文件会话，释放下载票据和订阅，并断开 JSON 和 ZIP 编码队列，等待编码线程退出。宿主执行 `shutdown` 后，`reset` 不再调用宿主。若停用未完成、无法确认会话关闭结果、编码线程异常退出或无法独占状态表，则拒绝复用这份动态库。复用后新实例从空会话和空任务列表开始。
 
@@ -120,9 +120,10 @@ NEXUS_TEST_CATALOG="$PWD/dist/catalog/catalog.json" go -C ../host test -count=1 
 跨服务器直传要求源服务器能使用自身已配置的非交互式 SSH 公钥认证访问目标。文件管理器仅向远程工具传递已建立的连接句柄和必要的文件参数。不会把目标服务器的密码或私钥发送给源服务器。跨服务器传输的目标使用代理或跳板时直接走 SFTP。自动模式和指定优先方式下，只有在确认直传尚未派发且条件不满足时才回退 SFTP。已派发后失败、取消或结果不明均不自动改用其他方法重传。远程工具未能收到 SSH 的执行结果时，任务标为 `unknown` 并禁用重试。传输中心的 `method` 表示实际方法，`fallback` 表示已回退中转。
 
 - 流式文件按最多 256 KiB 分块。多文件下载逐项写入 ZIP，采用 Stored 模式。取消请求或停用插件时，先确认直传任务已交回暂存路径，再通过 `sftp.stage.close` 清理当前连接持有的暂存。已不存在的暂存视为清理完成。复制暂存清理失败时，只对已登记的目标用原句柄再确认一次。直传交接结果不明时不重发交接，未确认回收的实例禁止复用。上传暂存清理失败时，插件在下次定时回调或会话关闭时再清理一次，不重放写入。仍无法确认清理结果时，停用后不再复用该动态库映射。远端断开或宿主异常退出可能留下暂存文件。
-- 上传和复制使用目标目录下的独立暂存路径。SFTP 首块独占创建，续写时核对当前文件长度和写入偏移。整目录移动需要复制时，先按页记录源项，逐项核对暂存结果后整目录改名。删除前再次核对源和目标元数据，从子项开始非递归移除源文件。元数据检查无法提供原子快照。目录上传和多文件操作可能部分成功，取消或失败时不回滚已提交的文件。
+- 上传和复制通过 `sftp.stage.path` 取得候选路径，核对其属于指定目标目录并排除源或目标冲突。SFTP 首块独占创建，续写时核对当前文件长度和写入偏移。整目录移动需要复制时，先按页记录源项，逐项核对暂存结果后整目录改名。删除前再次核对源和目标元数据，从子项开始非递归移除源文件。元数据检查无法提供原子快照。目录上传和多文件操作可能部分成功，取消或失败时不回滚已提交的文件。
 - 目录上传按冲突处理后实际提交的清单记录。任务名称使用首个根项名称，`paths` 是远端根路径，`totalItems` 包含目录和文件。发起窗口的明细只统计提交的文件，不把跳过的文件计作已上传。
 - 用户主动取消上传时，浏览器会中断请求体并发送取消操作。若请求中断先被记录为失败，同一登录会话的取消操作会将此次中断确认为 `canceled`。仅网络中断不会自动视作用户取消；已完成、结果未知和正常请求中的长度错误也不会因此改写。
+- 后端将 SSH 与远端工具的明确错误映射到文件操作契约，只有明确的文件不存在才能视为目标空缺。任务错误以 `file-manager` 标记来源。结果未知的传输保持 `unknown`，禁止自动重试。
 - 远端归档由远程工具插件执行。文件管理器分批提交路径，定时读取进度。缺少工具返回 `REMOTE_TOOLS_ARCHIVE_TOOL_MISSING`，待手动安装后重试。压缩密码仅随当前任务传给远程工具，历史记录不含密码。
 - 取消归档后，若 `archive.close` 返回 `pending`，传输任务保持 `canceling`，后端用原任务 ID 定时查询关闭结果。此时停止提交路径和发布文件。清理确认后，`closed` 对应 `canceled`，`partial` 对应 `canceled` 且保留已处理的条目数 `completedItems`，已发布的文件不会回滚。若发布已全部完成且清理成功，任务为 `completed`。断线或无法确认清理结果时标记 `unknown`，请先核对远端文件。
 - 同一实例串行处理事件。长任务让出宿主调用后，后续定时回调继续推进。定时回调被取消后，本轮不再推进下一项任务，待恢复后继续处理队列。HTTP 上传期间可通过中止请求取消，其他操作及状态通知可能延后。

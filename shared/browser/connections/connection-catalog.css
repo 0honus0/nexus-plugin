@@ -82,21 +82,17 @@
 	color: var(--connection-tone);
 	background: color-mix(in srgb, var(--connection-tone) 9%, transparent);
 }
-.workspace-connection-card [data-ui-part='card-icon'] svg {
-	width: 16px;
-	height: 16px;
-}
 .workspace-home .workspace-connection-card :is([data-ui-part='card-body'], [data-ui-part='card-title-line']) {
 	display: contents;
 }
-.workspace-home .workspace-connection-card :is(strong, [data-ui-part='card-description']) {
+.workspace-home .workspace-connection-card :is([data-ui-part='card-title'], [data-ui-part='card-description']) {
 	display: block;
 	grid-column: 2;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-.workspace-connection-card strong {
+.workspace-connection-card [data-ui-part='card-title'] {
 	grid-row: 1;
 }
 .workspace-home .workspace-connection-card [data-ui-part='card-description'] {
@@ -325,7 +321,7 @@
 		--ui-dialog-footer-gap: 6px;
 	}
 
-	.workspace-create-dialog [data-ui-part='dialog-footer'] > [data-ui='button'] {
+	.workspace-create-dialog [data-ui-part='dialog-footer'] [data-ui='button'] {
 		--ui-button-padding-inline: 5px;
 		--ui-button-font-size: 12px;
 		white-space: normal;

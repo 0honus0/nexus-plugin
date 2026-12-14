@@ -28,7 +28,7 @@
 	const { t, n } = props.i18n;
 	const createLabel = computed(() => t(props.filesOnly ? 'quickConnect.title' : 'addConnection'));
 	const search = ref('');
-	const searchField = ref<HTMLElement>();
+	const searchField = ref<InstanceType<typeof UiInput>>();
 	const query = computed(() => search.value.trim().toLocaleLowerCase());
 	const loadingConnections = computed(
 		() =>
@@ -40,15 +40,15 @@
 
 	function clearSearch() {
 		search.value = '';
-		searchField.value?.querySelector('input')?.focus();
+		searchField.value?.focus({ preventScroll: true });
 	}
 
 	const displayHost = (host: string) => (host.includes(':') && !host.startsWith('[') ? `[${host}]` : host);
 
 	const address = (connection: Connection) => `${displayHost(connection.host)}:${connection.port}`;
 
-	function connectionWarning({ credentialId }: Connection): string | undefined {
-		if (!credentialId) return t('noCredential');
+	function connectionWarning({ credentialTarget }: Connection): string | undefined {
+		if (credentialTarget) return t('noCredential');
 	}
 
 	function isOpening(connection: Connection): boolean {
@@ -86,8 +86,9 @@
 	<div class="workspace-home" :data-loading="(loadingConnections && !connections.length) || undefined">
 		<div class="workspace-home-content">
 			<header v-if="connections.length" class="connection-directory-toolbar">
-				<div ref="searchField" class="connection-directory-search">
+				<div class="connection-directory-search">
 					<UiInput
+						ref="searchField"
 						v-model="search"
 						:placeholder="t('searchConnections')"
 						:aria-label="t('searchConnections')"
@@ -155,7 +156,7 @@
 							@select="isOpening(connection) ? emit('cancel') : emit('connect', connection.id)"
 						>
 							<template #icon>
-								<component :is="filesOnly ? FolderOpen : Server" :size="23" aria-hidden="true" />
+								<component :is="filesOnly ? FolderOpen : Server" :size="16" aria-hidden="true" />
 							</template>
 							<template #description>
 								<ConnectionEndpoint :host="displayHost(connection.host)" :port="connection.port" />

@@ -264,7 +264,7 @@ test('creating a terminal and confirming removal of a suspended session cannot h
 	};
 	const source = scope.run(() => useWorkspaceSessions({ ctx, view }));
 	source.connections.value = {
-		catalog: { value: { connections: [{ id: 'saved', type: 'ssh', credentialId: 'cred', tags: [] }] } },
+		catalog: { value: { connections: [{ id: 'saved', type: 'ssh', credentialTarget: null, tags: [] }] } },
 	};
 	state.updated({ items: [{ id: 'old', state: 'suspended', markedForSuspend: true, terminal: 'running' }] });
 	source.start('saved');

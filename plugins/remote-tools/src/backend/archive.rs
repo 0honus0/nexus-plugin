@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 
 const UNSAFE: Problem = Problem(400, "REMOTE_TOOLS_ARCHIVE_UNSAFE");
 const FAILED: Problem = Problem(502, "REMOTE_TOOLS_ARCHIVE_FAILED");
-const INVALID: Problem = Problem(400, "WORKSPACE_INVALID_REQUEST");
+const INVALID: Problem = Problem(400, "REMOTE_TOOLS_INVALID_REQUEST");
 const BAD_PASSWORD: Problem = Problem(400, "REMOTE_TOOLS_ARCHIVE_PASSWORD_INVALID");
-const EXISTS: Problem = Problem(409, "WORKSPACE_FILE_EXISTS");
-const MISSING: Problem = Problem(404, "WORKSPACE_FILE_NOT_FOUND");
+const EXISTS: Problem = Problem(409, "REMOTE_TOOLS_FILE_EXISTS");
+const MISSING: Problem = Problem(404, "REMOTE_TOOLS_FILE_NOT_FOUND");
 const UNKNOWN: Problem = Problem(409, "OPERATION_OUTCOME_UNKNOWN");
 
 fn call(host: &dyn Host, method: &str, args: Value) -> Result<Value, Problem> {
@@ -23,18 +23,16 @@ fn call(host: &dyn Host, method: &str, args: Value) -> Result<Value, Problem> {
         return Ok(body);
     }
     Err(match body["code"].as_str().unwrap_or("") {
-        "REMOTE_TOOLS_ARCHIVE_TOOL_MISSING" => Problem(400, "REMOTE_TOOLS_ARCHIVE_TOOL_MISSING"),
-        "REMOTE_TOOLS_ARCHIVE_PASSWORD_REQUIRED" => {
-            Problem(400, "REMOTE_TOOLS_ARCHIVE_PASSWORD_REQUIRED")
-        }
-        "WORKSPACE_PERMISSION_DENIED" => Problem(403, "WORKSPACE_PERMISSION_DENIED"),
-        "WORKSPACE_ATOMIC_SAVE_UNAVAILABLE" => Problem(501, "WORKSPACE_ATOMIC_SAVE_UNAVAILABLE"),
-        code if code == MISSING.1 => MISSING,
-        code if code == UNSAFE.1 => UNSAFE,
-        code if code == BAD_PASSWORD.1 => BAD_PASSWORD,
-        code if code == FAILED.1 => FAILED,
-        code if code == INVALID.1 => INVALID,
-        code if code == EXISTS.1 => EXISTS,
+        "SSH_ARCHIVE_TOOL_MISSING" => Problem(400, "REMOTE_TOOLS_ARCHIVE_TOOL_MISSING"),
+        "SSH_ARCHIVE_PASSWORD_REQUIRED" => Problem(400, "REMOTE_TOOLS_ARCHIVE_PASSWORD_REQUIRED"),
+        "SSH_PERMISSION_DENIED" => Problem(403, "REMOTE_TOOLS_PERMISSION_DENIED"),
+        "SSH_ATOMIC_SAVE_UNAVAILABLE" => Problem(501, "REMOTE_TOOLS_ATOMIC_SAVE_UNAVAILABLE"),
+        "SSH_FILE_NOT_FOUND" if status == 404 => MISSING,
+        "SSH_ARCHIVE_UNSAFE" => UNSAFE,
+        "SSH_ARCHIVE_PASSWORD_INVALID" => BAD_PASSWORD,
+        "SSH_ARCHIVE_FAILED" => FAILED,
+        "SSH_INVALID_OPTIONS" => INVALID,
+        "SSH_FILE_EXISTS" => EXISTS,
         _ => UNKNOWN,
     })
 }
@@ -109,7 +107,7 @@ enum Phase {
 pub(super) struct Task {
     handle: String,
     job: String,
-    format: String,
+    artifact: String,
     archive: String,
     destination: String,
     root: String,
@@ -250,7 +248,7 @@ impl Task {
         Ok(Self {
             handle: req.handle,
             job: nonempty(&result["job"]).ok_or(UNKNOWN)?.into(),
-            format: req.format,
+            artifact: String::new(),
             archive: req.archive,
             destination,
             root: root.into(),
@@ -324,20 +322,29 @@ impl Task {
             "archive.poll",
             json!({"handle":self.handle,"job":self.job}),
         )?;
-        self.bytes = self.bytes.max(result["bytes"].as_u64().unwrap_or_default());
-        if result["pending"] == true {
+        if result["job"] != self.job {
+            return Err(UNKNOWN);
+        }
+        self.bytes = self.bytes.max(result["bytes"].as_u64().ok_or(UNKNOWN)?);
+        if result["pending"] == true && result.get("executed").is_none() {
             return Ok(false);
         }
-        let stage = result["stage"].as_str().ok_or(UNKNOWN)?;
+        let stage = nonempty(&result["stage"]).ok_or(UNKNOWN)?;
+        let artifact = nonempty(&result["artifact"]).ok_or(UNKNOWN)?;
         if result["executed"] != true
+            || result.get("pending").is_some()
             || !absolute(stage)
+            || stage == "/"
             || parent(stage) != self.root
-            || !name(stage).starts_with(".nexus-")
             || stage == self.destination
             || stage == self.archive
+            || !absolute(artifact)
+            || parent(artifact) != stage
+            || artifact == self.archive
         {
             return Err(UNKNOWN);
         }
+        self.artifact = artifact.into();
         self.stage = stage.into();
         Ok(true)
     }
@@ -346,19 +353,11 @@ impl Task {
         // The publication result can be unknown even after SSH confirms
         // cleanup. Keep the latter independent until the task is discarded.
         self.cleanup_unconfirmed = true;
-        let result = if self.stage.is_empty() {
-            call(
-                host,
-                "archive.cancel.close",
-                json!({"handle":self.handle,"job":self.job}),
-            )?
-        } else {
-            call(
-                host,
-                "archive.stage.close",
-                json!({"handle":self.handle,"path":self.stage}),
-            )?
-        };
+        let result = call(
+            host,
+            "archive.job.close",
+            json!({"handle":self.handle,"job":self.job}),
+        )?;
         self.cleanup_unconfirmed = match result.get("pending") {
             Some(Value::Bool(pending)) => *pending,
             None if result.as_object().is_some_and(|body| body.is_empty()) => false,

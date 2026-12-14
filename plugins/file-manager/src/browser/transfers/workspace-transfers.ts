@@ -342,7 +342,7 @@ export class WorkspaceTransfers {
 	#finishUploadFailure(id: string, cause: unknown, signal: AbortSignal, submitted: boolean) {
 		const fallback =
 			submitted && cause instanceof TypeError ? 'WORKSPACE_TRANSFER_UNKNOWN' : 'WORKSPACE_OPERATION_FAILED';
-		const error = describeWorkspaceError(cause, 'upload', fallback);
+		const error = describeWorkspaceError(cause, 'upload', fallback, 'file-manager');
 		this.#settleUpload(id, {
 			state: signal.aborted ? 'canceled' : isUncertainTransferError(error.code) ? 'unknown' : 'failed',
 			error: signal.aborted ? undefined : error,

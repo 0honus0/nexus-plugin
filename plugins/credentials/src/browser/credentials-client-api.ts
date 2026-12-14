@@ -1,7 +1,7 @@
 import { CredentialCreateRequestSchema } from '../shared/credentials-http-types.js';
 import type { CredentialCreation } from './credential-creation.js';
 import { PluginHttpError, type PluginContextApi, type PluginViewApi } from 'nexus-terminal/browser';
-import { defineComponent, h, markRaw, readonly, ref, shallowRef, type PropType } from 'vue';
+import { computed, defineComponent, h, markRaw, readonly, ref, shallowRef, type PropType } from 'vue';
 import { z } from 'zod';
 import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
@@ -17,6 +17,7 @@ import {
 
 import { useCredentialPicker } from './use-credential-picker.js';
 import type {
+	Credential as CredentialSummary,
 	CredentialCreateOptions,
 	CredentialPickerProps,
 	CredentialPickerEvents,
@@ -30,7 +31,11 @@ function itemPath(id: string, expectedUpdatedAt?: number) {
 		: path + '?expectedUpdatedAt=' + encodeURIComponent(expectedUpdatedAt);
 }
 
-export class CredentialsClient implements CredentialsClientApi {
+function summarize({ id, name, type, username }: CredentialSummary): CredentialSummary {
+	return Object.freeze({ id, name, type, username });
+}
+
+export class CredentialsClient {
 	readonly #items = shallowRef<readonly Credential[]>([]);
 	readonly #loaded = ref(false);
 	readonly #requests = ref(0);
@@ -53,7 +58,7 @@ export class CredentialsClient implements CredentialsClientApi {
 		defineComponent<CredentialPickerProps, CredentialPickerEvents>(
 			(props, { emit }) => {
 				const picker = useCredentialPicker(props, this.items, this.#context.signal, (item) =>
-					emit('finish', item),
+					emit('finish', item && summarize(item)),
 				);
 				const dialog = shallowRef<(typeof import('./CredentialPicker.vue'))['default']>();
 				const { signal } = picker;
@@ -84,6 +89,14 @@ export class CredentialsClient implements CredentialsClientApi {
 			},
 		),
 	);
+
+	readonly service: CredentialsClientApi = {
+		items: computed(() => Object.freeze(this.#items.value.map(summarize))),
+		loaded: this.loaded,
+		refresh: this.refresh.bind(this),
+		picker: this.picker,
+		create: this.create.bind(this),
+	};
 
 	async refresh(signal?: AbortSignal): Promise<void> {
 		this.#context.signal.throwIfAborted();
@@ -177,7 +190,7 @@ export class CredentialsClient implements CredentialsClientApi {
 		return this.save(parsed.data, undefined, options?.view, {
 			signal: options?.signal,
 			silent: options?.silent,
-		});
+		}).then(summarize);
 	}
 
 	async #submitCreation(value: CredentialInput | CredentialPatch, creation: CredentialCreation, signal: AbortSignal) {

@@ -25,21 +25,28 @@ mod tests;
 #[cfg(test)]
 pub(crate) use tests::Cancellation;
 
-const INVALID: Problem = Problem(400, "WORKSPACE_INVALID_REQUEST");
-const NOT_FOUND: Problem = Problem(404, "WORKSPACE_FILE_NOT_FOUND");
-const EXISTS: Problem = Problem(409, "WORKSPACE_FILE_EXISTS");
-const DENIED: Problem = Problem(403, "WORKSPACE_PERMISSION_DENIED");
-const DISCONNECTED: Problem = Problem(409, "WORKSPACE_SESSION_DISCONNECTED");
-const SIZE_MISMATCH: Problem = Problem(409, "WORKSPACE_TRANSFER_SIZE_MISMATCH");
-const UNKNOWN: Problem = Problem(409, "WORKSPACE_TRANSFER_UNKNOWN");
-const FAILED: Problem = Problem(502, "WORKSPACE_OPERATION_FAILED");
+const INVALID: Problem = Problem(400, "SSH_INVALID_OPTIONS");
+const NOT_FOUND: Problem = Problem(404, "SSH_FILE_NOT_FOUND");
+const EXISTS: Problem = Problem(409, "SSH_FILE_EXISTS");
+const DENIED: Problem = Problem(403, "SSH_PERMISSION_DENIED");
+const DISCONNECTED: Problem = Problem(409, "SSH_CONNECTION_CLOSED");
+const SIZE_MISMATCH: Problem = Problem(409, "SSH_TRANSFER_SIZE_MISMATCH");
+const UNKNOWN: Problem = Problem(409, "OPERATION_OUTCOME_UNKNOWN");
+const FAILED: Problem = Problem(502, "SSH_FILE_OPERATION_FAILED");
 const CHANNEL: Problem = Problem(502, "SSH_CHANNEL_FAILED");
 const CHUNK: usize = 512 << 10;
 const IDLE: Duration = Duration::from_secs(15);
 
 type FileResult<T> = Result<T, Problem>;
 
-pub(crate) fn stage_name(path: &str, prefix: &str) -> bool {
+const COPY_PREFIX: &str = ".nexus-copy-";
+const UPLOAD_PREFIX: &str = ".nexus-upload-";
+
+pub(crate) fn copy_stage(path: &str) -> bool {
+    stage_name(path, COPY_PREFIX)
+}
+
+fn stage_name(path: &str, prefix: &str) -> bool {
     let Some(uuid) = path.rsplit('/').next().and_then(|s| s.strip_prefix(prefix)) else {
         return false;
     };
@@ -51,6 +58,25 @@ pub(crate) fn stage_name(path: &str, prefix: &str) -> bool {
                 b.is_ascii_hexdigit()
             }
         })
+}
+
+// A candidate name grants no ownership. Only an exclusive create or a
+// completed direct transfer can register the path on this connection.
+fn stage_path(input: &Value, uuid: &str) -> FileResult<String> {
+    let dir = input["path"].as_str().ok_or(INVALID)?;
+    if input.as_object().is_none_or(|v| v.len() != 3)
+        || input["handle"].as_str().is_none_or(str::is_empty)
+        || !(dir == "/" || mutable_path(dir))
+    {
+        return Err(INVALID);
+    }
+    let prefix = match input["kind"].as_str() {
+        Some("copy") => COPY_PREFIX,
+        Some("upload") => UPLOAD_PREFIX,
+        _ => return Err(INVALID),
+    };
+    let path = join(dir, &format!("{prefix}{uuid}"))?;
+    stage_name(&path, prefix).then_some(path).ok_or(INVALID)
 }
 
 #[derive(Default)]
@@ -77,11 +103,15 @@ impl Files {
             self.close().await;
             return Ok((200, json!({})));
         }
-        let request = Request::parse_rpc(method, input)?;
         if host.cancelled() {
             return Err(Problem(409, "SSH_OPERATION_CANCELLED"));
         }
 
+        if method == "sftp.stage.path" {
+            let path = stage_path(&input, &host.uuid()?)?;
+            return Ok((200, json!({"path":path})));
+        }
+        let request = Request::parse_rpc(method, input)?;
         // A canceled call must never leave a partially consumed reply in the
         // cached file channel. The other channels on this SSH client stay live.
         let fs = match self.session.take() {
@@ -249,8 +279,8 @@ impl Request {
         let request = Self::parse(input)?;
         if request.stage || method == "sftp.stage.close" {
             let path = &request.path;
-            let copy = stage_name(path, ".nexus-copy-");
-            let upload = stage_name(path, ".nexus-upload-");
+            let copy = copy_stage(path);
+            let upload = stage_name(path, UPLOAD_PREFIX);
             if !mutable_path(path)
                 || !(copy || upload)
                 || !match method {
@@ -460,7 +490,7 @@ pub(crate) async fn chmod(fs: &SftpSession, path: &str, mode: u32) -> FileResult
 async fn rename(fs: &SftpSession, from: &str, to: &str, overwrite: bool) -> FileResult<()> {
     if overwrite {
         if !fs.posix_rename(from, to).await.map_err(file_error)? {
-            return Err(Problem(501, "WORKSPACE_ATOMIC_SAVE_UNAVAILABLE"));
+            return Err(Problem(501, "SSH_ATOMIC_SAVE_UNAVAILABLE"));
         }
     } else if let Err(error) = fs.rename(from, to).await {
         // SFTP v3 reports EXDEV as a generic server failure. Only a definite
@@ -470,7 +500,7 @@ async fn rename(fs: &SftpSession, from: &str, to: &str, overwrite: bool) -> File
             return match fs.symlink_metadata(to).await {
                 Ok(_) => Err(EXISTS),
                 Err(Error::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
-                    Err(Problem(501, "WORKSPACE_ATOMIC_SAVE_UNAVAILABLE"))
+                    Err(Problem(501, "SSH_ATOMIC_SAVE_UNAVAILABLE"))
                 }
                 Err(_) => Err(UNKNOWN),
             };

@@ -139,25 +139,31 @@ fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
 }
 
 fn rpc(host: &dyn Host, method: &str, input: Value) -> Result<Value, Problem> {
-    let mut db = Database::load(host)?;
-    let read_id = if method == "get" {
-        input["id"].as_str()
-    } else {
-        None
-    };
-    db.ensure_ready(host, read_id)?;
-    match method {
-        "list" => Ok(reply((200, json!(db.catalog)))),
-        "get" | "dial" => {
-            let id = input["id"].as_str().filter(|id| valid_id(id)).ok_or(BAD)?;
-            let i = db.find(id)?;
-            if method == "get" {
-                return Ok(reply((200, json!(db.catalog.connections[i]))));
-            }
-            db.dial_saved(host, i, input)
-        }
-        _ => Err(NOT_FOUND),
+    if !matches!(method, "get" | "dial") {
+        return Err(NOT_FOUND);
     }
+    let id = input["id"].as_str().filter(|id| valid_id(id)).ok_or(BAD)?;
+    if method == "get" && input.as_object().is_none_or(|fields| fields.len() != 1) {
+        return Err(BAD);
+    }
+    let mut db = Database::load(host)?;
+    db.ensure_ready(host, (method == "get").then_some(id))?;
+    let i = db.find(id)?;
+    if method == "dial" {
+        return db.dial_saved(host, i, input);
+    }
+    // The native desktop consumer only needs a version and the
+    // selected endpoint. SSH has its own dial operation.
+    let saved = &db.catalog.connections[i];
+    let p = &saved.profile;
+    let mut result = json!({"id":id,"type":p.kind,"revision":saved.updated_at});
+    if matches!(p.kind, model::Kind::Rdp | model::Kind::Vnc) {
+        result["host"] = json!(p.host);
+        result["port"] = json!(p.port);
+        result["domain"] = json!(p.domain);
+        result["credentialId"] = json!(p.credential_id);
+    }
+    Ok(reply((200, result)))
 }
 
 #[cfg(test)]

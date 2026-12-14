@@ -1,7 +1,7 @@
 import { Palette } from '@lucide/vue';
 import { useStorage, useStyleTag } from '@vueuse/core';
 import type { PluginModuleApi, PluginWindowProps } from 'nexus-terminal/browser';
-import { defineComponent, h, watchEffect } from 'vue';
+import { computed, defineComponent, h } from 'vue';
 import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
 import { notices, themeMessages } from './messages.js';
 import ThemeApp from './ThemeApp.vue';
@@ -20,10 +20,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			context.app.log.report({ level: 'warn', code: 'THEME_STORAGE_FAILED', userVisible: true });
 		},
 	});
-	const style = useStyleTag('');
-	watchEffect(() => {
-		style.css.value = profileStyles(profiles.value);
-	});
+	useStyleTag(computed(() => profileStyles(profiles.value)));
 
 	const component = defineComponent({
 		props: ['context', 'view'],

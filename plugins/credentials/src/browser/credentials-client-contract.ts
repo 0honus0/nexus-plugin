@@ -1,8 +1,10 @@
 import type { PluginViewApi } from 'nexus-terminal/browser';
 import type { DefineSetupFnComponent, Ref } from 'vue';
-import type { Credential, CredentialInput } from '../shared/credentials-types.js';
+import type { Credential as CredentialRecord, CredentialInput } from '../shared/credentials-types.js';
 
-export type { Credential, CredentialInput, CredentialPatch } from '../shared/credentials-types.js';
+export type { CredentialInput } from '../shared/credentials-types.js';
+
+export type Credential = Readonly<Pick<CredentialRecord, 'id' | 'name' | 'username' | 'type'>>;
 
 export interface CredentialCreateOptions {
 	readonly view?: PluginViewApi;

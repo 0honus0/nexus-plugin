@@ -49,8 +49,8 @@ export interface FileManagerWindowApi {
 	hasPendingOperations(ownerId?: string): boolean;
 	/** Focus an unsaved document and veto release, or hold editing while the close is pending. */
 	prepareClose(ownerId: string, attempt: AbortSignal): boolean;
-	/** Embedded file panes are pinned to the actual session, not its editable profile. */
-	openSession(ownerId: string, target: TerminalFileTarget): void;
+	/** Return the binding pinned on first open, including on remount. An inactive scope has no binding. */
+	openSession(ownerId: string, target: TerminalFileTarget): string | undefined;
 	closeSession(ownerId: string): Promise<void>;
 }
 

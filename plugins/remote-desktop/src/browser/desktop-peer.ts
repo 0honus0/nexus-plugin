@@ -43,7 +43,6 @@ export interface RemoteDesktopPeer {
 
 export interface NativeRemoteDesktopPeer extends RemoteDesktopPeer {
 	connect(session: RemoteDesktopSession, display: RemoteDesktopDisplay): void;
-	setTextInputActive(active: boolean): void;
 }
 
 export interface RemoteDesktopClipboardFile {

@@ -1,3 +1,4 @@
+mod identity;
 use crate::{
     call,
     model::{valid_id, within, Connection, Kind, Profile, Route},
@@ -5,6 +6,7 @@ use crate::{
     storage::Database,
     BAD, CREDENTIALS, FAILED, SSH,
 };
+use identity::{route_identity, valid_digest, Expected};
 use nexus_plugin::{Host, Problem};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,19 +27,38 @@ fn fingerprint(value: &str) -> bool {
     })
 }
 
-fn issue_code(code: &str) -> &str {
-    match code.split_once('_') {
-        Some(("SSH" | "CONNECTIONS" | "CREDENTIALS", rest))
-            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') =>
-        {
-            code
-        }
-        _ => "CONNECTIONS_DIAL_FAILED",
-    }
-}
-
 fn issue(code: &str, stage: &str, id: &str, host: &str, port: u16) -> Value {
-    let mut out = json!({"code":issue_code(code),"stage":stage,"host":host,"port":port});
+    let (source, reason) = match code {
+        "SSH_CHANNEL_FAILED"
+        | "SSH_CONNECTION_CLOSED"
+        | "SSH_CONNECTION_FAILED"
+        | "SSH_CONNECTION_REFUSED"
+        | "SSH_CONNECTION_RESET"
+        | "SSH_CONNECTION_TIMEOUT"
+        | "SSH_HANDSHAKE_TIMEOUT"
+        | "SSH_HOST_LOOKUP_FAILED"
+        | "SSH_HOST_UNREACHABLE" => ("ssh", "transient"),
+        "SSH_AUTHENTICATION_FAILED" | "SSH_PRIVATE_KEY_REQUIRED" | "SSH_PRIVATE_KEY_INVALID" => {
+            ("ssh", "credential")
+        }
+        "SSH_HOST_KEY_REJECTED" => ("ssh", "hostKey"),
+        "SSH_OPERATION_CANCELLED" => ("ssh", "cancelled"),
+        "SSH_ALGORITHM_MISMATCH" | "SSH_INVALID_OPTIONS" => ("ssh", "failure"),
+        "CREDENTIALS_NOT_FOUND" => ("credentials", "credential"),
+        "CREDENTIALS_OPERATION_FAILED" => ("credentials", "failure"),
+        "CONNECTIONS_CREDENTIAL_REQUIRED"
+        | "CONNECTIONS_PROXY_CREDENTIAL_INVALID"
+        | CREDENTIAL_CHANGED => ("connections", "credential"),
+        "CONNECTIONS_TARGET_HOST_KEY_CONFIRM"
+        | "CONNECTIONS_TARGET_HOST_KEY_CHANGED"
+        | "CONNECTIONS_JUMP_HOST_KEY_CONFIRM"
+        | "CONNECTIONS_JUMP_HOST_KEY_CHANGED" => ("connections", "hostKey"),
+        "CONNECTIONS_PROXY_FAILED" => ("connections", "transient"),
+        "CONNECTIONS_OPERATION_CANCELLED" => ("connections", "cancelled"),
+        _ => ("connections", "failure"),
+    };
+    let mut out =
+        json!({"code":code,"source":source,"reason":reason,"stage":stage,"host":host,"port":port});
     if !id.is_empty() {
         out["connectionId"] = json!(id)
     }
@@ -46,46 +67,6 @@ fn issue(code: &str, stage: &str, id: &str, host: &str, port: u16) -> Value {
 
 const TARGET_CHANGED: &str = "CONNECTIONS_TARGET_CHANGED";
 const CREDENTIAL_CHANGED: &str = "CONNECTIONS_CREDENTIAL_CHANGED";
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Expected {
-    host: String,
-    port: u16,
-    route: Value,
-    username: String,
-    credential_id: String,
-    credential_updated_at: i64,
-    manual: bool,
-}
-
-impl Expected {
-    fn matches_metadata(&self, metadata: &Value) -> bool {
-        metadata["updatedAt"] == self.credential_updated_at && metadata["username"] == self.username
-    }
-
-    fn check(&self, host: &dyn Host, profile: &Profile) -> Result<(), &'static str> {
-        if !self.host.eq_ignore_ascii_case(&profile.host)
-            || self.port != profile.port
-            || !self.manual && self.route != json!(profile.route)
-        {
-            return Err(TARGET_CHANGED);
-        }
-        if self.manual {
-            return Ok(());
-        }
-        if profile.credential_id.as_deref() != Some(self.credential_id.as_str())
-            || !profile.username.is_empty() && profile.username != self.username
-        {
-            return Err(CREDENTIAL_CHANGED);
-        }
-        let (status, metadata) = call(host, CREDENTIALS, "get", json!({"id":self.credential_id}));
-        if status != 200 || !self.matches_metadata(&metadata) {
-            return Err(CREDENTIAL_CHANGED);
-        }
-        Ok(())
-    }
-}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -98,12 +79,11 @@ struct Terminal {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Options {
-    expected: Option<Expected>,
+    expected_origin: Option<Expected>,
+    expected_route: Option<String>,
     terminal: Option<Terminal>,
     #[serde(default)]
     host_key_fingerprint: String,
-    #[serde(default)]
-    previous_fingerprint: String,
     #[serde(default)]
     jump_host_fingerprints: BTreeMap<String, String>,
     #[serde(skip)]
@@ -125,18 +105,16 @@ impl Options {
         }) {
             return Err(BAD);
         }
-        if self.expected.as_ref().is_some_and(|e| {
-            e.host.is_empty()
-                || !within(&e.host, 253)
-                || e.port == 0
-                || e.username.is_empty()
-                || !within(&e.username, 120)
-                || !valid_id(&e.credential_id)
-                || e.credential_updated_at < 0
-                || !e.route.is_null() && !e.route.is_object()
-        }) || [&self.host_key_fingerprint, &self.previous_fingerprint]
-            .iter()
-            .any(|s| !s.is_empty() && !fingerprint(s))
+        if self.expected_origin.as_ref().is_some_and(|e| {
+            !e.valid()
+                || (!e.manual
+                    && !self.host_key_fingerprint.is_empty()
+                    && self.host_key_fingerprint != e.fingerprint)
+        }) || self
+            .expected_route
+            .as_ref()
+            .is_some_and(|value| self.expected_origin.is_none() || !valid_digest(value))
+            || (!self.host_key_fingerprint.is_empty() && !fingerprint(&self.host_key_fingerprint))
             || self
                 .jump_host_fingerprints
                 .iter()
@@ -267,7 +245,13 @@ fn ssh_failure(c: &Connection, stage: &str, expected: &str, body: &Value) -> Val
             return issue("CONNECTIONS_PROXY_FAILED", "proxy", "", address, *port);
         }
     }
-    issue(code, stage, &c.id, &p.host, p.port)
+    // Unknown provider codes are not a public connection error contract.
+    let problem = issue(code, stage, &c.id, &p.host, p.port);
+    if problem["source"] == "ssh" {
+        problem
+    } else {
+        issue("CONNECTIONS_DIAL_FAILED", stage, &c.id, &p.host, p.port)
+    }
 }
 
 impl Database {
@@ -277,9 +261,10 @@ impl Database {
         i: usize,
         mut input: Value,
     ) -> Result<Value, Problem> {
-        if ["terminal", "expected"]
+        if ["terminal", "expectedOrigin"]
             .iter()
             .any(|field| input.get(*field).is_some_and(|value| !value.is_object()))
+            || input.get("expectedRoute").is_some_and(|v| !v.is_string())
         {
             return Err(BAD);
         }
@@ -370,8 +355,10 @@ impl Database {
         if host.cancelled() {
             return fail("SSH_OPERATION_CANCELLED", "target");
         }
-        if let Some(expected) = &opts.expected {
-            if let Err(code) = expected.check(host, p) {
+        let route = route_identity(self, &target)?;
+        if let Some(expected) = &opts.expected_origin {
+            if let Err(code) = expected.check(host, &target, &route, opts.expected_route.as_deref())
+            {
                 return fail(code, "target");
             }
         }
@@ -412,8 +399,8 @@ impl Database {
             && !saved.is_some_and(|s| s.profile.host == p.host && s.profile.port == p.port)
         {
             String::new()
-        } else if !opts.previous_fingerprint.is_empty() {
-            opts.previous_fingerprint
+        } else if let Some(previous) = &opts.expected_origin {
+            previous.fingerprint.clone()
         } else {
             pin.cloned().unwrap_or_default()
         };
@@ -432,7 +419,8 @@ impl Database {
             index: 0,
             test,
             terminal: opts.terminal,
-            previous: opts.expected.filter(|e| !e.manual),
+            previous: opts.expected_origin.filter(|e| !e.manual),
+            route,
             transient: opts.credential,
             identity: None,
         };
@@ -455,7 +443,12 @@ fn finish(test: Option<Instant>, response: (u16, Value)) -> Value {
     let result = if response.0 == 200 {
         json!({"ok":true,"durationMs":start.elapsed().as_millis()})
     } else {
-        json!({"ok":false,"issue":response.1})
+        let mut problem = response.1;
+        if let Some(fields) = problem.as_object_mut() {
+            fields.remove("source");
+            fields.remove("reason");
+        }
+        json!({"ok":false,"issue":problem})
     };
     reply((200, json!({"result":result})))
 }
@@ -556,6 +549,7 @@ struct Dial {
     test: Option<Instant>,
     terminal: Option<Terminal>,
     previous: Option<Expected>,
+    route: String,
     transient: Option<Value>,
     identity: Option<(String, i64)>,
 }
@@ -632,7 +626,7 @@ impl Dial {
             if self
                 .previous
                 .as_ref()
-                .is_some_and(|old| !old.matches_metadata(&auth))
+                .is_some_and(|old| !old.matches_metadata(&hop.connection, &self.route, &auth))
             {
                 return self.failure(CREDENTIAL_CHANGED);
             }
@@ -729,17 +723,14 @@ impl Dial {
                 return self.failure("SSH_OPERATION_CANCELLED");
             }
             if status != 200
+                || metadata["id"] != *id
                 || metadata["updatedAt"] != *stamp
                 || metadata["username"] != *name
                 || current["username"] != *name
             {
                 return self.failure(CREDENTIAL_CHANGED);
             }
-            output = json!({
-                "connectionId":target.id,"name":p.name,"route":p.route,
-                "username":name,"fingerprint":observed,
-                "credentialId":id,"credentialUpdatedAt":stamp,"host":p.host,"port":p.port
-            });
+            output = identity::result(target, &self.route, observed, name, *stamp);
             if self.terminal.is_some() {
                 let Some(shell) = current["shell"].as_str().filter(|s| !s.is_empty()) else {
                     return self.failure("SSH_CHANNEL_FAILED");

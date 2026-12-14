@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium, expect } from '@playwright/test';
+import { applicationButton } from '../../../scripts/browser-fixtures.mjs';
 import { verifyConnectionActions, verifyProxyPicker } from '../../connections/tests/browser.mjs';
 import { GoHost } from '../../../../host/tests/fixtures/go-host.ts';
 
@@ -47,7 +48,7 @@ try {
 	// The peer echoes PTY bytes and serves an in-memory SFTP filesystem.
 	const binary = join(directory, 'peer');
 	execFileSync('go', ['build', '-mod=readonly', '-o', binary, './server'], {
-		cwd: new URL('../../../../host/cmd/nexus/testdata/ssh/', import.meta.url),
+		cwd: new URL('../../../../host/tests/host/testdata/ssh/', import.meta.url),
 	});
 	peer = spawn(binary, [], { stdio: ['ignore', 'pipe', 'inherit'] });
 	const lines = createInterface({ input: peer.stdout });
@@ -129,7 +130,7 @@ try {
 
 	async function open(title) {
 		await page.goto('/');
-		await page.locator('.desktop-cover:not([aria-busy="true"])').filter({ hasText: title }).first().click();
+		await applicationButton(page, title).click();
 		await verifyConnectionLabels(page);
 		await page.getByText('Local Fixture', { exact: true }).first().click();
 	}
@@ -260,7 +261,7 @@ try {
 		await expect(current.locator('.xterm-rows')).toContainText('ThirdTab');
 		await region.getByRole('button', { name: 'Minimize', exact: true }).click();
 		await expect(region).toBeHidden();
-		await page.getByRole('button', { name: 'Remote Terminal', exact: true }).first().click();
+		await applicationButton(page, 'Remote Terminal').click();
 		await expect(current.locator('.xterm-rows')).toContainText('ThirdTab');
 		await region.getByRole('button', { name: 'Close application', exact: true }).click();
 		await expect(region).toHaveCount(0);
@@ -276,7 +277,7 @@ try {
 			await expect(editor).toContainText(text, { timeout: 15_000 });
 		}
 
-		await page.locator('.desktop-cover').filter({ hasText: 'File Manager' }).first().click();
+		await applicationButton(page, 'File Manager').click();
 		await page.getByText('Without key', { exact: true }).first().click();
 		await expect(edit).toBeVisible();
 		await expect(page.locator('.application-window:visible')).toHaveCount(1);
@@ -356,7 +357,7 @@ try {
 		await mobile.goto('/');
 		await expect(mobile.locator('html')).toHaveAttribute('data-ui-mode', 'dark');
 		await expect(mobile.locator('.dock-region')).toBeAttached();
-		await mobile.getByRole('button', { name: 'Remote Terminal', exact: true }).first().tap();
+		await applicationButton(mobile, 'Remote Terminal').tap();
 		await verifyConnectionLabels(mobile);
 		await mobile.getByText('Local Fixture', { exact: true }).first().tap();
 		const screen = mobile.locator('.xterm-screen:visible');
@@ -531,7 +532,7 @@ try {
 		await expect(files.getByText('readme.txt', { exact: true })).toBeVisible();
 		await files.getByRole('button', { name: 'Close', exact: true }).first().tap();
 		await title.getByRole('button', { name: 'Minimize', exact: true }).tap();
-		await mobile.getByRole('button', { name: 'Remote Terminal', exact: true }).first().tap();
+		await applicationButton(mobile, 'Remote Terminal').tap();
 		await expect(output).toContainText('Touch123');
 		assert.equal(fileCalls.filter((k) => k === 'directory').length, loads);
 		assert.ok(!sent.join('').includes('NotForTheShell'));
@@ -592,7 +593,7 @@ try {
 
 				for (const app of ['Remote Terminal', 'File Manager']) {
 					await view.goto('/');
-					await select(view.locator('.desktop-cover').filter({ hasText: app }).first());
+					await select(applicationButton(view, app));
 					const search = view.locator('.connection-directory-search input');
 					const target = view.getByRole('button', { name: /^Waiting for SSH ·/ });
 					const cancel = view.getByRole('button', { name: /^Cancel · Waiting for SSH ·/ });
@@ -655,11 +656,7 @@ try {
 			await button(page, 'Close tab ' + title).click();
 			await expect(button(page, resumed)).toBeVisible();
 			await rival.goto('/');
-			await rival
-				.locator('.desktop-cover:not([aria-busy="true"])')
-				.filter({ hasText: 'Remote Terminal' })
-				.first()
-				.click();
+			await applicationButton(rival, 'Remote Terminal').click();
 			// Both views start from the same suspended row. Hold only the second
 			// handshake until the first window has been accepted by the real host.
 			let held;

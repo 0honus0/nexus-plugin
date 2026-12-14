@@ -105,6 +105,7 @@ beforeEach((t) => {
 
 				canOpenHistory: () => buffer.viewportY === 0,
 
+				resize: t.mock.fn(),
 				onHistory: history,
 				onFind: find,
 				onLinkTap: link,
@@ -397,4 +398,25 @@ test('disconnected text and composition cannot focus, paste, or invoke terminal 
 	assert.equal(navigator.clipboard.readText.mock.callCount(), 0);
 	connected.value = true;
 	assert.equal(terminal.textarea.disabled, false);
+});
+
+test('Ctrl+wheel scales the active terminal without pulling history or carrying steps across tabs', () => {
+	terminal.buffer.active.viewportY = 0;
+	const current = controls.size.value;
+	const data = { ctrlKey: true, deltaY: -40 };
+	assert.equal(fire(root, 'wheel', data), false);
+	active.value = false;
+	active.value = true;
+	assert.equal(fire(root, 'wheel', data), false);
+	assert.equal(controls.size.value, current);
+	assert.equal(fire(root, 'wheel', data), false);
+	assert.equal(controls.size.value, current + 1);
+	assert.equal(history.mock.callCount(), 0);
+});
+
+test('when xterm has no measurable screen a swipe cannot guess cell locations', () => {
+	root.querySelector = () => null;
+	swipe(160, 80);
+	assert.equal(terminal.buffer.active.viewportY, 20);
+	assert.equal(terminal.focus.mock.callCount(), 0);
 });

@@ -11,6 +11,7 @@ use std::{
 
 const CONNECTION: &str = "c08b50d8-0896-443d-bad3-d54540bf4dbd";
 const PIN: &str = "SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const BINDING: &str = "4a994142308fbbef1d2d32fd68fe56b708d49586763b1fde38e2aacaf15e5fae";
 const CREDENTIAL: &str = "528d8b3f-5e61-4c4a-939a-ea7241085195";
 #[derive(Default)]
 pub(crate) struct Fixture {
@@ -25,6 +26,8 @@ pub(crate) struct Fixture {
     cancel_on_write: Cell<bool>,
     dial_mode: Cell<&'static str>,
     stage_closes: Cell<u32>,
+    candidate: Cell<Option<&'static str>>,
+    stat_revision: Cell<u32>,
     stage_close_failures: Cell<u8>,
     links: RefCell<BTreeMap<String, String>>,
     archive_mode: Cell<&'static str>,
@@ -79,29 +82,20 @@ impl Host for Fixture {
         let path = args["path"].as_str().unwrap_or_default();
         let key = format!("{}{path}", args["handle"].as_str().unwrap_or_default());
         let mut files = self.files.borrow_mut();
-        let missing = || reply(404, json!({"code":"WORKSPACE_FILE_NOT_FOUND"}));
-        let out = match method {
-            "get" if v["pluginId"] == "@nexus-terminal/connections" => {
+        let missing = || reply(404, json!({"code":"SSH_FILE_NOT_FOUND"}));
+        let mut out = match method {
+            "dial" if !args["expectedOrigin"].is_null() => {
                 assert_eq!(args["id"], CONNECTION);
-                let mode = self.dial_mode.get();
-                json!({"id":CONNECTION,"type":"ssh","host":"example","port":if mode=="port" {23}else{22},
-                "credentialId":CREDENTIAL, "username":"",
-                "route":if mode=="route"{json!({"kind":"jump","connectionIds":[CONNECTION]})}else{Value::Null}})
-            }
-            "get" if v["pluginId"] == "@nexus-terminal/credentials" => {
-                assert_eq!(args["id"], CREDENTIAL);
-                json!({"id":CREDENTIAL,"username":if self.dial_mode.get()=="other-login" {"another"} else {"hidden"},"updatedAt":if self.dial_mode.get()=="rotated"{13}else{12}})
-            }
-            "dial" if !args["expected"].is_null() => {
-                self.terminal_dials.set(self.terminal_dials.get() + 1);
-                assert_eq!(args["previousFingerprint"], PIN);
                 assert!(args.get("hostKeyFingerprint").is_none());
                 assert_eq!(
-                    args["expected"],
-                    json!({"manual":false,"host":"example","port":22,"route":null,
-                 "credentialId":CREDENTIAL,"credentialUpdatedAt":12,"username":"hidden"})
+                    args["expectedOrigin"],
+                    json!({"host":"example","port":22,"fingerprint":PIN,"binding":BINDING,"manual":false})
                 );
                 let mode = self.dial_mode.get();
+                if matches!(mode, "port" | "rotated" | "route" | "other-login") {
+                    return Ok(reply(409, json!({"code":"CONNECTIONS_TARGET_CHANGED"})));
+                }
+                self.terminal_dials.set(self.terminal_dials.get() + 1);
                 if mode == "dispatched" {
                     return Ok(reply(409, json!({"code":"CONNECTIONS_TARGET_CHANGED"})));
                 }
@@ -111,9 +105,9 @@ impl Host for Fixture {
                         json!({"code":"CONNECTIONS_TARGET_HOST_KEY_CHANGED","fingerprint":PIN}),
                     ));
                 }
-                json!({"handle":"priv","connectionId":args["id"],"name":"renamed","route":null,
-                    "host":"example","fingerprint":PIN,"port":if mode=="late-target"{23}else{22},"username":"hidden",
-                    "credentialId":CREDENTIAL,"credentialUpdatedAt":if mode=="late-login"{13}else{12}})
+                json!({"handle":"priv","connectionId":args["id"],"name":"renamed","serverIdentity":"b".repeat(64),"allowDirectTransfer":true,
+                    "origin":{"host":"example","fingerprint":PIN,"port":if mode=="late-target"{23}else{22},
+                    "binding":if mode=="late-login"{"b".repeat(64)}else{BINDING.to_owned()}}})
             }
             "dial" if self.dial_mode.get() == "stale-profile" => {
                 assert_eq!(args["expectedUpdatedAt"], 1234);
@@ -126,13 +120,9 @@ impl Host for Fixture {
                 ))
             }
             "dial" => {
-                let route = match self.dial_mode.get() {
-                    "late" => {
-                        self.canceled.set(true);
-                        Value::Null
-                    }
-                    "jump" => json!({"kind":"jump","connectionIds":[CONNECTION]}),
-                    "invalid" => json!({"kind":"unknown"}),
+                let mode = self.dial_mode.get();
+                match mode {
+                    "late" => self.canceled.set(true),
                     "missing" => return Ok(reply(404, json!({"code":"CONNECTIONS_NOT_FOUND"}))),
                     "credential" => {
                         return Ok(reply(
@@ -140,10 +130,22 @@ impl Host for Fixture {
                             json!({"code":"CONNECTIONS_CREDENTIAL_REQUIRED"}),
                         ))
                     }
-                    _ => Value::Null,
+                    _ => (),
                 };
-                json!({"handle":"priv","connectionId":args["id"],"name":"server","route":route,
-                    "host":"example","fingerprint":PIN,"port":22,"username":"hidden","credentialId":CREDENTIAL,"credentialUpdatedAt":12})
+                let mut result = json!({"handle":"priv","connectionId":args["id"],"name":"server",
+                    "serverIdentity":if mode=="jump" {"c".repeat(64)}else{"b".repeat(64)},
+                    "allowDirectTransfer":mode!="jump",
+                    "origin":{"host":"example","fingerprint":PIN,"port":22,"binding":BINDING,
+                              "extra":"hidden","credentialId":CREDENTIAL}});
+                match mode {
+                    "invalid" => result["serverIdentity"] = json!("bad"),
+                    "no-direct-flag" => result["allowDirectTransfer"] = Value::Null,
+                    "bad-origin" => result["origin"]["binding"] = json!("bad"),
+                    "wrong-connection" => result["connectionId"] = json!("other"),
+                    "extra" => result["route"] = json!({"new":"ignored"}),
+                    _ => (),
+                }
+                result
             }
             "ssh.close" => {
                 self.closed.set(self.closed.get() + 1);
@@ -153,6 +155,14 @@ impl Host for Fixture {
                 json!({})
             }
             "ssh.state" => json!({"state":"connected"}),
+            "sftp.stage.path" => {
+                assert!(matches!(args["kind"].as_str(), Some("upload" | "copy")));
+                if let Some(path) = self.candidate.get() {
+                    json!({"path":path})
+                } else {
+                    json!({"path":join(path, &format!("candidate-{}-{}", text(&args["kind"])?, self.uuid()?))})
+                }
+            }
             "sftp.realpath" => json!({"path":path}),
             "archive.start" | "archive.append" => {
                 assert!(v.to_string().len() < 1 << 20);
@@ -199,7 +209,7 @@ impl Host for Fixture {
                     }
                 );
                 assert_eq!(args.as_object().unwrap().len(), 5);
-                assert!(filename(text(&args["destination"])?).starts_with(".nexus-copy-"));
+                assert!(filename(text(&args["destination"])?).starts_with("candidate-copy-"));
                 assert_ne!(args["method"], "sftp");
                 if self.direct_mode.get().is_empty() {
                     return Ok(reply(200, json!({"state":"unavailable"})));
@@ -242,7 +252,7 @@ impl Host for Fixture {
                     } else if self.direct_mode.get() == "lost-ssh-reply" {
                         return Ok(reply(503, json!({"code":"PLUGIN_DEPENDENCY_NOT_RUNNING"})));
                     } else if self.direct_mode.get() == "unknown" {
-                        return Ok(reply(409, json!({"code":"WORKSPACE_TRANSFER_UNKNOWN"})));
+                        return Ok(reply(409, json!({"code":"OPERATION_OUTCOME_UNKNOWN"})));
                     } else if self.polls.get() == 1 {
                         json!({"state":"running","method":method,"bytes":3})
                     } else {
@@ -299,8 +309,8 @@ impl Host for Fixture {
                 self.relay_writes.set(self.relay_writes.get() + 1);
                 let bytes = STANDARD.decode(text_or_empty(&args["data"])).unwrap();
                 if args["exclusive"] == true {
-                    if filename(path).starts_with(".nexus-copy-")
-                        || filename(path).starts_with(".nexus-upload-")
+                    if filename(path).starts_with("candidate-copy-")
+                        || filename(path).starts_with("candidate-upload-")
                     {
                         assert_eq!(args["stage"], true);
                     }
@@ -314,7 +324,7 @@ impl Host for Fixture {
                     .as_mut()
                     .unwrap();
                 if args["offset"] != file.len() {
-                    return Ok(reply(409, json!({"code":SIZE_MISMATCH.1})));
+                    return Ok(reply(409, json!({"code":"SSH_TRANSFER_SIZE_MISMATCH"})));
                 }
                 file.extend(&bytes);
                 if self.cancel_on_write.replace(false) {
@@ -367,8 +377,8 @@ impl Host for Fixture {
                     self.stage_closes.set(self.stage_closes.get() + 1);
                     assert_eq!(args.as_object().unwrap().len(), 2);
                     assert!(
-                        filename(path).starts_with(".nexus-copy-")
-                            || filename(path).starts_with(".nexus-upload-")
+                        filename(path).starts_with("candidate-copy-")
+                            || filename(path).starts_with("candidate-upload-")
                     );
                     if let Some(left) = self.stage_close_failures.get().checked_sub(1) {
                         self.stage_close_failures.set(left);
@@ -390,6 +400,16 @@ impl Host for Fixture {
             "sftp.chmod" => json!({}),
             _ => panic!("unexpected operation {method}"),
         };
+        if method == "sftp.stat" {
+            self.stat_revision.set(self.stat_revision.get() + 1);
+            out["extra"] = json!(self.stat_revision.get());
+        }
+        if method == "sftp.list" {
+            out["internal"] = json!(true);
+            for entry in out["entries"].as_array_mut().unwrap() {
+                entry["extra"] = json!("ignored");
+            }
+        }
         Ok(reply(200, out))
     }
 }
@@ -564,7 +584,13 @@ fn dial_uses_the_authenticated_endpoint_and_releases_rejected_handles() {
     let direct = open(&h, &mut s);
     h.dial_mode.set("jump");
     let routed = open(&h, &mut s);
-    assert!(!s.sessions[&direct].routed && s.sessions[&routed].routed);
+    assert!(
+        s.sessions[&direct].allow_direct_transfer && !s.sessions[&routed].allow_direct_transfer
+    );
+    h.dial_mode.set("extra");
+    let extra = open(&h, &mut s);
+    assert!(s.sessions[&extra].allow_direct_transfer);
+    assert_eq!(s.sessions[&direct].identity, s.sessions[&extra].identity);
     assert_ne!(s.sessions[&direct].identity, s.sessions[&routed].identity);
     assert_eq!(s.sessions[&routed].name, "server");
     assert!(s.stop(&h));
@@ -581,6 +607,9 @@ fn dial_uses_the_authenticated_endpoint_and_releases_rejected_handles() {
             false,
         ),
         ("invalid", FAILED, true),
+        ("no-direct-flag", FAILED, true),
+        ("bad-origin", FAILED, true),
+        ("wrong-connection", FAILED, true),
         ("late", FAILED, true),
     ] {
         for failed_close in [false, true] {
@@ -798,13 +827,30 @@ fn moves_across_servers_publish_all_files_before_removing_sources() {
 }
 
 #[test]
+fn upload_rejects_out_of_scope_and_colliding_candidates_before_any_write() {
+    for path in ["/other/temp", "/dir/../temp", "temp", "/dir/file"] {
+        let h = Fixture::default();
+        let mut s = State::default();
+        let id = open(&h, &mut s);
+        h.candidate.set(Some(path));
+        let mut put = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
+        put.query.insert("path".into(), "/dir/file".into());
+        put.data = STANDARD.encode("uploaded");
+        assert_eq!(s.http(&h, put), Err(FAILED));
+        assert_eq!(h.relay_writes.get(), 0);
+        assert_eq!(h.stage_closes.get(), 0);
+        assert!(s.stop(&h));
+    }
+}
+
+#[test]
 fn upload_cleanup_retries_once_and_requires_confirmation_for_reuse() {
     for retry_fails in [false, true] {
         let h = Fixture::default();
         let mut s = State::default();
         let id = open(&h, &mut s);
         let session = s.sessions[&id].clone();
-        let stage = format!("/.nexus-upload-{}", h.uuid().unwrap());
+        let stage = format!("/candidate-upload-{}", h.uuid().unwrap());
         h.files
             .borrow_mut()
             .insert(format!("priv{stage}"), Some(vec![1]));
@@ -1147,7 +1193,7 @@ fn cancel_handles_late_direct_completion_without_deleting_source_or_foreign_stag
         let id = queue_move(&h, &mut s, "scp");
         h.files
             .borrow_mut()
-            .insert("other/dst/.nexus-copy-other".into(), Some(vec![42]));
+            .insert("other/dst/candidate-copy-other".into(), Some(vec![42]));
         s.advance(&h);
         s.cancel(&h, "other", &id, false).unwrap();
         assert!(h.direct_job.borrow().is_some());
@@ -1158,7 +1204,7 @@ fn cancel_handles_late_direct_completion_without_deleting_source_or_foreign_stag
         assert_eq!(s.tasks[0].view["state"], "canceled");
         assert!(h.files.borrow().contains_key("priv/file"));
         assert_eq!(
-            h.files.borrow()["other/dst/.nexus-copy-other"],
+            h.files.borrow()["other/dst/candidate-copy-other"],
             Some(vec![42])
         );
         assert_eq!(h.files.borrow().len(), 3);
@@ -1229,7 +1275,7 @@ fn interrupted_relay_move_cannot_publish_or_remove_the_source() {
             .files
             .borrow()
             .keys()
-            .find(|p| p.contains(".nexus-copy-"))
+            .find(|p| p.contains("candidate-copy-"))
             .unwrap()
             .clone();
         if lost {
@@ -1376,9 +1422,9 @@ fn local_move_merges_paged_directories_by_renaming_whole_children() {
 #[test]
 fn local_move_only_uses_remote_copy_after_confirmed_rename_rejection() {
     for (code, expected) in [
-        ("WORKSPACE_ATOMIC_SAVE_UNAVAILABLE", "completed"),
-        ("WORKSPACE_TRANSFER_UNKNOWN", "unknown"),
-        ("WORKSPACE_PERMISSION_DENIED", "failed"),
+        ("SSH_ATOMIC_SAVE_UNAVAILABLE", "completed"),
+        ("OPERATION_OUTCOME_UNKNOWN", "unknown"),
+        ("SSH_PERMISSION_DENIED", "failed"),
     ] {
         let h = Fixture::default();
         let mut s = State::default();
@@ -1435,6 +1481,8 @@ fn paged_directory_and_recursive_move_include_last_page() {
     ]);
     let result = s.http(&h, get).unwrap();
     assert_eq!(result["body"]["entries"][0]["name"], "b");
+    assert!(result["body"]["entries"][0].get("extra").is_none());
+    assert!(result["body"].get("internal").is_none());
     assert_eq!(result["body"]["truncated"], true);
     s.http(
         &h,
@@ -1468,7 +1516,7 @@ fn routed_targets_use_sftp_and_links_keep_their_original_target() {
         let dst = s.sessions.get_mut(&id).unwrap();
         dst.identity = "other".into();
         dst.handle = "other".into();
-        dst.routed = !link;
+        dst.allow_direct_transfer = link;
         h.direct_mode.set("copy");
         if link {
             h.links

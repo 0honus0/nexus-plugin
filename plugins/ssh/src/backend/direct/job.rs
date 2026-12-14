@@ -17,9 +17,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-const CHANGED: Problem = Problem(409, "WORKSPACE_TRANSFER_SOURCE_CHANGED");
-const MISMATCH: Problem = Problem(409, "WORKSPACE_TRANSFER_SIZE_MISMATCH");
-const FAILED: Problem = Problem(502, "WORKSPACE_OPERATION_FAILED");
+const CHANGED: Problem = Problem(409, "SSH_TRANSFER_SOURCE_CHANGED");
+const MISMATCH: Problem = Problem(409, "SSH_TRANSFER_SIZE_MISMATCH");
+const FAILED: Problem = Problem(502, "SSH_FILE_OPERATION_FAILED");
 
 pub(super) async fn run(
     request: Arc<Request>,
@@ -235,11 +235,11 @@ impl Transfer<'_> {
                 .await
                 .map_err(files::file_error)?;
             if inside_source(&source, &target) {
-                return Err(Problem(409, "WORKSPACE_TRANSFER_SAME_PATH"));
+                return Err(Problem(409, "SSH_TRANSFER_SAME_PATH"));
             }
         }
         match self.to.symlink_metadata(&r.destination).await {
-            Ok(_) => return Err(Problem(409, "WORKSPACE_FILE_EXISTS")),
+            Ok(_) => return Err(Problem(409, "SSH_FILE_EXISTS")),
             Err(e) if missing(&e) => (),
             Err(e) => return Err(files::file_error(e)),
         }

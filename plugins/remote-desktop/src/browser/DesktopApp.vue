@@ -39,7 +39,6 @@
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
-	import { credentialTarget } from '../../../../shared/browser/connections/credential-target';
 	import ConnectionEndpoint from '../../../../shared/browser/connections/ConnectionEndpoint.vue';
 	import ConnectionGroups from '../../../../shared/browser/connections/ConnectionGroups.vue';
 	import { groupConnections } from '../../../../shared/browser/connections/group-connections.mjs';
@@ -233,14 +232,6 @@
 		return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
 	}
 
-	function needsPassword(connection: Connection): boolean {
-		return !!credentialTarget(
-			connection,
-			connections.value,
-			props.credentials.loaded.value ? props.credentials.items.value : undefined,
-		);
-	}
-
 	function editCredential(id: string): void {
 		stop('idle');
 		connectionId.value = id;
@@ -376,9 +367,8 @@
 		const chosen = connections.value.find((connection) => connection.id === id);
 		if (!chosen || lifetime.aborted) return;
 		if (chosen.updatedAt !== expectedUpdatedAt) return showFailure('DESKTOP_CONNECTION_CHANGED');
-		if (allowEdit && needsPassword(chosen)) return editCredential(id);
-		// The credential catalog may still be refreshing after the editor saved a new login.
-		if (!allowEdit && chosen.type === 'rdp' && !chosen.credentialId) {
+		if (chosen.credentialTarget) {
+			if (allowEdit) return editCredential(chosen.credentialTarget);
 			report('DESKTOP_PASSWORD_REQUIRED');
 			return;
 		}
@@ -703,10 +693,6 @@
 		window.addEventListener('pagehide', rememberDisplay, { signal: lifetime });
 		const { log } = props.context.app;
 		if (!catalog.value.loaded) void readWithRetry(log, lifetime, 'DESKTOP_CATALOG_UNAVAILABLE', loadCatalog);
-		if (!props.credentials.loaded.value)
-			void readWithRetry(log, lifetime, 'DESKTOP_CREDENTIALS_UNAVAILABLE', () =>
-				props.credentials.refresh(lifetime),
-			);
 		void loadModes();
 		await nextTick();
 		if (!lifetime.aborted && viewport.value) {
@@ -963,7 +949,7 @@
 										t(
 											pendingId === connection.id
 												? 'cancelTarget'
-												: needsPassword(connection)
+												: connection.credentialTarget
 													? 'targetIssue'
 													: 'connectTarget',
 											{ name: connection.name },
@@ -994,7 +980,7 @@
 											}}</template
 										>
 										<span
-											v-else-if="needsPassword(connection)"
+											v-else-if="connection.credentialTarget"
 											class="remote-desktop-target__warning"
 											>{{ t('editAuth') }}</span
 										>

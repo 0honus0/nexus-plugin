@@ -341,6 +341,25 @@ async fn cancellation_interrupts_an_unanswered_packet() {
         .unwrap();
 }
 
+#[test]
+fn stage_candidates_are_scoped_to_the_requested_directory() {
+    let uuid = "00000000-0000-4000-8000-000000000000";
+    for (dir, kind) in [("/", "copy"), ("/tmp", "upload")] {
+        let candidate = stage_path(&json!({"handle":"h","path":dir,"kind":kind}), uuid).unwrap();
+        assert_eq!(Path::new(&candidate).parent(), Some(Path::new(dir)));
+    }
+    for (dir, kind) in [
+        ("relative", "copy"),
+        ("/tmp/..", "upload"),
+        ("/", "unknown"),
+    ] {
+        assert_eq!(
+            stage_path(&json!({"handle":"h","path":dir,"kind":kind}), uuid),
+            Err(INVALID)
+        );
+    }
+}
+
 #[tokio::test]
 async fn stage_cleanup_requires_exclusive_creation_on_the_same_connection() {
     let Some((server, session)) = fixture().await else {
@@ -348,8 +367,15 @@ async fn stage_cleanup_requires_exclusive_creation_on_the_same_connection() {
     };
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let stage = root.join(".nexus-copy-00000000-0000-4000-8000-000000000000");
-    let upload = root.join(".nexus-upload-00000000-0000-4000-8000-000000000000");
+    let candidate = |kind: &str| {
+        stage_path(
+            &json!({"handle":"h","path":root,"kind":kind}),
+            "00000000-0000-4000-8000-000000000000",
+        )
+        .unwrap()
+    };
+    let stage = std::path::PathBuf::from(candidate("copy"));
+    let upload = std::path::PathBuf::from(candidate("upload"));
     let dest = root.join("published");
     let close = |path: &Path| {
         Request::parse_rpc("sftp.stage.close", json!({"handle":"h","path":path})).unwrap()

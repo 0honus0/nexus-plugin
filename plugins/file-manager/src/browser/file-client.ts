@@ -102,7 +102,7 @@ export class FileClient {
 
 	readonly report = (cause: unknown, retry?: PluginBrowserLogInput['retry']) => {
 		if (this.signal.aborted || isHttpRequestCanceled(cause)) return;
-		const error = describeWorkspaceError(cause, 'request', 'WORKSPACE_OPERATION_FAILED');
+		const error = describeWorkspaceError(cause, 'request', 'WORKSPACE_OPERATION_FAILED', 'file-manager');
 		const code = typeof error.code === 'string' ? error.code : 'WORKSPACE_OPERATION_FAILED';
 		this.ctx.app.log.report({ level: 'error', code, userVisible: true, ...(retry && { retry }) });
 	};

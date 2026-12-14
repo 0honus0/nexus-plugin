@@ -37,7 +37,15 @@ function setup(t) {
 			},
 		}),
 	);
-	const item = { id: 'saved', type: 'ssh', credentialId: 'login', host: 'alpha', port: 22, tags: [], updatedAt: 123 };
+	const item = {
+		id: 'saved',
+		type: 'ssh',
+		credentialTarget: null,
+		host: 'alpha',
+		port: 22,
+		tags: [],
+		updatedAt: 123,
+	};
 	const catalog = ref({ connections: [item] });
 	state.connections.value = { catalog };
 

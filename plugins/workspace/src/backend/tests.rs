@@ -258,7 +258,8 @@ fn trust_suspend_and_history() {
     assert!(r.items.is_empty());
     let id = create(&mut r, &h).unwrap();
     let path = |x: &str| format!("/sessions/{id}/{x}");
-    assert_eq!(frame(&open(&mut r, &h, &id, "ws", false))["cols"], 80);
+    let first = frame(&open(&mut r, &h, &id, "ws", false));
+    assert_eq!(first["cols"], 80);
     assert_eq!(open(&mut r, &h, &id, "other", false)["close"], 1008);
     let attachment = h.state.borrow()["items"][0]["attachmentId"].clone();
     // Public association excludes the route, login, credential and private handles.
@@ -268,6 +269,7 @@ fn trust_suspend_and_history() {
         "fingerprint":PIN, "binding":"c92f64920a588291d4b6770dc557eaef8df2db733a1b6c1d640cef862bd8aa4e"})
     );
     assert!(valid_id(string(&attachment)));
+    assert_eq!(first["attachmentId"], attachment);
     send(
         &mut r,
         &h,
@@ -326,8 +328,11 @@ fn trust_suspend_and_history() {
     let raw = capture(r.http(&h, log_request("GET", "history/export")).unwrap());
     assert_eq!(raw, "start\r\n中\x1b[31mafter-detach\x1b[0m".as_bytes());
     assert_eq!(open(&mut r, &h, &id, "other", false)["close"], 1008);
-    assert!(string(&frame(&open(&mut r, &h, &id, "new", true))["data"])
-        .ends_with("after-detach\x1b[0m"));
+    let resumed = frame(&open(&mut r, &h, &id, "new", true));
+    assert!(string(&resumed["data"]).ends_with("after-detach\x1b[0m"));
+    assert_eq!(resumed["attachmentId"], r.items[&id].info.attachment_id);
+    assert_ne!(resumed["attachmentId"], attachment);
+    assert_eq!(open(&mut r, &h, &id, "loser", true)["close"], 1008);
     let previous = json!({"attachmentId":attachment});
     assert_eq!(
         request(&mut r, &h, "POST", &path("release"), previous),

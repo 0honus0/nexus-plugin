@@ -97,6 +97,7 @@
 		start,
 		add,
 		confirmHost,
+		confirmAttachment,
 		cancelConnect,
 		close,
 		toggleSuspend,
@@ -377,6 +378,7 @@
 				:ctx="ctx"
 				:view="view"
 				:i18n="i18n"
+				@attached="confirmAttachment"
 				@attachment="(id, value) => (attachment[id] = value)"
 			/>
 		</div>

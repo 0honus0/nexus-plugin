@@ -630,10 +630,81 @@ try {
 		console.log('Pending SSH and SFTP cancellation remains available during desktop and mobile search');
 	}
 
+	async function concurrentResume() {
+		const title = 'Local Fixture';
+		const resumed = 'Resume · ' + title;
+		const rival = await browser.newPage({
+			baseURL: origin,
+			locale: 'en-US',
+			storageState: await page.context().storageState(),
+		});
+
+		const button = (view, name) => view.getByRole('button', { name, exact: true });
+
+		const attempts = [];
+		try {
+			await open('Remote Terminal');
+			await expect(page.locator('.xterm-rows')).toContainText('fixture$');
+			await page.getByRole('tab', { name: title }).click({ button: 'right' });
+			await page.getByText('Mark for suspend', { exact: true }).click();
+			await expect
+				.poll(async () =>
+					(await request(plugin('workspace') + '/sessions')).items.some((item) => item.markedForSuspend),
+				)
+				.toBe(true);
+			await button(page, 'Close tab ' + title).click();
+			await expect(button(page, resumed)).toBeVisible();
+			await rival.goto('/');
+			await rival
+				.locator('.desktop-cover:not([aria-busy="true"])')
+				.filter({ hasText: 'Remote Terminal' })
+				.first()
+				.click();
+			// Both views start from the same suspended row. Hold only the second
+			// handshake until the first window has been accepted by the real host.
+			let held;
+			await rival.routeWebSocket(/\/terminal\?sessionId=/, (socket) => {
+				if (held) socket.connectToServer();
+				else held = socket;
+			});
+			rival.on('request', (req) => {
+				if (req.url().endsWith('/release')) attempts.push(req.url());
+			});
+			await button(rival, resumed).click();
+			await expect.poll(() => !!held).toBe(true);
+			await button(page, resumed).click();
+			await expect(page.locator('.xterm-rows')).toContainText('fixture$');
+			held.connectToServer();
+			await expect(rival.locator('.workspace-reconnect-notice')).toBeVisible({ timeout: 10000 });
+			await button(rival, 'Close tab ' + title).click();
+			await expect(rival.getByRole('tab', { name: title })).toHaveCount(0);
+			assert.deepEqual(attempts, []);
+			await page.locator('.xterm-screen').click();
+			await page.keyboard.type('StillAttached');
+			await expect(page.locator('.xterm-rows')).toContainText('StillAttached');
+			await page.getByRole('tab', { name: title }).click({ button: 'right' });
+			await page.getByText('Unmark suspend', { exact: true }).click();
+			await expect
+				.poll(async () =>
+					(await request(plugin('workspace') + '/sessions')).items.every((item) => !item.markedForSuspend),
+				)
+				.toBe(true);
+			await button(page, 'Close tab ' + title).click();
+			await expect.poll(async () => (await request(plugin('workspace') + '/sessions')).items).toEqual([]);
+			const region = page.getByRole('region', { name: 'Remote Terminal', exact: true });
+			await button(region, 'Close application').click();
+			await expect(region).toHaveCount(0);
+		} finally {
+			await rival.close();
+		}
+		console.log('Closing a rejected concurrent resume leaves the actual terminal attached');
+	}
+
 	await pendingSearch();
 
 	await terminalInput();
 	await terminalSessions();
+	await concurrentResume();
 	await fileEditing();
 	await mobileTerminal();
 	assert.deepEqual(errors, []);

@@ -50,7 +50,15 @@ export function useWorkspaceSessions(props: {
 	let connectionsSignal: AbortSignal | undefined;
 	const editing = shallowRef<{ id: string; target: string; signal: AbortSignal }>();
 	const tabLabels = shallowRef<string[]>([]);
+	// Session broadcasts describe every window. Only our HTTP create (not yet
+	// attached) or an accepted terminal socket can give this view ownership.
+	const owned = new Map<string, string | undefined>();
 	const recent: string[] = [];
+
+	function confirmAttachment(id: string, attachmentId: string) {
+		if (!signal.aborted && tabIds.value.has(id)) owned.set(id, attachmentId);
+	}
+
 	const numbers = new Map<string, { name: string; position: number; numbered: boolean }>();
 
 	function selectRecent() {
@@ -64,6 +72,7 @@ export function useWorkspaceSessions(props: {
 		tabs,
 		(items) => {
 			const names = new Map(items.map(({ id, name }) => [id, name]));
+			for (const id of owned.keys()) if (!names.has(id)) owned.delete(id);
 			for (const [id, entry] of numbers) if (names.get(id) !== entry.name) numbers.delete(id);
 			for (let i = recent.length - 1; i >= 0; i--) if (!names.has(recent[i])) recent.splice(i, 1);
 			// Keep the suffix for the lifetime of a duplicate, even when it is the only tab left.
@@ -151,12 +160,12 @@ export function useWorkspaceSessions(props: {
 			// Confirmed ordinary sessions release when the view closes their WebSocket.
 			const releases = tabs.value
 				.filter(
-					({ state, attachmentId, markedForSuspend }) =>
-						state !== 'attached' || !attachmentId || markedForSuspend,
+					({ id, state, markedForSuspend }) =>
+						owned.has(id) && (state !== 'attached' || !owned.get(id) || markedForSuspend),
 				)
-				.map(({ id, attachmentId, markedForSuspend }) => ({
+				.map(({ id, markedForSuspend }) => ({
 					id,
-					attachmentId,
+					attachmentId: owned.get(id),
 					presentation: markedForSuspend ? props.prepareSuspend?.(id) : undefined,
 				}));
 			if (!releases.length) return;
@@ -379,6 +388,7 @@ export function useWorkspaceSessions(props: {
 			host.value = undefined;
 			trust = {};
 			add(value.session);
+			if (tabIds.value.has(value.session.id)) owned.set(value.session.id, undefined);
 		} catch (cause) {
 			if (requestSignal.aborted) return;
 			if (
@@ -416,8 +426,9 @@ export function useWorkspaceSessions(props: {
 	}
 
 	async function releaseTab(id: string) {
+		if (!owned.has(id)) return;
+		const attachmentId = owned.get(id);
 		const presentation = props.prepareSuspend?.(id);
-		const attachmentId = tabs.value.find((tab) => tab.id === id)?.attachmentId;
 		signal.throwIfAborted();
 		await request('sessions/' + id + '/release', 'POST', { presentation, attachmentId });
 	}
@@ -521,7 +532,9 @@ export function useWorkspaceSessions(props: {
 
 	async function toggleSuspend(id: string) {
 		const tab = tabs.value.find((item) => item.id === id);
+		const attachmentId = owned.get(id);
 		if (
+			!attachmentId ||
 			!tab ||
 			tab.state !== 'attached' ||
 			tab.terminal === 'closed' ||
@@ -537,7 +550,7 @@ export function useWorkspaceSessions(props: {
 			const confirmed = await request(
 				'sessions/' + id + '/mark',
 				'PATCH',
-				{ marked: !tab.markedForSuspend, attachmentId: tab.attachmentId },
+				{ marked: !tab.markedForSuspend, attachmentId },
 				SessionSchema,
 			);
 			signal.throwIfAborted();
@@ -550,7 +563,12 @@ export function useWorkspaceSessions(props: {
 					? { ...item, markedForSuspend: confirmed.markedForSuspend, outputLogId: confirmed.outputLogId }
 					: item;
 
-			if (confirmed.id === id && confirmed.state === 'attached') {
+			if (
+				confirmed.id === id &&
+				confirmed.state === 'attached' &&
+				confirmed.attachmentId === attachmentId &&
+				owned.get(id) === attachmentId
+			) {
 				sessions.value = sessions.value.map(update);
 				tabs.value = tabs.value.map(update);
 			}
@@ -595,6 +613,7 @@ export function useWorkspaceSessions(props: {
 		start,
 		add,
 		confirmHost,
+		confirmAttachment,
 		cancelConnect,
 		close,
 		toggleSuspend,

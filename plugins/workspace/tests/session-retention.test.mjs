@@ -7,6 +7,12 @@ import { TerminalInput } from '../src/browser/terminal/terminal-input.ts';
 import { fitTerminalDimensions, useSessionTransport } from '../src/browser/use-session-transport.ts';
 import { SessionHistoryPageSchema, SessionListResponseSchema } from '../src/shared/workspace-types.ts';
 
+const snapshotAttachment = crypto.randomUUID();
+
+function snapshotFrame(generation, attachmentId = snapshotAttachment) {
+	return JSON.stringify({ type: 'snapshot', attachmentId, data: '', cols: 80, rows: 24, closed: false, generation });
+}
+
 test('workspace accepts 64 sessions and 256 KiB UTF-8 history pages', () => {
 	const items = Array.from({ length: 64 }, () => ({
 		id: crypto.randomUUID(),
@@ -52,7 +58,7 @@ test('a detached terminal backs off until its original deadline even across an o
 		}),
 	);
 	transport.subscribe(() => {});
-	const snapshot = JSON.stringify({ type: 'snapshot', data: '', cols: 80, rows: 24, closed: false, generation: 0 });
+	const snapshot = snapshotFrame(0);
 	socket.onMessage(null, { data: snapshot });
 	socket.onDisconnected();
 	for (const delay of [1000, 2000, 4000, 5000, 5000, 5000]) {
@@ -114,7 +120,7 @@ test('terminal input respects both Rust limits and preserves command and paste b
 	const transport = scope.run(() => useSessionTransport(ctx, 'fixture', signal));
 	transport.subscribe((message) => transport.ready(message));
 	socket.onMessage(null, {
-		data: JSON.stringify({ type: 'snapshot', data: '', cols: 80, rows: 24, closed: false, generation }),
+		data: snapshotFrame(generation),
 	});
 	const input = new TerminalInput(transport);
 	t.after(() => input.dispose());
@@ -209,6 +215,7 @@ test('a file preview can veto release after transfer confirmation and a failed r
 		}),
 	);
 	source.add(session);
+	source.confirmAttachment(session.id, session.attachmentId);
 	const vetoed = source.close(session.id);
 	source.answer(true);
 	await vetoed;
@@ -301,7 +308,7 @@ test('a synchronous socket failure leaves the consumer mounted for recovery', (t
 	transport.recover();
 	assert.equal(connect.mock.callCount(), 2);
 	socket.onMessage(null, {
-		data: JSON.stringify({ type: 'snapshot', data: '', cols: 80, rows: 24, closed: false, generation: 1 }),
+		data: snapshotFrame(1),
 	});
 	assert.equal(transport.canInput.value, true);
 	view.abort();
@@ -328,7 +335,7 @@ test('late terminal paints cannot enable input for a detached, replaced or close
 
 	const receive = (generation) =>
 		options.onMessage(null, {
-			data: JSON.stringify({ type: 'snapshot', data: '', cols: 80, rows: 24, closed: false, generation }),
+			data: snapshotFrame(generation),
 		});
 
 	receive(1);
@@ -346,6 +353,56 @@ test('late terminal paints cannot enable input for a detached, replaced or close
 	transport.ready(snapshots[2]);
 	assert.equal(snapshots.length, 3);
 	assert.equal(transport.canInput.value, false);
+});
+
+test('only the first valid snapshot of each local socket confirms ownership', (t) => {
+	const scope = effectScope();
+	t.after(() => scope.stop());
+	const view = new AbortController();
+	const attachments = [];
+	let socket;
+	const ctx = {
+		signal: view.signal,
+		app: {
+			ws: {
+				connect(_url, options) {
+					socket = options;
+					return { close() {} };
+				},
+			},
+		},
+	};
+	const transport = scope.run(() =>
+		useSessionTransport(ctx, 'fixture', view.signal, {
+			suspended: () => true,
+
+			canReconnect: () => true,
+
+			onAttached: (id) => attachments.push(id),
+		}),
+	);
+	transport.subscribe((message) => transport.ready(message));
+	const earlier = socket;
+	const missing = JSON.parse(snapshotFrame(0));
+	delete missing.attachmentId;
+	earlier.onMessage(null, { data: JSON.stringify(missing) });
+	assert.equal(transport.attached.value, false);
+	earlier.onDisconnected(null, { code: 1008 });
+	assert.equal(earlier.autoReconnect.retries(), false);
+	earlier.autoReconnect.onFailed();
+	transport.recover();
+	earlier.onMessage(null, { data: snapshotFrame(0) });
+	assert.deepEqual(attachments, []);
+	const current = crypto.randomUUID();
+	socket.onMessage(null, { data: snapshotFrame(0, current) });
+	socket.onMessage(null, { data: snapshotFrame(1, current) });
+	socket.onMessage(null, { data: snapshotFrame(1) });
+	assert.deepEqual(attachments, [current]);
+	socket.onDisconnected(null, { code: 1006 });
+	assert.equal(socket.autoReconnect.retries(), true);
+	const next = crypto.randomUUID();
+	socket.onMessage(null, { data: snapshotFrame(1, next) });
+	assert.deepEqual(attachments, [current, next]);
 });
 
 test('switching tabs or closing the window cancels pending SSH recovery and ignores late replies', async (t) => {

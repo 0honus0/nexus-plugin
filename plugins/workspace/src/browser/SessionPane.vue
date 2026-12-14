@@ -20,7 +20,7 @@
 		view: PluginWindowApi;
 		i18n: WorkspaceI18n;
 	}>();
-	const emit = defineEmits<{ attachment: [value: AttachmentStatus] }>();
+	const emit = defineEmits<{ attachment: [value: AttachmentStatus]; attached: [id: string] }>();
 	const { lifecycle } = props.ctx.app;
 
 	const available = () => lifecycle.state.value.foreground && lifecycle.state.value.online;
@@ -29,6 +29,8 @@
 
 	const transport = useSessionTransport(props.ctx, props.session.id, props.view.signal, {
 		suspended: () => props.session.state === 'suspended',
+
+		onAttached: (id) => emit('attached', id),
 
 		canReconnect: () =>
 			lifecycle.state.value.online && (!props.session.markedForSuspend || lifecycle.state.value.foreground),

@@ -41,6 +41,7 @@ export const SessionHistoryPageSchema = z.strictObject({
 export const TerminalControlSchema = z.discriminatedUnion('type', [
 	z.object({
 		type: z.literal('snapshot'),
+		attachmentId: z.uuid(),
 		data: z.string(),
 		cols: z.number(),
 		rows: z.number(),

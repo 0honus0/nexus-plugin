@@ -13,7 +13,10 @@
 		i18n: WorkspaceI18n;
 		terminalPane: typeof SessionPane;
 	}>();
-	const emit = defineEmits<{ attachment: [id: string, value: AttachmentStatus] }>();
+	const emit = defineEmits<{
+		attachment: [id: string, value: AttachmentStatus];
+		attached: [id: string, attachmentId: string];
+	}>();
 
 	provideWorkspaceDisplay();
 </script>
@@ -34,6 +37,7 @@
 			:ctx="ctx"
 			:view="view"
 			:i18n="i18n"
+			@attached="(id) => emit('attached', tab.id, id)"
 			@attachment="(value) => emit('attachment', tab.id, value)"
 		/>
 	</div>

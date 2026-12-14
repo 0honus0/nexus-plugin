@@ -30,7 +30,7 @@ export function useSessionTransport(
 	ctx: PluginContextApi,
 	id: string,
 	viewSignal: AbortSignal,
-	options?: { suspended: () => boolean; canReconnect: () => boolean },
+	options?: { suspended: () => boolean; canReconnect: () => boolean; onAttached?: (id: string) => void },
 ) {
 	const lifetime = new AbortController();
 	const signal = AbortSignal.any([viewSignal, ctx.signal, lifetime.signal]);
@@ -89,6 +89,8 @@ export function useSessionTransport(
 
 		const url = '/terminal?sessionId=' + encodeURIComponent(id) + (resuming ? '&resume=1' : '');
 		let failures = 0;
+		let attachmentId: string | undefined;
+		let rejected = false;
 
 		const retryDelay = () =>
 			reconnectUntil === undefined ? 1000 : Math.min(1000 * 2 ** Math.min(failures - 1, 3), 5000);
@@ -97,7 +99,12 @@ export function useSessionTransport(
 			signal,
 			autoReconnect: {
 				retries: () => {
-					if (!isCurrent() || (!resuming && options?.suspended()) || (options && !options.canReconnect()))
+					if (
+						rejected ||
+						!isCurrent() ||
+						(!resuming && options?.suspended()) ||
+						(options && !options.canReconnect())
+					)
 						return false;
 					failures++;
 					return reconnectUntil === undefined
@@ -114,8 +121,12 @@ export function useSessionTransport(
 				},
 			},
 
-			onDisconnected() {
+			onDisconnected(_ws, event) {
 				if (!isCurrent()) return;
+				// Another window may already have resumed this session. Do not queue a
+				// retry that could reclaim it when the winner deliberately suspends.
+				rejected = resuming && !attachmentId && event?.code === 1008;
+				attachmentId = undefined;
 				if (attached.value) reconnectUntil = performance.now() + detachGraceMs;
 				clearLatency();
 				attached.value = false;
@@ -140,6 +151,13 @@ export function useSessionTransport(
 					return;
 				}
 				if (message.type === 'snapshot') {
+					// A replacement shell can send another snapshot on the same socket.
+					// It cannot change which attachment this socket represents.
+					if (attachmentId && attachmentId !== message.attachmentId) return;
+					if (!attachmentId) {
+						attachmentId = message.attachmentId;
+						options?.onAttached?.(attachmentId);
+					}
 					clearLatency();
 					failures = 0;
 					reconnectUntil = undefined;

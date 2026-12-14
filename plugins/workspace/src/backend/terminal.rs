@@ -193,7 +193,8 @@ impl Session {
     fn snapshot(&mut self) -> Value {
         self.send_snapshot = false;
         frame(
-            json!({"type":"snapshot","data":self.output.replay(),"generation":self.generation,
+            json!({"type":"snapshot","attachmentId":self.info.attachment_id,
+            "data":self.output.replay(),"generation":self.generation,
             "closed":self.info.terminal!=Terminal::Running,"lost":self.info.terminal==Terminal::Lost,
             "cols":self.cols,"rows":self.rows}),
         )

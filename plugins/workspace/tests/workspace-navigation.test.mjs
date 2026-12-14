@@ -212,3 +212,48 @@ test('a file panel opens its owner only on first reveal and survives reactivatio
 	await nextTick();
 	assert.equal(owner.value.openSession.mock.callCount(), 1);
 });
+
+test('a competing resume cannot release or mark the other window’s attachment from a session broadcast', async (t) => {
+	for (const markedForSuspend of [true, false]) {
+		const { source, handlers, json } = setup(t);
+		const session = {
+			id: 'same',
+			name: 'fixture',
+			state: 'suspended',
+			terminal: 'running',
+			markedForSuspend: true,
+			attachmentId: crypto.randomUUID(),
+		};
+		source.add(session);
+		handlers.updated({
+			items: [{ ...session, state: 'attached', markedForSuspend, attachmentId: crypto.randomUUID() }],
+		});
+		await source.toggleSuspend(session.id);
+		await source.close(session.id);
+		assert.equal(source.tabs.value.length, 0);
+		assert.equal(json.mock.callCount(), 0);
+	}
+});
+
+test('only a local terminal snapshot changes the attachment sent on close, including after reconnect', async (t) => {
+	const { source, handlers, json } = setup(t);
+	const session = {
+		id: 'same',
+		name: 'fixture',
+		state: 'suspended',
+		terminal: 'running',
+		markedForSuspend: true,
+		attachmentId: crypto.randomUUID(),
+	};
+	source.add(session);
+	source.confirmAttachment(session.id, crypto.randomUUID());
+	const current = crypto.randomUUID();
+	source.confirmAttachment(session.id, current);
+	handlers.updated({ items: [{ ...session, state: 'attached', attachmentId: crypto.randomUUID() }] });
+	await source.close(session.id);
+	assert.equal(json.mock.callCount(), 1);
+	assert.equal(JSON.parse(json.mock.calls[0].arguments[2].body).attachmentId, current);
+	source.add(session);
+	await source.close(session.id);
+	assert.equal(json.mock.callCount(), 1);
+});

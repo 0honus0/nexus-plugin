@@ -180,6 +180,73 @@ test('folder history and request both exclude skipped files, including a skipped
 	assert.equal(item.bytes, 3);
 });
 
+test('a local cancel does not flicker or log a failure when the interrupted upload arrives before its acknowledgment', async (t) => {
+	const signal = new AbortController().signal;
+	const reports = [];
+	let socket;
+	const context = {
+		signal,
+		app: {
+			http: {
+				async request(_path, { signal }) {
+					return new Promise((_, reject) =>
+						signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+					);
+				},
+
+				async json(path) {
+					assert.equal(path, 'transfers/cancel');
+				},
+			},
+			ws: {
+				connect(_path, handlers) {
+					socket = handlers;
+				},
+			},
+			log: { report: (message) => reports.push(message.code) },
+		},
+	};
+	const shared = new WorkspaceFilesState(
+		ref([]),
+		computed(() => []),
+	);
+	t.after(() => shared.dispose());
+	const transfers = new WorkspaceTransfers(context, signal, shared);
+	t.after(() => transfers.dispose());
+	socket.onConnected();
+	transfers.upload(session, '/', [new File(['hello'], 'note.txt')]);
+	const [item] = transfers.tasks.value;
+	await transfers.cancel([item]);
+	await new Promise((resolve) => setImmediate(resolve));
+
+	const change = (update) =>
+		socket.onMessage(null, {
+			data: JSON.stringify({
+				type: 'changed',
+				tasks: [update],
+				removed: [],
+				progress: [],
+				directorySessions: [],
+			}),
+		});
+
+	const record = {
+		...item,
+		state: 'failed',
+		error: { source: 'workspace', operation: 'transfer', code: 'WORKSPACE_UPLOAD_INTERRUPTED' },
+	};
+	change(record);
+	assert.equal(transfers.history.value[0].state, 'canceled');
+	assert.deepEqual(reports, []);
+	change({ ...item, state: 'canceled' });
+	assert.equal(transfers.history.value[0].state, 'canceled');
+	assert.equal(transfers.canRetry(transfers.tasks.value[0]), true);
+	// A disconnection with no local cancellation is not a user action.
+	change({ ...record, id: randomUUID(), batchId: randomUUID() });
+	assert.equal(transfers.tasks.value[1].state, 'failed');
+	assert.deepEqual(reports, ['WORKSPACE_UPLOAD_INTERRUPTED']);
+});
+
 test('only a complete reconnect snapshot can retire local upload retry files', async (t) => {
 	const signal = new AbortController().signal;
 	let socket;

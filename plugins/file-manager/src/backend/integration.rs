@@ -687,6 +687,71 @@ fn interrupted_upload_cleans_staging_on_tick() {
 }
 
 #[test]
+fn only_an_owner_cancel_acknowledges_an_interrupted_upload() {
+    for tree in [false, true] {
+        let h = Fixture::default();
+        let mut s = State::default();
+        let id = open(&h, &mut s);
+        let mut req = if tree {
+            let mut req = tree_upload(&id);
+            req.data.clear();
+            req
+        } else {
+            let mut req = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
+            req.query.insert("path".into(), "/file".into());
+            h.chunks.borrow_mut().push_back(b"partial".to_vec());
+            req
+        };
+        req.upload = "interrupt".into();
+        assert!(s.http(&h, req).is_err());
+        assert!(h.canceled.get());
+        h.canceled.set(false);
+        let task = s.tasks[0].id().to_owned();
+        assert_eq!(s.tasks[0].view["state"], "failed");
+        assert_eq!(
+            s.tasks[0].view["error"]["code"],
+            "WORKSPACE_UPLOAD_INTERRUPTED"
+        );
+        s.cancel(&h, "other", &task, false).unwrap();
+        assert_eq!(s.tasks[0].view["state"], "failed");
+        s.controls(&h, "tester", "POST", &["cancel"], &json!({"ids":[task]}))
+            .unwrap();
+        assert_eq!(s.tasks[0].view["state"], "canceled");
+        assert!(s.tasks[0].view.get("error").is_none());
+        s.cancel(&h, "tester", &task, false).unwrap();
+        assert_eq!(s.tasks[0].view["state"], "canceled");
+        assert!(h.files.borrow().is_empty());
+    }
+}
+
+#[test]
+fn late_cancel_preserves_real_size_errors_and_committed_or_uncertain_uploads() {
+    for (size, lost, state) in [
+        (8, false, "failed"),
+        (4, false, "completed"),
+        (4, true, "unknown"),
+    ] {
+        let h = Fixture::default();
+        let mut s = State::default();
+        let id = open(&h, &mut s);
+        let mut req = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
+        req.query.insert("path".into(), "/file".into());
+        req.query.insert("size".into(), size.to_string());
+        req.data = STANDARD.encode("data");
+        h.lose_rename_reply.set(lost);
+        let result = s.http(&h, req);
+        let task = s.tasks[0].id().to_owned();
+        assert_eq!(s.tasks[0].view["state"], state);
+        if state == "failed" {
+            assert_eq!(result, Err(SIZE_MISMATCH));
+        }
+        let before = s.tasks[0].view.clone();
+        s.cancel(&h, "tester", &task, false).unwrap();
+        assert_eq!(s.tasks[0].view, before);
+    }
+}
+
+#[test]
 fn skipped_conflicts_and_owner_only_transfer_history() {
     let h = Fixture::default();
     let mut s = State::default();

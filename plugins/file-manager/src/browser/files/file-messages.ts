@@ -166,6 +166,7 @@ export const fileErrors = {
 		REMOTE_TOOLS_SHELL_SETUP_TIMEOUT: '终端目录集成初始化超时。',
 		WORKSPACE_TRANSFER_SAME_PATH: '不能将文件复制到自身或自己的子目录。',
 		WORKSPACE_OPERATION_FAILED: '文件操作失败。',
+		WORKSPACE_UPLOAD_INTERRUPTED: '上传连接已中断。',
 		WORKSPACE_TRANSFER_SIZE_MISMATCH: '传输后的文件大小与源文件不一致，请检查目标文件。',
 		WORKSPACE_TRANSFER_METHOD_UNAVAILABLE:
 			'指定的传输方式不可用。请检查源服务器的工具和免交互 SSH 授权，或选择 SFTP 中转。',
@@ -200,6 +201,7 @@ export const fileErrors = {
 		REMOTE_TOOLS_SHELL_SETUP_TIMEOUT: 'Terminal directory integration timed out.',
 		WORKSPACE_TRANSFER_SAME_PATH: 'A file cannot be copied onto itself or into its own directory.',
 		WORKSPACE_OPERATION_FAILED: 'The file operation failed.',
+		WORKSPACE_UPLOAD_INTERRUPTED: 'The upload connection was interrupted.',
 		WORKSPACE_TRANSFER_SIZE_MISMATCH:
 			'The transferred file size differs from the source. Check the destination file.',
 		WORKSPACE_TRANSFER_METHOD_UNAVAILABLE:

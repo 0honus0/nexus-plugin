@@ -303,20 +303,15 @@ impl State {
         let id = task.id().to_string();
         self.enqueue(task)?;
         let result = upload(self, host, s, req, dir, &id);
-        if let Ok(n) = &result {
-            if let Some(task) = self.tasks.iter_mut().find(|t| t.id() == id) {
-                task.progress(*n, "");
+        match &result {
+            Ok(n) => {
+                if let Some(task) = self.tasks.iter_mut().find(|t| t.id() == id) {
+                    task.progress(*n, "");
+                }
+                self.finish(&id, "completed", None);
             }
+            Err(e) => self.fail_upload(host, &id, e),
         }
-        self.finish(
-            &id,
-            if result.is_ok() {
-                "completed"
-            } else {
-                "failed"
-            },
-            result.as_ref().err(),
-        );
         self.changed(s);
         result.map(|_| empty_reply())
     }

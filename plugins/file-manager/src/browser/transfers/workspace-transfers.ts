@@ -178,6 +178,18 @@ export class WorkspaceTransfers {
 						this.#forget(id);
 					}
 					for (const task of value.tasks) {
+						// The aborted body can reach the socket before the explicit cancel.
+						// Never mask a real size mismatch, a commit, or an unknown outcome.
+						if (
+							task.state === 'failed' &&
+							task.error?.code === 'WORKSPACE_UPLOAD_INTERRUPTED' &&
+							(current.get(task.id)?.state === 'canceled' ||
+								this.#uploadOutcomes.get(task.id)?.state === 'canceled' ||
+								this.#controllers.get(task.id)?.signal.aborted)
+						) {
+							task.state = 'canceled';
+							delete task.error;
+						}
 						this.#backendIds.add(task.id);
 						current.set(task.id, task);
 					}

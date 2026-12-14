@@ -444,15 +444,11 @@ impl State {
                 Ok(empty_reply())
             }
             Err(e) => {
-                self.finish(
-                    &id,
-                    if prompt && !overwrite && e == EXISTS {
-                        "conflict"
-                    } else {
-                        "failed"
-                    },
-                    Some(&e),
-                );
+                if prompt && !overwrite && e == EXISTS {
+                    self.finish(&id, "conflict", Some(&e));
+                } else {
+                    self.fail_upload(host, &id, &e);
+                }
                 Err(e)
             }
         }

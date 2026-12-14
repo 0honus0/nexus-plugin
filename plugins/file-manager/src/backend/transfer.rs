@@ -12,6 +12,7 @@ use std::{
     sync::Arc,
 };
 
+const UPLOAD_INTERRUPTED: Problem = Problem(400, "WORKSPACE_UPLOAD_INTERRUPTED");
 const SAME: Problem = Problem(409, "WORKSPACE_TRANSFER_SAME_PATH");
 const NO_TASK: Problem = Problem(404, "WORKSPACE_TRANSFER_NOT_FOUND");
 const UNSUPPORTED: Problem = Problem(400, "WORKSPACE_FILE_KIND_UNSUPPORTED");
@@ -233,6 +234,17 @@ impl State {
         self.notify(id);
     }
 
+    // An aborted body can arrive before the owner's cancel request takes the
+    // native slot. A dropped connection by itself must still report a failure.
+    pub(super) fn fail_upload(&mut self, host: &dyn Host, id: &str, error: &Problem) {
+        let issue = if matches!(*error, SIZE_MISMATCH | INVALID_FILE) && host.cancelled() {
+            &UPLOAD_INTERRUPTED
+        } else {
+            error
+        };
+        self.finish(id, "failed", Some(issue));
+    }
+
     pub fn cancel(
         &mut self,
         host: &dyn Host,
@@ -249,6 +261,13 @@ impl State {
         };
         let task = &mut self.tasks[index];
         if task.done() {
+            if !skip
+                && task.view["state"] == "failed"
+                && task.view["error"]["code"] == UPLOAD_INTERRUPTED.1
+            {
+                task.view.as_object_mut().unwrap().remove("error");
+                self.finish(id, "canceled", None);
+            }
             return Ok(());
         }
         if skip && task.view["state"] != "conflict" {

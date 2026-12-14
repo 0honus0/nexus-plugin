@@ -30,6 +30,7 @@ fn reset() -> bool {
 
 const BAD: Problem = Problem(400, "CONNECTIONS_INVALID_REQUEST");
 const MISSING: Problem = Problem(404, "CONNECTIONS_NOT_FOUND");
+const PENDING: Problem = Problem(503, "CONNECTIONS_SAVE_PENDING");
 const FAILED: Problem = Problem(500, "CONNECTIONS_OPERATION_FAILED");
 const CREDENTIALS: &str = "@nexus-terminal/credentials";
 const SSH: &str = "@nexus-terminal/ssh";
@@ -94,6 +95,12 @@ fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
         return Err(BAD);
     }
     let mut db = Database::load(host)?;
+    let read_id = if req.method == "GET" {
+        req.path.strip_prefix("/connections/")
+    } else {
+        None
+    };
+    db.ensure_ready(host, read_id)?;
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/catalog") => {
             db.reconcile_pending(host);
@@ -128,6 +135,12 @@ fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
 
 fn rpc(host: &dyn Host, method: &str, input: Value) -> Response {
     let mut db = Database::load(host)?;
+    let read_id = if method == "get" {
+        input["id"].as_str()
+    } else {
+        None
+    };
+    db.ensure_ready(host, read_id)?;
     match method {
         "list" => Ok((200, json!(db.catalog))),
         "get" | "dial" => {

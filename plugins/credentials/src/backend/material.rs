@@ -99,6 +99,31 @@ impl Stored {
 
 impl Vault {
     pub fn save(mut self, host: &dyn Host, index: Option<usize>, patch: Object) -> Response {
+        let (item, changed) = self.prepare(host, index, patch, None)?;
+        let metadata = json!(item.metadata);
+        if changed {
+            self.items.push(item);
+            self.commit(host)?;
+        }
+        Ok((if index.is_some() { 200 } else { 201 }, metadata))
+    }
+
+    pub fn new_inline(
+        &mut self,
+        host: &dyn Host,
+        id: String,
+        input: Object,
+    ) -> Result<Stored, Problem> {
+        Ok(self.prepare(host, None, input, Some(id))?.0)
+    }
+
+    fn prepare(
+        &mut self,
+        host: &dyn Host,
+        index: Option<usize>,
+        patch: Object,
+        inline_id: Option<String>,
+    ) -> Result<(Stored, bool), Problem> {
         let mut has_secret = false;
         for key in patch.keys() {
             match key.as_str() {
@@ -130,8 +155,11 @@ impl Vault {
             input.insert("type".into(), json!(m.kind));
             old
         } else {
-            let id = host.uuid().map_err(|_| FAILED)?;
-            if !valid_id(&id) {
+            let id = match inline_id {
+                Some(id) => id,
+                None => host.uuid().map_err(|_| FAILED)?,
+            };
+            if !valid_id(&id) || self.items.iter().any(|item| item.metadata.id == id) {
                 return Err(FAILED);
             }
             Stored {
@@ -148,7 +176,7 @@ impl Vault {
         let username = text(&input, "username")?;
         let m = &mut item.metadata;
         if index.is_some() && !has_secret && m.name == name && m.username == username {
-            return Ok((200, json!(m)));
+            return Ok((item, false));
         }
         m.name = name;
         m.username = username;
@@ -161,9 +189,6 @@ impl Vault {
         if index.is_none() || has_secret {
             item.seal(host, &input)?;
         }
-        let metadata = json!(item.metadata);
-        self.items.push(item);
-        self.commit(host)?;
-        Ok((if index.is_some() { 200 } else { 201 }, metadata))
+        Ok((item, true))
     }
 }

@@ -55,7 +55,7 @@
 	const route = ref<SshRoute>(structuredClone(toRaw(defaults?.route ?? { kind: 'direct' })));
 	const testing = ref<ConnectionTestInput>();
 	const saving = ref(false);
-	const uncertainCredential = ref(false);
+	const requiresReview = ref(false);
 	const picker = ref<'target' | 'proxy'>();
 	const lifetime = new AbortController();
 	const signal = AbortSignal.any([props.signal, lifetime.signal]);
@@ -140,7 +140,6 @@
 		if (!item || signal.aborted || !destination || saving.value) return;
 		if (destination === 'target' && acceptsCredential(draft.value.type, item.type)) {
 			credentialId.value = item.id;
-			uncertainCredential.value = false;
 		} else if (destination === 'proxy' && route.value.kind === 'proxy' && acceptsCredential('proxy', item.type))
 			route.value.credentialId = item.id;
 	}
@@ -296,20 +295,17 @@
 
 	async function save() {
 		if (saving.value || signal.aborted) return;
-		if (uncertainCredential.value && canInlineCreate.value) {
-			picker.value = 'target';
-			return;
-		}
+		if (requiresReview.value) return;
 		const prepared = prepare();
 		if (!prepared) return;
 		const { connection, credInput } = prepared;
 		const editId = props.duplicate ? undefined : defaults?.id;
-		let inlineStage: 'none' | 'creating' | 'saved' = 'none';
+		let submitting = false;
 		saving.value = true;
 		try {
 			if (credInput) {
-				// The credential and connection are separate writes. Recheck the
-				// editable route against the latest catalog before persisting a secret.
+				// Avoid sending an inline secret for an already-invalid route.
+				// The backend rechecks everything in the serialized save.
 				if (editId || connection.route?.kind === 'jump') {
 					await client.refresh(signal);
 					if (signal.aborted) return;
@@ -331,48 +327,34 @@
 					)
 						throw new Error('CONNECTIONS_JUMP_INVALID');
 				}
-				const api = credentials.value;
-				if (!api) throw new Error('CREDENTIALS_CATALOG_UNAVAILABLE');
-				inlineStage = 'creating';
-				const created = await api.create(credInput, {
-					view: props.view,
-					signal,
-					silent: true,
-				});
-				inlineStage = 'saved';
-				if (signal.aborted) return;
-				connection.credentialId = created.id;
-				credentialId.value = created.id;
-				inlineCredential.value.password = '';
-				inlineCredential.value.privateKey = '';
-				inlineCredential.value.passphrase = '';
-				if (credentials.value !== api) throw new Error('CREDENTIALS_CATALOG_UNAVAILABLE');
+				if (!credentials.value) throw new Error('CREDENTIALS_CATALOG_UNAVAILABLE');
 			}
-			const saved = await client.save(connection, editId, props.view, signal);
+			submitting = true;
+			const saved = await client.save(connection, editId, props.view, signal, {
+				inlineCredential: credInput,
+				expectedUpdatedAt: editId ? defaults?.updatedAt : undefined,
+			});
 			if (signal.aborted) return;
 			emit('saved', saved);
 		} catch (cause) {
-			if (
-				inlineStage === 'creating' &&
-				!signal.aborted &&
-				!(cause instanceof PluginHttpError && cause.status < 500) &&
-				!(cause instanceof Error && cause.message === 'CREDENTIALS_INVALID_REQUEST')
-			) {
-				// A lost POST receipt leaves no trustworthy ID. Never infer one
-				// from the name or silently repeat the non-idempotent write.
-				uncertainCredential.value = true;
-				credentialId.value = 'none';
+			if (signal.aborted) return;
+			if (submitting && credInput && !(cause instanceof PluginHttpError && cause.status < 500)) {
+				// No blind retry or guessed association after a lost receipt.
+				// Only the backend can finish a pending save.
+				requiresReview.value = true;
 				inlineCredential.value.password = '';
 				inlineCredential.value.privateKey = '';
 				inlineCredential.value.passphrase = '';
-				client.report(new Error('CONNECTIONS_INLINE_CREDENTIAL_UNCERTAIN'), signal);
-				await credentials.value?.refresh(signal).catch((error) => client.report(error, signal, false));
+				client.report(
+					cause instanceof PluginHttpError && cause.code === 'CONNECTIONS_SAVE_PENDING'
+						? cause
+						: new Error('CONNECTIONS_INLINE_CREDENTIAL_UNCERTAIN'),
+					signal,
+				);
+				await Promise.allSettled([client.refresh(signal), credentials.value?.refresh(signal)]);
 				return;
 			}
 			client.report(cause, signal);
-			// A late failure or lost receipt does not imply that the new record
-			// is unused. Never delete it or create a duplicate on retry.
-			if (inlineStage === 'saved') client.report(new Error('CONNECTIONS_INLINE_CREDENTIAL_SAVED'), signal);
 		} finally {
 			saving.value = false;
 		}
@@ -456,10 +438,7 @@
 							class="connections-segmented__item"
 							:aria-pressed="credentialMode === 'create'"
 							:disabled="saving"
-							@click="
-								uncertainCredential = false;
-								chosenMode = 'create';
-							"
+							@click="chosenMode = 'create'"
 						>
 							{{ t('createNewCredential') }}
 						</button>
@@ -468,7 +447,6 @@
 				<div v-if="credentialMode === 'select' || !canInlineCreate" class="connections-credential">
 					<UiSelect
 						v-model="credentialId"
-						@update:model-value="uncertainCredential = false"
 						:placeholder="t(ambiguous ? 'chooseCredential' : 'noCredential')"
 						:invalid="ambiguous"
 						:options="credentialOptions"
@@ -640,6 +618,7 @@
 				tone="primary"
 				appearance="solid"
 				:loading="saving"
+				:disabled="requiresReview"
 				loading-animation="spinner"
 				><template #leading><Save :size="15" /></template>{{ t('save') }}</UiButton
 			></template

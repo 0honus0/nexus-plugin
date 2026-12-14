@@ -18,6 +18,7 @@ import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-sha
 import {
 	ConnectionCatalogResponseSchema,
 	ConnectionTestResponseSchema,
+	type ConnectionSaveInput,
 	type ConnectionTestInput,
 } from '../shared/connection-http-types.js';
 import {
@@ -260,7 +261,13 @@ export class ConnectionsClient implements ConnectionsClientApi {
 		return this.save(parsed.data, undefined, options?.view, options?.signal);
 	}
 
-	save(connection: ConnectionInput, id: string | undefined, view?: PluginViewApi, signal?: AbortSignal) {
+	save(
+		connection: ConnectionInput,
+		id: string | undefined,
+		view?: PluginViewApi,
+		signal?: AbortSignal,
+		options?: Pick<ConnectionSaveInput, 'inlineCredential' | 'expectedUpdatedAt'>,
+	) {
 		return this.#context.app.tasks.run(
 			async (activeSignal) => {
 				// Preserve the creation ID after an uncertain response. Edits and
@@ -283,7 +290,11 @@ export class ConnectionsClient implements ConnectionsClientApi {
 						method: id ? 'PUT' : 'POST',
 						signal: AbortSignal.any([activeSignal, AbortSignal.timeout(15_000)]),
 						headers: { 'content-type': 'application/json' },
-						body: JSON.stringify({ connection, requestId: pending?.id }),
+						body: JSON.stringify({
+							connection,
+							requestId: pending?.id,
+							...options,
+						} satisfies ConnectionSaveInput),
 					},
 				);
 				activeSignal.throwIfAborted();

@@ -41,6 +41,9 @@ struct Fixture {
     lost_reply: Cell<bool>,
     refs: RefCell<Vec<Value>>,
     fail_final: Cell<bool>,
+    pending: RefCell<Option<String>>,
+    invalid_ack: Cell<bool>,
+    published_metadata: Cell<bool>,
     events: RefCell<Vec<Value>>,
     next: Cell<u32>,
     attempts: RefCell<Vec<Value>>,
@@ -125,6 +128,18 @@ impl Host for Fixture {
                         if self.fail_final.get() && input["reserve"] == false {
                             return Err(FAILED);
                         }
+                        if input["reserve"] == false && self.pending.borrow().is_some() {
+                            if input.get("snapshot").is_none() {
+                                return Ok(
+                                    json!({"status":202,"body":{"pendingInline":*self.pending.borrow()}}),
+                                );
+                            }
+                            assert_eq!(
+                                input["snapshot"]["pendingId"],
+                                json!(*self.pending.borrow())
+                            );
+                            self.pending.replace(None);
+                        }
                         if input["desktops"]
                             .as_array()
                             .unwrap()
@@ -151,12 +166,21 @@ impl Host for Fixture {
                                 }
                             }
                         }
+                        if let Some(id) = input["inline"]["id"].as_str() {
+                            self.pending.replace(Some(id.to_string()));
+                            if !self.invalid_ack.get() {
+                                return Ok(json!({"status":200,"body":{"stagedInline":id}}));
+                            }
+                        }
                         (status, json!({}))
                     }
                     (CREDENTIALS, "resolve") => (
                         200,
                         json!({"type":"password","username":"fixture-user","password":SECRET,"updatedAt":99}),
                     ),
+                    (CREDENTIALS, "get") if self.published_metadata.get() => {
+                        (200, json!({"id":input["id"]}))
+                    }
                     (CREDENTIALS, "get") if self.metadata_missing.get() => (404, Value::Null),
                     (CREDENTIALS, "get") => {
                         let connected = self.polls.get() > 0;
@@ -1026,4 +1050,223 @@ fn endpoint_rejects_embedded_ports_without_rejecting_ipv6() {
     for host in ["localhost", "::1", "[::1]", "2001:db8::1"] {
         f.create(conn(host));
     }
+}
+
+fn inline_request() -> Value {
+    json!({
+        "connection":{"name":"target","host":"target.test","port":22,"type":"ssh"},
+        "requestId":LOGIN,
+        "inlineCredential":{"type":"password","name":"inline","username":"guest","password":SECRET}
+    })
+}
+
+#[test]
+fn inline_save_stages_once_and_rejects_replay_stale_edits_and_jump_conflicts() {
+    let f = Fixture::default();
+    let request = inline_request();
+    let save = || f.http("POST", "/connections", request.clone());
+    let result = save().unwrap();
+    let id = result["body"]["credentialId"].as_str().unwrap();
+    assert!(valid_id(id));
+    assert_eq!(
+        f.refs
+            .borrow()
+            .iter()
+            .find(|r| r["reserve"] == true)
+            .unwrap()["inline"]["id"],
+        id
+    );
+    assert_eq!(
+        f.refs.borrow().last().unwrap()["snapshot"],
+        json!({"pendingId":id,"inlineId":id,"revision":1})
+    );
+    assert_eq!(save(), Err(Problem(409, "CONNECTIONS_EDIT_CHANGED")));
+    assert!(!f.list().to_string().contains("inlineId"));
+    let path = format!("/connections/{LOGIN}");
+    let mut edited = inline_request();
+    edited.as_object_mut().unwrap().remove("requestId");
+    edited["expectedUpdatedAt"] = result["body"]["updatedAt"].clone();
+    let mut peer = conn("peer.test");
+    peer["route"] = json!({"kind":"jump","connectionIds":[LOGIN]});
+    f.create(peer);
+    edited["connection"]["route"] =
+        json!({"kind":"proxy","protocol":"socks5","host":"proxy.test","port":1080});
+    let before = f.refs.borrow().len();
+    assert_eq!(
+        f.http("PUT", &path, edited.clone()),
+        Err(Problem(409, "CONNECTIONS_JUMP_IN_USE"))
+    );
+    assert_eq!(f.refs.borrow().len(), before);
+    edited["connection"]
+        .as_object_mut()
+        .unwrap()
+        .remove("route");
+    let next = f.http("PUT", &path, edited.clone()).unwrap();
+    assert_ne!(next["body"]["credentialId"], id);
+    // An older, originally unlinked editor cannot silently detach the newly
+    // committed material with a notes-only save.
+    let stale = json!({"connection":{"type":"ssh","host":"target.test","name":"target","port":22,"notes":"stale"},"expectedUpdatedAt":result["body"]["updatedAt"]});
+    assert_eq!(
+        f.http("PUT", &path, stale),
+        Err(Problem(409, "CONNECTIONS_EDIT_CHANGED"))
+    );
+    assert_eq!(
+        f.http("GET", &path, Value::Null).unwrap()["body"],
+        next["body"]
+    );
+    assert!(next["body"]["updatedAt"].as_i64() > result["body"]["updatedAt"].as_i64());
+    let before = f.refs.borrow().len();
+    assert_eq!(
+        f.http("PUT", &path, edited),
+        Err(Problem(409, "CONNECTIONS_EDIT_CHANGED"))
+    );
+    assert_eq!(f.refs.borrow().len(), before);
+}
+
+#[test]
+fn interrupted_inline_write_never_exposes_a_dangling_catalog_and_recovers_at_restart() {
+    let f = Fixture::default();
+    Database::default().store(&f).unwrap();
+    dispatch(&f, "plugin.tick", json!({})).unwrap();
+    f.fail_final.set(true);
+    f.lost_reply.set(true);
+    assert_eq!(
+        f.http("POST", "/connections", inline_request()),
+        Err(PENDING)
+    );
+    assert!(f.events.borrow().is_empty());
+    assert!(reset());
+    let id = format!("/connections/{LOGIN}");
+    for (method, path) in [
+        ("GET", "/catalog"),
+        ("GET", id.as_str()),
+        ("DELETE", id.as_str()),
+    ] {
+        assert_eq!(f.http(method, path, Value::Null), Err(PENDING));
+    }
+    for method in ["list", "get", "dial"] {
+        assert_eq!(rpc(&f, method, json!({"id":LOGIN})), Err(PENDING));
+    }
+    assert_eq!(dispatch(&f, "plugin.tick", json!({})), Err(FAILED));
+    assert!(f.events.borrow().is_empty());
+    f.fail_final.set(false);
+    dispatch(&f, "plugin.tick", json!({})).unwrap();
+    assert_eq!(f.events.borrow().len(), 1);
+    let saved = f.list();
+    assert_eq!(saved["connections"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        f.refs
+            .borrow()
+            .iter()
+            .filter(|r| r["reserve"] == true)
+            .count(),
+        1
+    );
+    assert!(f
+        .protected
+        .borrow()
+        .contains(saved["connections"][0]["credentialId"].as_str().unwrap()));
+}
+
+#[test]
+fn cancellation_or_failed_catalog_commit_confirms_the_previous_snapshot() {
+    for cancel in [true, false] {
+        let f = Fixture::default();
+        let kept = f.create(conn("kept.test"));
+        if cancel {
+            f.cancel_at.set(Some(("connections.references", 0)));
+        } else {
+            f.reject.set(Some("catalog"));
+        }
+        assert_eq!(
+            f.http("POST", "/connections", inline_request()),
+            Err(FAILED)
+        );
+        let last = f.refs.borrow().last().cloned().unwrap();
+        assert_eq!(last["snapshot"]["revision"], 1);
+        assert!(last["snapshot"]["inlineId"].is_null());
+        assert_eq!(last["targets"], json!([LOGIN]));
+        assert!(f.pending.borrow().is_none());
+        assert!(reset());
+        let catalog = f.list();
+        assert_eq!(catalog["connections"].as_array().unwrap().len(), 1);
+        assert_eq!(catalog["connections"][0]["id"], kept);
+    }
+}
+
+#[test]
+fn inline_reservation_requires_a_matching_receipt_and_a_readable_catalog() {
+    let f = Fixture::default();
+    Database::default().store(&f).unwrap();
+    dispatch(&f, "plugin.tick", json!({})).unwrap();
+    f.invalid_ack.set(true);
+    f.fail_final.set(true);
+    assert_eq!(
+        f.http("POST", "/connections", inline_request()),
+        Err(FAILED)
+    );
+    let index = f.data.borrow_mut().remove("catalog").unwrap();
+    assert!(reset());
+    f.fail_final.set(false);
+    assert_eq!(dispatch(&f, "plugin.tick", json!({})), Err(FAILED));
+    assert!(f.pending.borrow().is_some());
+    assert_eq!(
+        f.http("POST", "/connections", inline_request()),
+        Err(FAILED)
+    );
+    assert!(f.get("catalog").unwrap().is_null());
+    assert!(f.pending.borrow().is_some());
+    f.data.borrow_mut().insert("catalog".into(), index);
+    dispatch(&f, "plugin.tick", json!({})).unwrap();
+    assert!(f.pending.borrow().is_none());
+    assert_eq!(f.list()["connections"], json!([]));
+}
+
+#[test]
+fn ordinary_catalog_remains_readable_while_restart_recovery_is_rate_limited() {
+    let f = Fixture::default();
+    let id = f.create(conn("example.test"));
+    assert!(reset());
+    f.fail_final.set(true);
+    let tick = || dispatch(&f, "plugin.tick", json!({}));
+    assert_eq!(tick(), Err(FAILED));
+    assert_eq!(tick(), Err(FAILED));
+    let attempts = f.refs.borrow().len();
+    for _ in 0..15 {
+        tick().unwrap();
+    }
+    assert_eq!(f.refs.borrow().len(), attempts);
+    assert_eq!(rpc(&f, "get", json!({"id":id})).unwrap().1["id"], id);
+    f.fail_final.set(false);
+    tick().unwrap();
+    assert_eq!(f.refs.borrow().len(), attempts + 1);
+    tick().unwrap();
+    assert_eq!(f.refs.borrow().len(), attempts + 1);
+}
+
+#[test]
+fn a_completed_inline_save_survives_temporary_reference_cleanup_failure() {
+    let f = Fixture::default();
+    let other = f.create(conn("other.test"));
+    f.fail_final.set(true);
+    assert_eq!(
+        f.http("POST", "/connections", inline_request()),
+        Err(PENDING)
+    );
+    assert_eq!(
+        f.http("GET", &format!("/connections/{other}"), Value::Null)
+            .unwrap()["body"]["id"],
+        other
+    );
+    assert_eq!(rpc(&f, "get", json!({"id":other})).unwrap().1["id"], other);
+    assert_eq!(f.http("GET", "/catalog", Value::Null), Err(PENDING));
+    f.fail_final.set(false);
+    dispatch(&f, "plugin.tick", json!({})).unwrap();
+    assert!(reset());
+    f.published_metadata.set(true);
+    f.fail_final.set(true);
+    assert_eq!(f.list()["connections"].as_array().unwrap().len(), 2);
+    assert_eq!(dispatch(&f, "plugin.tick", json!({})), Err(FAILED));
+    f.fail_final.set(false);
+    dispatch(&f, "plugin.tick", json!({})).unwrap();
 }

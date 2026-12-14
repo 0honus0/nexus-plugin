@@ -15,6 +15,7 @@ struct Fixture {
     events: RefCell<Vec<Value>>,
     next: Cell<u32>,
     fail: Cell<bool>,
+    fail_refs: Cell<bool>,
 }
 
 impl Host for Fixture {
@@ -81,6 +82,9 @@ impl Host for Fixture {
             b"references.get" | b"references.set" => {
                 assert_eq!(input["consumer"], "@nexus-terminal/connections");
                 if method == c"references.set" {
+                    if self.fail_refs.get() {
+                        return Err(FAILED);
+                    }
                     self.refs.replace(input["value"].clone());
                 }
                 Ok(json!({"value":*self.refs.borrow()}))
@@ -561,4 +565,169 @@ fn ambiguous_index_keeps_both_slots_until_a_confirmed_rewrite() {
         assert_eq!(f.data.borrow().len(), 2);
         assert_eq!(Document::load::<String>(&f, "vault").unwrap().0, "next");
     }
+}
+
+const OPERATION: &str = "eeeeeeee-1111-4444-8888-000000000999";
+
+fn stage_inline(id: &str) -> Value {
+    json!({"targets":[id],"desktops":[],"proxies":[],"reserve":true,
+         "inline":{"id":id,"revision":3,"credential":password("new")["credential"]}})
+}
+
+fn complete_inline(applied: bool) -> Value {
+    let targets = if applied {
+        json!([OPERATION])
+    } else {
+        json!([])
+    };
+    let inline = applied.then_some(OPERATION);
+    json!({"targets":targets,"desktops":[],"proxies":[],"reserve":false,
+        "snapshot":{"revision":if applied { 3 } else { 2 }, "inlineId":inline,"pendingId":OPERATION}})
+}
+
+#[test]
+fn staged_credentials_are_private_until_the_catalog_confirms_the_exact_operation() {
+    let f = Fixture::default();
+    let reserve = f
+        .rpc("connections.references", stage_inline(OPERATION))
+        .unwrap();
+    assert_eq!(reserve, json!({"stagedInline":OPERATION}));
+    assert_eq!(f.snapshot()["revision"], 0);
+    assert_eq!(f.snapshot()["items"][0]["sealed"], "ciphertext-1");
+    assert!(f.events.borrow().is_empty());
+    let path = format!("/{OPERATION}");
+    assert_eq!(
+        f.request("GET", "", Value::Null).unwrap()["body"],
+        json!({"items":[],"revision":0})
+    );
+    for (method, body) in [
+        ("GET", Value::Null),
+        ("DELETE", Value::Null),
+        ("PATCH", json!({"patch":{"name":"modified"}})),
+    ] {
+        assert_eq!(f.request(method, &path, body), Err(MISSING));
+    }
+    for method in ["get", "resolve"] {
+        assert_eq!(f.rpc(method, json!({"id":OPERATION})), Err(MISSING));
+    }
+    let other = f.create("other");
+    assert!(reset());
+    let probe = f
+        .rpc(
+            "connections.references",
+            json!({"targets":[OPERATION],"proxies":[],"desktops":[],"reserve":false}),
+        )
+        .unwrap();
+    assert_eq!(probe, json!({"pendingInline":OPERATION}));
+    assert_eq!(f.snapshot()["revision"], 1);
+    f.rpc("connections.references", complete_inline(true))
+        .unwrap();
+    assert_eq!(f.snapshot()["revision"], 2);
+    assert_eq!(f.snapshot()["items"].as_array().unwrap().len(), 2);
+    assert!(f.snapshot().get("pending_inline").is_none());
+    assert_eq!(f.rpc("get", json!({"id":other["id"]})).unwrap(), other);
+    assert_eq!(
+        f.rpc("get", json!({"id":OPERATION})).unwrap()["name"],
+        "new"
+    );
+    assert_eq!(f.request("DELETE", &path, Value::Null), Err(IN_USE));
+    f.rpc("connections.references", complete_inline(true))
+        .unwrap();
+    assert_eq!(f.snapshot()["revision"], 2);
+}
+
+#[test]
+fn inline_rollback_discards_only_its_unpublished_item_after_releasing_its_reservation() {
+    let f = Fixture::default();
+    let existing = f.create("other");
+    assert_eq!(
+        f.rpc(
+            "connections.references",
+            stage_inline(existing["id"].as_str().unwrap())
+        ),
+        Err(BAD)
+    );
+    f.rpc("connections.references", stage_inline(OPERATION))
+        .unwrap();
+    let request = complete_inline(false);
+    let old_refs = f.refs.borrow().clone();
+    for (field, value) in [
+        ("revision", json!(1)),
+        ("revision", json!(3)),
+        ("inlineId", json!(OPERATION)),
+        ("pendingId", existing["id"].clone()),
+    ] {
+        let mut wrong = request.clone();
+        wrong["snapshot"][field] = value;
+        assert_eq!(f.rpc("connections.references", wrong), Err(FAILED));
+    }
+    for kind in ["targets", "desktops", "proxies"] {
+        let mut referenced = request.clone();
+        referenced[kind] = json!([OPERATION]);
+        assert_eq!(f.rpc("connections.references", referenced), Err(FAILED));
+    }
+    assert_eq!(*f.refs.borrow(), old_refs);
+    let vault = f.snapshot();
+    let mut changed = vault.clone();
+    changed["items"][1]["metadata"]["updatedAt"] = json!(0);
+    f.seed(changed);
+    assert_eq!(
+        f.rpc("connections.references", request.clone()),
+        Err(FAILED)
+    );
+    f.seed(vault);
+    f.fail_refs.set(true);
+    assert_eq!(
+        f.rpc("connections.references", request.clone()),
+        Err(FAILED)
+    );
+    assert_eq!(*f.refs.borrow(), old_refs);
+    f.fail_refs.set(false);
+    f.reject_index.set(true);
+    assert_eq!(
+        f.rpc("connections.references", request.clone()),
+        Err(FAILED)
+    );
+    assert_eq!(f.snapshot()["items"].as_array().unwrap().len(), 2);
+    assert!(f.refs.borrow().is_null());
+    f.reject_index.set(false);
+    assert!(reset());
+    f.rpc("connections.references", request).unwrap();
+    assert_eq!(f.snapshot()["items"].as_array().unwrap().len(), 1);
+    assert_eq!(f.snapshot()["items"][0]["metadata"], existing);
+    assert_eq!(f.snapshot()["revision"], 1);
+    assert_eq!(f.rpc("resolve", json!({"id":OPERATION})), Err(MISSING));
+}
+
+#[test]
+fn failed_stage_and_lost_commit_receipts_can_be_reconciled_without_resealing() {
+    let f = Fixture::default();
+    f.fail_refs.set(true);
+    assert_eq!(
+        f.rpc("connections.references", stage_inline(OPERATION)),
+        Err(FAILED)
+    );
+    assert_eq!(f.snapshot()["pending_inline"]["id"], OPERATION);
+    assert!(f.refs.borrow().is_null());
+    f.fail_refs.set(false);
+    assert!(reset());
+    f.rpc("connections.references", complete_inline(false))
+        .unwrap();
+    assert_eq!(f.snapshot()["items"], json!([]));
+    f.lose_index_reply.set(true);
+    f.rpc("connections.references", stage_inline(OPERATION))
+        .unwrap();
+    assert_eq!(
+        f.rpc("connections.references", stage_inline(OPERATION)),
+        Err(Problem(409, "CREDENTIALS_REENTRANT_WRITE"))
+    );
+    f.rpc("connections.references", complete_inline(true))
+        .unwrap();
+    assert!(reset());
+    assert_eq!(
+        f.rpc("get", json!({"id":OPERATION})).unwrap()["name"],
+        "new"
+    );
+    assert_eq!(f.protected.borrow().len(), 2);
+    assert_eq!(f.snapshot()["revision"], 1);
 }

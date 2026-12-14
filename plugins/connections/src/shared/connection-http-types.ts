@@ -1,5 +1,11 @@
+import type { CredentialInput } from '@nexus-terminal/credentials/credentials-client-api';
 import { z } from 'zod';
-import { ConnectionCatalogSchema, ConnectionInputSchema, ConnectionsRevisionSchema } from './connection-types.js';
+import {
+	type ConnectionInput,
+	ConnectionCatalogSchema,
+	ConnectionInputSchema,
+	ConnectionsRevisionSchema,
+} from './connection-types.js';
 import {
 	ConnectionTestResultSchema,
 	SshFingerprintSchema,
@@ -11,6 +17,13 @@ import {
 export const ConnectionCatalogResponseSchema = ConnectionCatalogSchema.extend({
 	revision: ConnectionsRevisionSchema.shape.revision,
 });
+
+export interface ConnectionSaveInput {
+	connection: ConnectionInput;
+	requestId?: string;
+	inlineCredential?: CredentialInput;
+	expectedUpdatedAt?: number;
+}
 
 export const ConnectionTestInputSchema = z.strictObject({
 	connection: ConnectionInputSchema,

@@ -16,6 +16,7 @@ test('each editor owns one draft and one completion even across late catalog rea
 	});
 	t.after(() => server.close());
 	const { ConnectionsClient } = await server.ssrLoadModule('/src/browser/connections-client-api.ts');
+	const { PluginHttpError } = await server.ssrLoadModule('nexus-terminal/browser');
 	const lifetime = new AbortController();
 	const loaded = Promise.withResolvers();
 	const reports = [];
@@ -30,6 +31,8 @@ test('each editor owns one draft and one completion even across late catalog rea
 		domain: '',
 		notes: '',
 		tags: ['saved'],
+		createdAt: 10,
+		updatedAt: 20,
 	};
 	let persisted = record;
 	let dependent;
@@ -44,12 +47,8 @@ test('each editor owns one draft and one completion even across late catalog rea
 
 		async refresh() {},
 
-		async create(input) {
-			writes++;
-			const created = { id: crypto.randomUUID(), name: input.name, type: input.type, username: input.username };
-			this.items.value = [...this.items.value, created];
-			if (dropReceipt) throw new TypeError('network failure');
-			return created;
+		async create() {
+			assert.fail('the editor must never persist a separate credential');
 		},
 	};
 	const client = new ConnectionsClient({
@@ -71,8 +70,25 @@ test('each editor owns one draft and one completion even across late catalog rea
 					}
 					assert.equal(path, '/connections/' + record.id);
 					assert.equal(request.method, 'PUT');
-					if (refuseSave) throw new Error('CONNECTIONS_JUMP_IN_USE');
-					persisted = { ...record, ...JSON.parse(request.body).connection };
+					const { connection, inlineCredential, expectedUpdatedAt } = JSON.parse(request.body);
+					if (refuseSave) throw new PluginHttpError(409, 'CONNECTIONS_JUMP_IN_USE');
+					if (expectedUpdatedAt !== persisted.updatedAt)
+						throw new PluginHttpError(409, 'CONNECTIONS_EDIT_CHANGED');
+					if (inlineCredential) {
+						assert.equal(connection.credentialId, null);
+						assert.equal(inlineCredential.password, 'test-fixture');
+						const created = {
+							id: crypto.randomUUID(),
+							name: inlineCredential.name,
+							type: inlineCredential.type,
+							username: inlineCredential.username,
+						};
+						credentials.items.value = [...credentials.items.value, created];
+						connection.credentialId = created.id;
+						writes++;
+					}
+					persisted = { ...record, ...connection, updatedAt: persisted.updatedAt + 1 };
+					if (dropReceipt) throw new TypeError('network failure');
 					return persisted;
 				},
 			},
@@ -197,6 +213,7 @@ test('each editor owns one draft and one completion even across late catalog rea
 
 	// A connection that acquired a dependent after the editor was opened is no
 	// longer eligible for a proxy route. Check before writing the inline secret.
+	const stale = (await mount().ready).editor;
 	const draft = (await mount().ready).editor;
 	draft.chosenMode.value = 'create';
 	draft.inlineCredential.value.username = 'inline';
@@ -208,18 +225,28 @@ test('each editor owns one draft and one completion even across late catalog rea
 	assert.equal(writes, 0);
 	assert.equal(reports.at(-1), 'CONNECTIONS_JUMP_IN_USE');
 
-	// A race after preflight must tell the user that the credential exists.
+	// A conflict after preflight leaves the credentials unchanged and the
+	// draft intact for an explicit retry.
 	dependent = undefined;
 	await draft.save();
-	assert.equal(writes, 1);
-	assert.ok(reports.includes('CONNECTIONS_INLINE_CREDENTIAL_SAVED'));
+	assert.equal(writes, 0);
+	assert.equal(reports.at(-1), 'CONNECTIONS_JUMP_IN_USE');
+	assert.equal(draft.inlineCredential.value.password, 'test-fixture');
 	refuseSave = false;
 	await draft.save();
 	assert.equal(writes, 1);
 	assert.equal(persisted.credentialId, credentials.items.value.at(-1).id);
 
-	// The server persisted the credential but its POST receipt was lost.
-	// Repeated Save must ask for confirmation instead of writing a duplicate.
+	// A stale ordinary editor cannot detach the credential saved by a peer.
+	stale.draft.value.notes = 'notes from another window';
+	await stale.save();
+	assert.equal(reports.at(-1), 'CONNECTIONS_EDIT_CHANGED');
+	assert.equal(stale.draft.value.notes, 'notes from another window');
+	assert.equal(persisted.credentialId, credentials.items.value.at(-1).id);
+	assert.equal(writes, 1);
+
+	// The combined save committed, but the PUT receipt was lost.
+	// Repeated Save must not write another credential or unlink the first.
 	const lost = (await mount().ready).editor;
 	lost.chosenMode.value = 'create';
 	lost.inlineCredential.value.username = 'unconfirmed';
@@ -230,12 +257,8 @@ test('each editor owns one draft and one completion even across late catalog rea
 	assert.equal(reports.at(-1), 'CONNECTIONS_INLINE_CREDENTIAL_UNCERTAIN');
 	assert.equal(lost.inlineCredential.value.password, '');
 	await lost.save();
-	assert.equal(lost.picker.value, 'target');
-	lost.finishPicker();
-	await lost.save();
-	assert.equal(lost.picker.value, 'target');
-	lost.finishPicker(credentials.items.value.at(-1));
-	await lost.save();
+	assert.equal(lost.requiresReview.value, true);
+	assert.equal(lost.picker.value, undefined);
 	assert.equal(writes, 2);
 	assert.equal(persisted.credentialId, credentials.items.value.at(-1).id);
 });

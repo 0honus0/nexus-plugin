@@ -55,27 +55,48 @@ export function useFileOperations(
 	const submittingMove = ref(false);
 	let retry: (() => Promise<void>) | undefined;
 	let sendBatchId = workspaceUuid();
-	const sessions = computed(() => shared.sessions.value.filter((session) => session.id !== sessionId));
-	const sendDirectory = useSendDirectory(manager, sessions, signal);
-	const sendTargets = computed(() =>
-		state.targets.map((connectionId) => ({
-			connectionId,
-			destination: state.targetDirectories.get(connectionId) ?? state.destination,
-		})),
-	);
+	const sendDirectory = useSendDirectory(manager, signal);
 	const servers = computed(() => {
 		const source = shared.sessions.value.find((session) => session.id === sessionId)?.connectionId;
 		return shared.connections.value.filter((connection) => connection.type === 'ssh' && connection.id !== source);
 	});
-	watch(servers, (available) => {
-		if (state.kind !== 'send') return;
-		const ids = new Set(available.map(({ id }) => id));
-		const remaining = state.targets.filter((id) => ids.has(id));
-		if (remaining.length !== state.targets.length) state.targets = remaining;
-		for (const id of state.targetDirectories.keys()) {
-			if (!ids.has(id)) state.targetDirectories.delete(id);
-		}
-	});
+	// Freeze only the selected revisions. Refreshing an unrelated profile
+	// must not change the batch ID used to reconcile lost receipts.
+	const selected = shallowRef<{ connectionId: string; expectedUpdatedAt: number }[]>([]);
+	watch(
+		() => state.targets,
+		(ids) => {
+			const versions = new Map(servers.value.map(({ id, updatedAt }) => [id, updatedAt]));
+			selected.value = ids.map((connectionId) => ({
+				connectionId,
+				expectedUpdatedAt: versions.get(connectionId) ?? -1,
+			}));
+		},
+		{ flush: 'sync' },
+	);
+	const sendTargets = computed(() =>
+		selected.value.map(({ connectionId, expectedUpdatedAt }) => ({
+			connectionId,
+			expectedUpdatedAt,
+			destination: state.targetDirectories.get(connectionId) ?? state.destination,
+		})),
+	);
+	watch(
+		servers,
+		(available, previous) => {
+			if (state.kind !== 'send') return;
+			const versions = new Map(available.map(({ id, updatedAt }) => [id, updatedAt]));
+			const remaining = selected.value.filter(
+				({ connectionId, expectedUpdatedAt }) => versions.get(connectionId) === expectedUpdatedAt,
+			);
+			if (remaining.length !== state.targets.length)
+				state.targets = remaining.map(({ connectionId }) => connectionId);
+			for (const { id, updatedAt } of previous) {
+				if (versions.get(id) !== updatedAt) state.targetDirectories.delete(id);
+			}
+		},
+		{ flush: 'sync' },
+	);
 	const valid = computed(() => {
 		if (state.kind === 'remove') return state.entries.length > 0;
 		if (state.kind === 'permissions') return /^[0-7]{3,4}$/.test(state.mode);

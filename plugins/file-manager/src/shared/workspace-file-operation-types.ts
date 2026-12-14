@@ -16,7 +16,13 @@ export const FileTransferSchema = z.strictObject({
 export const SendFilesSchema = FileTransferSchema.pick({ paths: true }).extend({
 	batchId: z.uuid(),
 	targets: z
-		.array(z.strictObject({ connectionId: z.uuid(), destination: RemotePathSchema }))
+		.array(
+			z.strictObject({
+				connectionId: z.uuid(),
+				destination: RemotePathSchema,
+				expectedUpdatedAt: z.number().int().nonnegative(),
+			}),
+		)
 		.min(1)
 		.refine((items) => new Set(items.map(({ connectionId }) => connectionId)).size === items.length),
 	method: SendMethodSchema.default('auto'),

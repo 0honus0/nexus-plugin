@@ -961,12 +961,60 @@ fn skipped_conflicts_and_owner_only_transfer_history() {
 }
 
 #[test]
+fn send_fails_if_target_changes_after_enqueue_or_before_confirmation_retry() {
+    for retry in [false, true] {
+        let h = Fixture::default();
+        let mut s = State::default();
+        let sid = open(&h, &mut s);
+        let url = format!("/sessions/{sid}/files/send");
+        let mut body = json!({"paths":["/data"],"batchId":h.uuid().unwrap(),"targets":[{"connectionId":h.uuid().unwrap(),"destination":"/remote","expectedUpdatedAt":1234}]});
+        let before = h.files.borrow().clone();
+        let queued = s.http(&h, request("POST", &url, body.clone())).unwrap();
+        let id = text(&queued["body"]["tasks"][0]["id"]).unwrap();
+        if retry {
+            s.advance(&h);
+            assert_eq!(s.tasks[0].view["host"]["fingerprint"], PIN);
+            s.http(
+                &h,
+                request(
+                    "POST",
+                    &format!("/transfers/{id}/retry"),
+                    json!({"fingerprint":PIN}),
+                ),
+            )
+            .unwrap();
+        }
+        h.dial_mode.set("stale-profile");
+        s.advance(&h);
+        assert_eq!(s.tasks[0].view["state"], "failed");
+        assert_eq!(
+            s.tasks[0].view["error"]["code"],
+            "WORKSPACE_RECONNECT_TARGET_CHANGED"
+        );
+        assert_eq!(before, *h.files.borrow());
+        body["batchId"] = json!(h.uuid().unwrap());
+        for bad in [json!(-2), json!("1234"), Value::Null] {
+            body["targets"][0]["expectedUpdatedAt"] = bad;
+            assert_eq!(
+                s.http(&h, request("POST", &url, body.clone())),
+                Err(INVALID_FILE)
+            );
+        }
+        body["targets"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("expectedUpdatedAt");
+        assert_eq!(s.http(&h, request("POST", &url, body)), Err(INVALID_FILE));
+    }
+}
+
+#[test]
 fn transfer_retries_only_after_confirming_the_reported_fingerprint() {
     let h = Fixture::default();
     let mut s = State::default();
     let sid = open(&h, &mut s);
     let url = format!("/sessions/{sid}/files/send");
-    let body = json!({"paths":["/data"],"batchId":h.uuid().unwrap(),"targets":[{"connectionId":h.uuid().unwrap(),"destination":"/remote"}]});
+    let body = json!({"paths":["/data"],"batchId":h.uuid().unwrap(),"targets":[{"connectionId":h.uuid().unwrap(),"destination":"/remote","expectedUpdatedAt":1234}]});
     let queued = s.http(&h, request("POST", &url, body.clone())).unwrap();
     let id = text(&queued["body"]["tasks"][0]["id"]).unwrap();
     assert_eq!(queued, s.http(&h, request("POST", &url, body)).unwrap());
@@ -1222,7 +1270,7 @@ fn large_batches_share_paths_and_stream_all_task_pages() {
     let mut paths = vec![format!("/{}", "p".repeat(3500))];
     paths.extend((1..300).map(|i| format!("/file{i}")));
     let targets = (0..325)
-        .map(|_| json!({"connectionId":h.uuid().unwrap(),"destination":"/dst"}))
+        .map(|_| json!({"connectionId":h.uuid().unwrap(),"destination":"/dst","expectedUpdatedAt":1234}))
         .collect::<Vec<_>>();
     let payload =
         json!({"paths":paths,"batchId":h.uuid().unwrap(),"method":"auto","targets":targets});

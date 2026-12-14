@@ -1,6 +1,5 @@
 import { PluginHttpError } from 'nexus-terminal/browser';
-import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue';
-import type { FileSessionInfo } from '../../shared/file-session-types';
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
 import { RemotePathSchema, type RemoteDirectory } from '../../shared/workspace-file-types';
 import type { FileManagerWindow } from '../file-manager-window';
 import { FileClient } from '../file-client';
@@ -8,7 +7,6 @@ import { workspaceUuid } from '../workspace-uuid';
 
 export function useSendDirectory(
 	manager: Pick<FileManagerWindow, 'context' | 'get' | 'openFileSession' | 'closeSession' | 'confirm'>,
-	sessions: Readonly<Ref<readonly FileSessionInfo[]>>,
 	signal: AbortSignal,
 ) {
 	const owner = workspaceUuid();
@@ -24,7 +22,6 @@ export function useSendDirectory(
 		const connectionId = target.value?.connectionId;
 		if (temporary.value?.connectionId === connectionId && temporary.value?.state === 'connected')
 			return temporary.value.session;
-		return sessions.value.find((item) => item.connectionId === connectionId);
 	});
 	let request: AbortController | undefined;
 	let closing: Promise<void> | undefined;
@@ -48,11 +45,11 @@ export function useSendDirectory(
 		close();
 		const selection = { connectionId, path: RemotePathSchema.safeParse(path).success ? path : '.' };
 		target.value = selection;
-		if (session.value) return;
 		waiting.value = true;
 		await closing;
 		if (signal.aborted || target.value !== selection) return;
-		if (!session.value) manager.openFileSession(owner, connectionId, 'destination');
+		// A tab with the same profile ID may still be connected to a previous host.
+		manager.openFileSession(owner, connectionId, 'destination');
 		waiting.value = false;
 	}
 

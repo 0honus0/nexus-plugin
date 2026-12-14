@@ -479,6 +479,12 @@ impl State {
                     return Err(SAME);
                 }
                 let directory = path_value(&target["destination"])?;
+                // The plan (including its retry clone) must not follow a later
+                // edit of the same profile while waiting in the queue.
+                let revision = target["expectedUpdatedAt"]
+                    .as_i64()
+                    .filter(|n| *n >= 0)
+                    .ok_or(INVALID_FILE)?;
                 let mut task = Task::new(host, s, "copy", visible, directory)?;
                 task.view["batchId"] = json!(batch);
                 task.view["destination"] = json!(conn);
@@ -486,7 +492,7 @@ impl State {
                 task.set_copy(CopyPlan {
                     source: s.clone(),
                     destination: None,
-                    target: json!({"connectionId":conn}),
+                    target: json!({"connectionId":conn,"expectedUpdatedAt":revision}),
                     paths: files.clone(),
                     method,
                     directory: directory.into(),

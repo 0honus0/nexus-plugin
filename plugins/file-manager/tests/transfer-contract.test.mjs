@@ -32,7 +32,11 @@ import {
 
 const session = randomUUID();
 const paths = Array.from({ length: 257 }, (_, i) => '/source/' + i);
-const targets = Array.from({ length: 33 }, () => ({ connectionId: randomUUID(), destination: '/target' }));
+const targets = Array.from({ length: 33 }, (_, expectedUpdatedAt) => ({
+	connectionId: randomUUID(),
+	destination: '/target',
+	expectedUpdatedAt,
+}));
 
 const task = {
 	id: randomUUID(),
@@ -93,13 +97,28 @@ test('accepted moves consume only their own cut even when the target panel close
 	const files = { path: ref('/target'), entries: ref([]), mutating: ref(false) };
 	const scope = effectScope();
 	t.after(() => scope.stop());
+	const opened = [];
+	const closed = [];
+	const owned = ref();
 	const operations = app.runWithContext(() =>
 		scope.run(() =>
 			useFileOperations(
 				{
 					context,
 
-					get() {},
+					get() {
+						return owned.value;
+					},
+
+					openFileSession(id, connectionId, role) {
+						opened.push({ id, connectionId, role });
+						owned.value = { connectionId, state: 'opening' };
+					},
+
+					async closeSession(id) {
+						closed.push(id);
+						owned.value = undefined;
+					},
 				},
 				session,
 				signal,
@@ -328,20 +347,42 @@ test('all transfer methods preserve the selected paths and targets in the reques
 		},
 	};
 	const app = createApp({});
-	const servers = computed(() => targets.map(({ connectionId }) => ({ id: connectionId, type: 'ssh' })));
+	const catalog = ref(
+		targets.map(({ connectionId, expectedUpdatedAt }) => ({
+			id: connectionId,
+			type: 'ssh',
+			updatedAt: expectedUpdatedAt,
+		})),
+	);
+	const servers = computed(() => catalog.value);
 	const shared = scope.run(() => new WorkspaceFilesState(ref([]), servers));
 	const transfers = new WorkspaceTransfers(context, signal, shared);
 	t.after(() => transfers.dispose());
 	app.provide(workspaceFilesStateKey, shared);
 	app.provide(workspaceTransfersKey, transfers);
 	const files = { path: ref('/target'), entries: ref([]), mutating: ref(false) };
+	const opened = [];
+	const closed = [];
+	const owned = ref();
 	const operations = app.runWithContext(() =>
 		scope.run(() =>
 			useFileOperations(
 				{
 					context,
 
-					get() {},
+					get() {
+						return owned.value;
+					},
+
+					openFileSession(id, connectionId, role) {
+						opened.push({ id, connectionId, role });
+						owned.value = { connectionId, state: 'opening' };
+					},
+
+					async closeSession(id) {
+						closed.push(id);
+						owned.value = undefined;
+					},
 				},
 				session,
 				signal,
@@ -362,9 +403,63 @@ test('all transfer methods preserve the selected paths and targets in the reques
 		assert.deepEqual(sent, { batchId: transfers.focusedBatch.value, paths, targets, method });
 	}
 	assert.equal(requests.length, 4);
+	const [first, second] = targets.map(({ connectionId }) => connectionId);
+	operations.open('send', entries);
+	operations.state.targets = [first, second];
+	operations.state.targetDirectories.set(first, '/old-folder');
+	await operations.sendDirectory.open(first, '/');
+	assert.equal(opened.length, 1);
+	assert.equal(opened[0].role, 'destination');
+	catalog.value = catalog.value.map((item) => (item.id === first ? { ...item, updatedAt: 1234 } : item));
+	assert.deepEqual(operations.state.targets, [second]);
+	assert.equal(operations.state.targetDirectories.has(first), false);
+	assert.deepEqual(closed, [opened[0].id]);
+	assert.equal(operations.sendDirectory.target.value, undefined);
+	assert.equal(
+		SendFilesSchema.safeParse({ ...requests[0], targets: [{ connectionId: first, destination: '/' }] }).success,
+		false,
+	);
 	assert.equal(new Set(requests.map(({ batchId }) => batchId)).size, 4);
 	assert.equal(SendFilesSchema.safeParse({ ...requests[0], method: 'invalid' }).success, false);
 	assert.equal(SendFilesSchema.safeParse({ ...requests[0], targets: [targets[0], targets[0]] }).success, false);
+});
+
+test('destination browsing never adopts a live file session on connection ID alone', async (t) => {
+	const scope = effectScope();
+	t.after(() => scope.stop());
+	const signal = new AbortController().signal;
+	const connectionId = randomUUID();
+	const app = createApp({});
+	const shared = scope.run(
+		() =>
+			new WorkspaceFilesState(
+				ref([{ id: randomUUID(), connectionId }]),
+				ref([{ id: connectionId, type: 'ssh', updatedAt: 12 }]),
+			),
+	);
+	app.provide(workspaceFilesStateKey, shared);
+	const opened = [];
+	const manager = {
+		context: { signal, app: { http: {}, ws: { connect() {} }, log: { report: assert.fail } } },
+
+		get() {},
+
+		openFileSession(id, connection, role) {
+			opened.push([connection, role]);
+		},
+	};
+	const transfers = new WorkspaceTransfers(manager.context, signal, shared);
+	t.after(() => transfers.dispose());
+	app.provide(workspaceTransfersKey, transfers);
+	const operations = app.runWithContext(() =>
+		scope.run(() =>
+			useFileOperations(manager, session, signal, { path: ref('/'), entries: ref([]), mutating: ref(false) }),
+		),
+	);
+	operations.open('send', [{ path: '/synthetic' }]);
+	operations.state.targets = [connectionId];
+	await operations.sendDirectory.open(connectionId, '/');
+	assert.deepEqual(opened, [[connectionId, 'destination']]);
 });
 
 test('large batches retain path, mode and archive checks without item caps', () => {

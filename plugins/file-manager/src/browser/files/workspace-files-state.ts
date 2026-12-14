@@ -13,7 +13,7 @@ export class WorkspaceFilesState {
 	constructor(
 		readonly sessions: Readonly<Ref<readonly FileSessionInfo[]>>,
 		readonly connections: ComputedRef<
-			readonly { id: string; name: string; type: string; tags?: readonly string[] }[]
+			readonly { id: string; name: string; type: string; updatedAt: number; tags?: readonly string[] }[]
 		>,
 	) {
 		this.dispose = watch(sessions, (items) => {

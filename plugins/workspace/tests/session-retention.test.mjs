@@ -11,6 +11,7 @@ test('workspace accepts 64 sessions and 256 KiB UTF-8 history pages', () => {
 	const items = Array.from({ length: 64 }, () => ({
 		id: crypto.randomUUID(),
 		connectionId: crypto.randomUUID(),
+		endpoint: { host: 'fixture', port: 22, fingerprint: 'SHA256:' + 'A'.repeat(43), binding: 'e'.repeat(64) },
 		name: 'session',
 		state: 'attached',
 		markedForSuspend: false,

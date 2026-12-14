@@ -1,4 +1,4 @@
-import { ref, computed, inject, shallowRef, type InjectionKey } from 'vue';
+import { ref, computed, inject, shallowReactive, shallowRef, type InjectionKey } from 'vue';
 import PQueue from 'p-queue';
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import {
@@ -57,7 +57,7 @@ export class WorkspaceTransfers {
 	readonly #uploads = new PQueue({ concurrency: 3 });
 	readonly #retryFiles = new Map<string, { file: File; directory: string }>();
 	readonly #uploadOutcomes = new Map<string, UploadOutcome>();
-	readonly #uploadTreePaths = new Map<string, string[]>();
+	readonly #uploadTreePaths = shallowReactive(new Map<string, string[]>());
 	readonly #completedIds = new Set<string>();
 	readonly #backendIds = new Set<string>();
 	readonly #controllers = new Map<string, AbortController>();
@@ -423,6 +423,19 @@ export class WorkspaceTransfers {
 		}
 	}
 
+	#treeSelection(id: string, remote: string, entries: readonly UploadTreeEntry[]) {
+		this.#uploadTreePaths.set(
+			id,
+			entries.map(({ path, file }) => (file ? path : path + '/')),
+		);
+		return {
+			label: entries[0].path,
+			paths: entries.filter(({ path }) => !path.includes('/')).map(({ path }) => remote + path),
+			totalBytes: entries.reduce((size, { file }) => size + (file?.size ?? 0), 0),
+			totalItems: entries.length,
+		};
+	}
+
 	async uploadTree(sessionId: string, directory: string, entries: readonly UploadTreeEntry[], destination = '') {
 		if (this.#signal.aborted || !entries.length) return;
 		const taskId = workspaceUuid();
@@ -430,26 +443,19 @@ export class WorkspaceTransfers {
 		const signal = AbortSignal.any([controller.signal, this.#signal]);
 		const batch: UploadBatch = { id: taskId, tree: true };
 		const remote = directory.replace(/\/$/u, '') + '/';
-		this.#uploadTreePaths.set(
-			taskId,
-			entries.map(({ path, file }) => (file ? path : path + '/')),
-		);
 		this.#controllers.set(taskId, controller);
 		this.tasks.value.push({
 			id: taskId,
 			kind: 'upload',
 			state: 'queued',
-			label: entries[0].path,
+			...this.#treeSelection(taskId, remote, entries),
 			source: '',
 			destination,
-			paths: entries.filter(({ path }) => !path.includes('/')).map(({ path }) => remote + path),
 			destinationPath: directory,
 			sessionIds: [sessionId],
 			sessionIdentity: this.#sessionIdentity(sessionId),
-			totalBytes: entries.reduce((size, { file }) => size + (file?.size ?? 0), 0),
 			bytes: 0,
 			completedItems: 0,
-			totalItems: entries.length,
 			currentFile: '',
 			speed: 0,
 			fallback: false,
@@ -475,12 +481,11 @@ export class WorkspaceTransfers {
 				(answer === 'overwrite' ? overwrite : skip).add(name);
 			}
 			signal.throwIfAborted();
-			const selected = entries.filter(({ path }) => !skip.has(path));
+			const selected = entries.filter(({ path, file }) => !file || !skip.has(path));
 			const task = this.tasks.value.find(({ id }) => id === taskId);
 			if (task) {
 				task.state = 'queued';
-				task.totalItems = selected.length;
-				task.totalBytes = selected.reduce((size, { file }) => size + (file?.size ?? 0), 0);
+				if (skip.size) Object.assign(task, this.#treeSelection(taskId, remote, selected));
 			}
 			await this.#uploads.add(
 				() => {

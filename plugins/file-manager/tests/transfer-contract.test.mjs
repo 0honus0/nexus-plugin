@@ -133,6 +133,53 @@ test('accepted moves consume only their own cut even when the target panel close
 	assert.equal(shared.clipboard.value, undefined);
 });
 
+test('folder history and request both exclude skipped files, including a skipped root', async (t) => {
+	const signal = new AbortController().signal;
+	let submitted;
+	const context = {
+		signal,
+		app: {
+			http: {
+				async request(path, { body }) {
+					if (path.endsWith('/preview')) return Response.json({ conflicts: ['skip.txt', 'folder/old.txt'] });
+					submitted = JSON.parse(body.get('manifest')).entries;
+					return new Response(null, { status: 204 });
+				},
+			},
+			ws: { connect() {} },
+			log: { report: assert.fail },
+		},
+	};
+	const shared = new WorkspaceFilesState(
+		ref([]),
+		computed(() => []),
+	);
+	t.after(() => shared.dispose());
+	const transfers = new WorkspaceTransfers(context, signal, shared);
+	t.after(() => transfers.dispose());
+	const pending = transfers.uploadTree(session, '/target', [
+		{ path: 'skip.txt', file: new File(['a'], 'skip.txt') },
+		{ path: 'folder' },
+		{ path: 'folder/old.txt', file: new File(['ab'], 'old.txt') },
+		{ path: 'folder/new.txt', file: new File(['xyz'], 'new.txt') },
+	]);
+	await new Promise((resolve) => setImmediate(resolve));
+	const [prompt] = transfers.uploadConflicts.value;
+	assert.equal(prompt.label, 'skip.txt');
+	transfers.resolveUploadConflict(prompt.id, 'skip', true);
+	await pending;
+	const [item] = transfers.history.value;
+	assert.deepEqual(
+		submitted.map(({ path }) => path),
+		['folder', 'folder/new.txt'],
+	);
+	assert.deepEqual(transfers.pathsFor(item), ['folder/', 'folder/new.txt']);
+	assert.deepEqual(item.paths, ['/target/folder']);
+	assert.equal(item.label, 'folder');
+	assert.equal(item.completedItems, 2);
+	assert.equal(item.bytes, 3);
+});
+
 test('only a complete reconnect snapshot can retire local upload retry files', async (t) => {
 	const signal = new AbortController().signal;
 	let socket;

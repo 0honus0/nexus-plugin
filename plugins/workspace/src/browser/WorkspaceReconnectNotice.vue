@@ -67,7 +67,7 @@
 		padding: 12px;
 		border: 1px solid var(--ui-border);
 		border-radius: 14px;
-		background: var(--ui-raised);
+		background: var(--ui-surface);
 		box-shadow: 0 4px 16px #0002;
 		color: var(--ui-text);
 		font-size: 14px;

@@ -22,6 +22,8 @@ class Fixture {
 	focused = 0;
 	active = shallowRef();
 	connectionId = randomUUID();
+	catalog = shallowRef({ connections: [{ id: this.connectionId, host: 'alpha', port: 22, updatedAt: 10 }] });
+	requests = [];
 
 	constructor(t) {
 		const context = {
@@ -46,6 +48,8 @@ class Fixture {
 						} else assert.equal(path, 'sessions');
 						if (options.method === 'GET') return schema.parse({ items: await this.live });
 						this.opened++;
+						this.requests.push(JSON.parse(options.body));
+						if (this.challenge) return schema.parse({ result: await this.challenge });
 						const session = {
 							connectionId: this.connectionId,
 							id: randomUUID(),
@@ -93,7 +97,7 @@ class Fixture {
 				this.documents.push({ tab, remove });
 				return true;
 			},
-			shallowRef(),
+			shallowRef({ catalog: this.catalog }),
 			{ track() {} },
 		);
 		t.after(() => this.files.dispose());
@@ -419,3 +423,56 @@ test('file retry and missing-session recovery stay bound to the original termina
 	assert.equal(f.opened, 3);
 	assert.deepEqual(f.removed, ['sessions/' + original.session.id, 'sessions/' + retried.session.id]);
 });
+
+test('standalone and destination confirmations keep the profile revision selected by the user', async (t) => {
+	const f = new Fixture(t);
+	const fingerprint = 'SHA256:' + 'a'.repeat(43);
+	for (const purpose of ['tab', 'destination']) {
+		f.challenge = { state: 'confirm-host', fingerprint };
+		f.files.openFileSession(purpose, f.connectionId, purpose);
+		const entry = f.files.get(purpose);
+		await entry.opening;
+		assert.deepEqual(entry.host.address, { host: 'alpha', port: 22 });
+		f.challenge = undefined;
+		f.files.confirm(purpose);
+		await entry.opening;
+		const expected = { connectionId: f.connectionId, expectedUpdatedAt: 10 };
+		assert.deepEqual(f.requests.slice(-2), [expected, { ...expected, hostKeyFingerprint: fingerprint }]);
+		assert.ok(entry.session);
+	}
+});
+
+for (const timing of ['before', 'after']) {
+	test(
+		'editing a standalone target ' + timing + ' a confirmation arrives invalidates the pending prompt',
+		async (t) => {
+			const f = new Fixture(t);
+			const challenge = Promise.withResolvers();
+			f.challenge = challenge.promise;
+			f.files.openFileSession('a', f.connectionId);
+			const entry = f.files.get('a');
+			await Promise.resolve();
+
+			const edit = () => {
+				f.catalog.value = { connections: [{ id: f.connectionId, host: 'beta', port: 23, updatedAt: 11 }] };
+			};
+
+			if (timing === 'before') edit();
+			challenge.resolve({ state: 'confirm-host', fingerprint: 'SHA256:' + 'a'.repeat(43) });
+			await entry.opening;
+			if (timing === 'after') {
+				assert.equal(entry.state, 'confirm-host');
+				edit();
+				await Promise.resolve();
+			}
+			assert.equal(entry.state, 'disconnected');
+			assert.equal(entry.host, undefined);
+			f.files.confirm('a');
+			assert.equal(f.requests.length, 1);
+			f.challenge = undefined;
+			f.files.openFileSession('b', f.connectionId);
+			await f.files.get('b').opening;
+			assert.equal(f.requests.at(-1).expectedUpdatedAt, 11);
+		},
+	);
+}

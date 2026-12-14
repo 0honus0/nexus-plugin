@@ -155,6 +155,12 @@ pub fn dial(
         }
     }
     let endpoint = input.get("endpoint");
+    if let Some(revision) = input.get("expectedUpdatedAt") {
+        if endpoint.is_some() {
+            return Err(INVALID);
+        }
+        args["expectedUpdatedAt"] = json!(revision.as_i64().filter(|v| *v >= 0).ok_or(INVALID)?);
+    }
     if let Some(old) = endpoint {
         // A target confirmation must never redirect an existing terminal.
         // Jump-host confirmations remain scoped to the checked route.
@@ -168,11 +174,12 @@ pub fn dial(
     let (status, res) = rpc(host, CONNECTIONS, "dial", args)?;
     if status != 200 {
         match res["code"].as_str() {
-            Some(
-                "CONNECTIONS_TARGET_CHANGED"
-                | "CONNECTIONS_TARGET_HOST_KEY_CHANGED"
-                | "CONNECTIONS_TARGET_HOST_KEY_CONFIRM",
-            ) if endpoint.is_some() => return Err(TARGET_CHANGED),
+            Some("CONNECTIONS_TARGET_CHANGED") => return Err(TARGET_CHANGED),
+            Some("CONNECTIONS_TARGET_HOST_KEY_CHANGED" | "CONNECTIONS_TARGET_HOST_KEY_CONFIRM")
+                if endpoint.is_some() =>
+            {
+                return Err(TARGET_CHANGED)
+            }
             Some("CONNECTIONS_CREDENTIAL_CHANGED") if endpoint.is_some() => {
                 return Err(Problem(409, "WORKSPACE_RECONNECT_CREDENTIAL_CHANGED"))
             }

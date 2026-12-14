@@ -7,6 +7,7 @@ import {
 	provide,
 	ref,
 	shallowReactive,
+	watch,
 	type PropType,
 	type Ref,
 } from 'vue';
@@ -46,6 +47,7 @@ interface FileWindowSession {
 	readonly signal: AbortSignal;
 	readonly connectionId: string;
 	readonly terminal?: TerminalFileTarget;
+	readonly expectedUpdatedAt?: number;
 	readonly purpose: 'tab' | 'destination';
 	readonly directory: Ref<string>;
 	readonly previews: PreviewSession;
@@ -95,6 +97,12 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			),
 			computed(() => connections.value?.catalog.value.connections ?? []),
 		);
+		const stopConfirmations = watch(this.#files.connections, () => {
+			for (const [id, entry] of this.#entries) {
+				if (entry.state === 'confirm-host' && !entry.terminal && !this.#currentProfile(entry)) this.cancel(id);
+			}
+		});
+		this.#signal.addEventListener('abort', stopConfirmations, { once: true });
 		this.#transfers = new WorkspaceTransfers(context, this.#signal, this.#files);
 		resume.track(this, this.#signal);
 		const removeGuard = view.onBeforeClose((event) => {
@@ -226,6 +234,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			previews: new PreviewSession(signal),
 			connectionId,
 			terminal,
+			expectedUpdatedAt: terminal ? undefined : this.#profile(connectionId)?.updatedAt,
 			purpose,
 			directory,
 			panelBusy: false,
@@ -366,6 +375,17 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		);
 	}
 
+	#profile(connectionId: string) {
+		return this.connections.value?.catalog.value.connections.find(({ id }) => id === connectionId);
+	}
+
+	#currentProfile(entry: FileWindowSession) {
+		return (
+			entry.expectedUpdatedAt !== undefined &&
+			this.#profile(entry.connectionId)?.updatedAt === entry.expectedUpdatedAt
+		);
+	}
+
 	#open(id: string, entry: FileWindowSession): void {
 		if (entry.opening || this.#signal.aborted) return;
 		entry.state = 'opening';
@@ -373,16 +393,22 @@ export class FileManagerWindow implements FileManagerWindowApi {
 
 		const request = Promise.resolve().then(async () => {
 			signal.throwIfAborted();
-			const connection = this.connections.value?.catalog.value.connections.find(
-				({ id }) => id === entry.connectionId,
-			);
+			// Keep every confirmation on the revision selected for this attempt.
+			if (!entry.terminal && !this.#currentProfile(entry)) return this.cancel(id);
+			const connection = this.#profile(entry.connectionId);
 			const address =
 				entry.terminal?.endpoint ?? (connection && { host: connection.host, port: connection.port });
 			const client = new FileClient(this.context, signal);
 			const { result } = await client.request(
 				entry.terminal ? 'terminal-sessions' : 'sessions',
 				'POST',
-				{ ...entry.trust, ...(entry.terminal ?? { connectionId: entry.connectionId }) },
+				{
+					...entry.trust,
+					...(entry.terminal ?? {
+						connectionId: entry.connectionId,
+						expectedUpdatedAt: entry.expectedUpdatedAt,
+					}),
+				},
 				OpenFileSessionResultSchema,
 			);
 			if (signal.aborted || this.#entries.get(id) !== entry) {
@@ -390,6 +416,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 				return;
 			}
 			if (result.state === 'confirm-host') {
+				if (!entry.terminal && !this.#currentProfile(entry)) return this.cancel(id);
 				entry.host = address ? { ...result, address } : result;
 				entry.state = 'confirm-host';
 				return;

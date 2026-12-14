@@ -8,7 +8,7 @@
 
 新插件在清单声明对 `@nexus-terminal/file-manager` 的依赖，通过 `context.use` 取得 `files` 服务，在依赖作用域内调用 `files.bindWindow(view, scope)`。每个窗口绑定一次。调用 `openSession(ownerId, { connectionId, endpoint })` 后，给 `panel` 传入相同的 `ownerId` 和可见状态 `active`。关闭标签前用 `prepareClose` 核对草稿，确认关闭后调用 `closeSession`。
 
-工作区传入该终端连接时的 `endpoint`。嵌入面板首次打开、重试或恢复丢失的文件会话都调用 `POST /terminal-sessions`，提交 `connectionId`、`endpoint` 和可选的跳板指纹。此入口不接受目标指纹替换。工作区和文件管理器必须成套更新，不按当前档案或旧入口兜底。独立窗口和明确指定的发送目标仍走 `POST /sessions`。
+工作区传入该终端连接时的 `endpoint`。嵌入面板首次打开、重试或恢复丢失的文件会话都调用 `POST /terminal-sessions`，提交 `connectionId`、`endpoint` 和可选的跳板指纹。此入口不接受目标指纹替换。工作区和文件管理器必须成套更新，不按当前档案或旧入口兜底。独立窗口和明确指定的发送目标仍走 `POST /sessions`。浏览器在选定档案时记下版本，首次打开和逐次确认都提交同一 `expectedUpdatedAt`。连接管理在实际拨号所用的档案快照中核对该可选版本，变化时返回 409，文件管理器撤回过期的确认。请核对已更新的档案后重新选择。
 
 `binding` 是紧凑 JSON 数组 `[connectionId, host（ASCII 小写）, port, username, credentialId, credentialUpdatedAt, route, fingerprint]` 的 SHA-256 小写十六进制摘要，直接连接的路由为 `null`。这是来源一致性检查，不代替宿主授权。元数据比对通过后，由连接管理在拨号快照中通过 `expected.manual=false` 和 `previousFingerprint` 再校验。结果不匹配时关闭新句柄，不创建文件会话。连接或身份已变更时拒绝自动切换；原连接仍可使用，切换需显式新建终端。
 

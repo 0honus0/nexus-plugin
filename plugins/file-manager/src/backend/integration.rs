@@ -115,6 +115,10 @@ impl Host for Fixture {
                     "host":"example","fingerprint":PIN,"port":if mode=="late-target"{23}else{22},"username":"hidden",
                     "credentialId":CREDENTIAL,"credentialUpdatedAt":if mode=="late-login"{13}else{12}})
             }
+            "dial" if self.dial_mode.get() == "stale-profile" => {
+                assert_eq!(args["expectedUpdatedAt"], 1234);
+                return Ok(reply(409, json!({"code":"CONNECTIONS_TARGET_CHANGED"})));
+            }
             "dial" if args["hostKeyFingerprint"] != PIN => {
                 return Ok(reply(
                     409,
@@ -418,6 +422,42 @@ pub(crate) fn open(h: &Fixture, s: &mut State) -> String {
         .as_str()
         .unwrap()
         .into()
+}
+
+#[test]
+fn standalone_dial_guards_both_initial_and_confirmed_requests() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let open = |s: &mut State, b| s.http(&h, request("POST", "/sessions", b));
+    for invalid in [json!(-1), json!("1234"), json!(null)] {
+        assert_eq!(
+            open(
+                &mut s,
+                json!({"connectionId":CONNECTION,"expectedUpdatedAt":invalid})
+            )
+            .unwrap_err(),
+            INVALID
+        );
+    }
+    h.dial_mode.set("stale-profile");
+    let mut body = json!({"connectionId":CONNECTION,"expectedUpdatedAt":1234});
+    for confirmed in [false, true] {
+        if confirmed {
+            body["hostKeyFingerprint"] = json!(PIN);
+        }
+        assert_eq!(
+            open(&mut s, body.clone()).unwrap_err(),
+            Problem(409, "WORKSPACE_RECONNECT_TARGET_CHANGED")
+        );
+        assert!(s.sessions.is_empty());
+    }
+    h.dial_mode.set("");
+    assert_eq!(
+        open(&mut s, body).unwrap()["body"]["result"]["state"],
+        "opened"
+    );
+    assert!(s.stop(&h));
+    assert_eq!(h.closed.get(), 1);
 }
 
 #[test]

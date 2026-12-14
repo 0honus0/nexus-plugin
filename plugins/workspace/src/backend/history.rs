@@ -8,7 +8,7 @@ use crate::{
 use anstyle_parse::state::{state_change, Action, State};
 use nexus_plugin::Host;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc};
 
 const CHUNK: usize = 64 << 10;
 const REPLAY: usize = 128 << 10;
@@ -93,7 +93,10 @@ impl Boundary {
 }
 
 pub fn plain(text: &str) -> String {
-    let mut state = State::Ground;
+    plain_from(State::Ground, text)
+}
+
+fn plain_from(mut state: State, text: &str) -> String {
     text.chars()
         .filter(|&ch| {
             if ch.is_ascii() {
@@ -109,6 +112,9 @@ pub fn plain(text: &str) -> String {
 #[derive(Default)]
 pub struct History {
     chunks: Blocks,
+    // ANSI parser state at each block start already visited by the replay
+    // scanner. Trimming keeps these aligned with the retained blocks.
+    page_states: VecDeque<State>,
     start: usize,
     end: usize,
     replay_start: usize,
@@ -144,7 +150,9 @@ impl History {
     }
 
     fn trim(&mut self, pos: usize) {
-        self.chunks.drain(..pos / CHUNK - self.start / CHUNK);
+        let retired = pos / CHUNK - self.start / CHUNK;
+        self.chunks.drain(..retired);
+        self.page_states.drain(..retired);
         self.start = pos;
     }
 
@@ -167,6 +175,9 @@ impl History {
         let cut = self.cut(REPLAY);
         while self.replay_start < cut {
             let pos = self.replay_start;
+            if pos.is_multiple_of(CHUNK) {
+                self.page_states.push_back(self.boundary.state);
+            }
             let block = &self.chunks[pos / CHUNK - self.start / CHUNK][pos % CHUNK..];
             let count = block.len().min(cut - pos);
             self.boundary.consume(&block[..count]);
@@ -188,6 +199,28 @@ impl History {
         result
     }
 
+    fn page_state(&self, start: usize) -> State {
+        // Resume the parser at the nearest checkpoint. Scan at most one
+        // block for an older page, never the preceding retained journal.
+        let (mut state, mut pos) = if start >= self.replay_start {
+            (self.boundary.state, self.replay_start)
+        } else {
+            (
+                self.page_states[start / CHUNK - self.start / CHUNK],
+                start - start % CHUNK,
+            )
+        };
+        while pos < start {
+            let block = self.block(pos);
+            let count = block.len().min(start - pos);
+            for &byte in &block[..count] {
+                advance(&mut state, byte);
+            }
+            pos += count;
+        }
+        state
+    }
+
     pub fn page(&self, before: Option<usize>) -> Value {
         let mut end = before.unwrap_or(self.end).clamp(self.start, self.end);
         while end > self.start && end < self.end && self.block(end)[0] & 0xc0 == 0x80 {
@@ -207,10 +240,60 @@ impl History {
                 }
             }
         }
-        json!({"data":plain(&String::from_utf8_lossy(text)), "before":(start>self.start).then_some(start), "truncated":self.start>0})
+        let data = plain_from(self.page_state(start), &String::from_utf8_lossy(text));
+        json!({"data":data, "before":(start>self.start).then_some(start), "truncated":self.start>0})
     }
 
     pub fn export(&self, host: &dyn Host, headers: Value) -> Reply {
         streams::start(host, 200, headers, self.chunks.clone(), self.start % CHUNK)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paged_text_resumes_styles_across_chunks_and_utf8_boundaries() {
+        // A colour escape straddles a block boundary. Request different end
+        // cursors: the page starts inside the CSI, and then inside a glyph.
+        for prefix in [11, CHUNK - 2, CHUNK * 3 - 2] {
+            let mut log = History::default();
+            let lead = "a".repeat(prefix);
+            log.append(&lead, true);
+            log.append("\x1b[", true);
+            log.append("32m中🌱\x1b[0m", true);
+            log.append(&"z".repeat(PAGE), true);
+            for offset in [1, 2, 3, 4, 6, 7, 9, 10, 11, 14, 15] {
+                let end = prefix + offset + PAGE;
+                let recent = log.page(Some(end));
+                let before = recent["before"].as_u64().unwrap() as usize;
+                let older = log.page(Some(before));
+                let joined = [
+                    older["data"].as_str().unwrap(),
+                    recent["data"].as_str().unwrap(),
+                ]
+                .concat();
+                let expected = format!("{lead}中🌱{}", "z".repeat(end - prefix - 16));
+                assert!(joined == expected, "prefix={prefix}, offset={offset}");
+            }
+        }
+    }
+
+    #[test]
+    fn paged_text_does_not_reveal_control_fragments_after_trimming() {
+        let mut log = History::default();
+        log.append(&"a".repeat(CHUNK - 2), true);
+        log.append("\x1b[32m", true);
+        log.append(&"x".repeat(REPLAY - 3), true);
+        log.unmark();
+        let page = log.page(None);
+        assert_eq!(page["truncated"], true);
+        assert_eq!(page["before"], Value::Null);
+        assert!(page["data"] == "x".repeat(REPLAY - 3));
+        // A second mark can append to the same rolling buffer.
+        log.append("中", true);
+        let page = log.page(None);
+        assert!(page["data"] == "x".repeat(REPLAY - 3) + "中");
     }
 }

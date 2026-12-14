@@ -8,6 +8,8 @@ export const messages = {
 			CREDENTIALS_IN_USE: '认证信息正在使用中。',
 			CREDENTIALS_REENTRANT_WRITE: '另一项认证更新需要先完成。',
 			CREDENTIALS_INVALID_REQUEST: '请检查填写的认证信息。',
+			CREDENTIALS_PRIVATE_KEY_REQUIRED: '请选择一个有效的私钥文件。',
+			CONNECTIONS_INLINE_CREDENTIAL_SAVED: '新认证已单独保存，可在「认证管理」中查看或删除。',
 			CREDENTIALS_KEY_INVALID: '私钥格式或口令不正确，请检查后重试。',
 			CREDENTIALS_KEY_TYPE_UNSUPPORTED: '暂不支持此密钥类型。',
 			CREDENTIALS_FILE_TOO_LARGE: '私钥文件不能超过 64 KiB。',
@@ -154,6 +156,9 @@ export const messages = {
 			CREDENTIALS_IN_USE: 'The credential is in use.',
 			CREDENTIALS_REENTRANT_WRITE: 'Finish the current credential update before starting another.',
 			CREDENTIALS_INVALID_REQUEST: 'Check the required credential fields.',
+			CREDENTIALS_PRIVATE_KEY_REQUIRED: 'Select a valid private key file.',
+			CONNECTIONS_INLINE_CREDENTIAL_SAVED:
+				'The new credential was saved separately. Review or remove it in Credentials.',
 			CREDENTIALS_KEY_INVALID: 'Invalid private key or passphrase.',
 			CREDENTIALS_KEY_TYPE_UNSUPPORTED: 'This key type is not supported.',
 			CREDENTIALS_FILE_TOO_LARGE: 'Private key files must not exceed 64 KiB.',

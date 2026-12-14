@@ -32,9 +32,22 @@ test('each editor owns one draft and one completion even across late catalog rea
 		tags: ['saved'],
 	};
 	let persisted = record;
+	let dependent;
+	let writes = 0;
+	let refuseSave = false;
 	const original = { id: crypto.randomUUID(), name: 'same', username: 'user', type: 'password' };
 	const chosen = { ...original, id: crypto.randomUUID() };
-	const credentials = { items: shallowRef([original]), loaded: ref(true) };
+	const credentials = {
+		items: shallowRef([original]),
+		loaded: ref(true),
+
+		async create(input) {
+			writes++;
+			const created = { id: crypto.randomUUID(), name: input.name, type: input.type, username: input.username };
+			this.items.value = [...this.items.value, created];
+			return created;
+		},
+	};
 	const client = new ConnectionsClient({
 		signal: lifetime.signal,
 
@@ -50,10 +63,11 @@ test('each editor owns one draft and one completion even across late catalog rea
 				async json(path, _schema, request) {
 					if (path === '/catalog') {
 						await loaded.promise;
-						return { revision: 1, connections: [persisted], tags: [] };
+						return { revision: 1, connections: dependent ? [persisted, dependent] : [persisted], tags: [] };
 					}
 					assert.equal(path, '/connections/' + record.id);
 					assert.equal(request.method, 'PUT');
+					if (refuseSave) throw new Error('CONNECTIONS_JUMP_IN_USE');
 					persisted = { ...record, ...JSON.parse(request.body).connection };
 					return persisted;
 				},
@@ -170,4 +184,27 @@ test('each editor owns one draft and one completion even across late catalog rea
 	props.onSaved(persisted);
 	assert.deepEqual(reopened.results, [undefined]);
 	assert.deepEqual(reports, ['CONNECTION_SAVED']);
+
+	// A connection that acquired a dependent after the editor was opened is no
+	// longer eligible for a proxy route. Check before writing the inline secret.
+	const draft = (await mount().ready).editor;
+	draft.chosenMode.value = 'create';
+	draft.inlineCredential.value.username = 'inline';
+	draft.inlineCredential.value.password = 'test-fixture';
+	draft.route.value = { kind: 'proxy', protocol: 'socks5', host: 'proxy.local', port: 1080 };
+	dependent = { id: crypto.randomUUID(), route: { kind: 'jump', connectionIds: [record.id] } };
+	refuseSave = true;
+	await draft.save();
+	assert.equal(writes, 0);
+	assert.equal(reports.at(-1), 'CONNECTIONS_JUMP_IN_USE');
+
+	// A race after preflight must tell the user that the credential exists.
+	dependent = undefined;
+	await draft.save();
+	assert.equal(writes, 1);
+	assert.ok(reports.includes('CONNECTIONS_INLINE_CREDENTIAL_SAVED'));
+	refuseSave = false;
+	await draft.save();
+	assert.equal(writes, 1);
+	assert.equal(persisted.credentialId, credentials.items.value.at(-1).id);
 });

@@ -287,9 +287,34 @@
 		const prepared = prepare();
 		if (!prepared) return;
 		const { connection, credInput } = prepared;
+		const editId = props.duplicate ? undefined : defaults?.id;
+		let createdInline = false;
 		saving.value = true;
 		try {
 			if (credInput) {
+				// The credential and connection are separate writes. Recheck the
+				// editable route against the latest catalog before persisting a secret.
+				if (editId || connection.route?.kind === 'jump') {
+					await client.refresh(signal);
+					if (signal.aborted) return;
+					const entries = catalog.value.connections;
+					if (editId && !entries.some(({ id }) => id === editId)) throw new Error('CONNECTIONS_NOT_FOUND');
+					if (
+						editId &&
+						!canUseAsSshJumpHost(connection) &&
+						entries.some(({ route }) => route?.kind === 'jump' && route.connectionIds.includes(editId))
+					)
+						throw new Error('CONNECTIONS_JUMP_IN_USE');
+					if (
+						connection.route?.kind === 'jump' &&
+						connection.route.connectionIds.some(
+							(id) =>
+								id === editId ||
+								!entries.some((entry) => entry.id === id && canUseAsSshJumpHost(entry)),
+						)
+					)
+						throw new Error('CONNECTIONS_JUMP_INVALID');
+				}
 				const api = credentials.value;
 				if (!api) throw new Error('CREDENTIALS_CATALOG_UNAVAILABLE');
 				const created = await api.create(credInput, {
@@ -297,18 +322,23 @@
 					signal,
 					silent: true,
 				});
-				if (signal.aborted || credentials.value !== api) return;
+				createdInline = true;
+				if (signal.aborted) return;
+				if (credentials.value !== api) throw new Error('CREDENTIALS_CATALOG_UNAVAILABLE');
 				connection.credentialId = created.id;
 				credentialId.value = created.id;
 				inlineCredential.value.password = '';
 				inlineCredential.value.privateKey = '';
 				inlineCredential.value.passphrase = '';
 			}
-			const saved = await client.save(connection, props.duplicate ? undefined : defaults?.id, props.view, signal);
+			const saved = await client.save(connection, editId, props.view, signal);
 			if (signal.aborted) return;
 			emit('saved', saved);
 		} catch (cause) {
 			client.report(cause, signal);
+			// A late failure or lost receipt does not imply that the new record
+			// is unused. Never delete it or create a duplicate on retry.
+			if (createdInline) client.report(new Error('CONNECTIONS_INLINE_CREDENTIAL_SAVED'), signal);
 		} finally {
 			saving.value = false;
 		}

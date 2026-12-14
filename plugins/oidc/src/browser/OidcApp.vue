@@ -58,7 +58,12 @@
 	const invalidIssuer = computed(
 		() => checkedIssuer.value && !OidcIssuerInputSchema.safeParse(form.value.issuer).success,
 	);
-	const invalidOrigin = computed(() => checkedOrigin.value && !OidcOriginSchema.safeParse(form.value.origin).success);
+	const otherOrigin = computed(
+		() => OidcOriginSchema.safeParse(form.value.origin).success && form.value.origin !== location.origin,
+	);
+	const invalidOrigin = computed(
+		() => otherOrigin.value || (checkedOrigin.value && !OidcOriginSchema.safeParse(form.value.origin).success),
+	);
 	const bindingInput = computed(() =>
 		OidcBindingInputSchema.safeParse(
 			form.value.authMethod === 'none' ? { ...form.value, clientSecret: undefined } : form.value,
@@ -73,6 +78,13 @@
 			saved.clientId === form.value.clientId.trim()
 		);
 	});
+
+	const needsSecret = computed(
+		() => form.value.authMethod !== 'none' && !keepSecret.value && !form.value.clientSecret,
+	);
+	const canBind = computed(
+		() => !formDisabled.value && bindingInput.value.success && !otherOrigin.value && !needsSecret.value,
+	);
 
 	function apply(value: OidcStatus) {
 		checkedIssuer.value = false;
@@ -128,7 +140,7 @@
 
 	async function bind() {
 		const input = bindingInput.value;
-		if (formDisabled.value || !input.success) return;
+		if (!canBind.value || !input.success) return;
 		cancelBinding();
 		const request = new AbortController();
 		bindingRequest = request;
@@ -238,7 +250,7 @@
 						v-if="form.authMethod !== 'none'"
 						class="oidc-field-full"
 						:label="t('clientSecret')"
-						:hint="keepSecret ? t('keepSecret') : undefined"
+						:hint="keepSecret ? t('keepSecret') : needsSecret ? t('needsSecret') : undefined"
 						v-slot="{ id, describedby }"
 					>
 						<UiInput
@@ -263,7 +275,7 @@
 				</header>
 				<UiField
 					:label="t('origin')"
-					:hint="invalidOrigin ? t('invalidOrigin') : undefined"
+					:hint="otherOrigin ? t('otherOrigin') : invalidOrigin ? t('invalidOrigin') : undefined"
 					v-slot="{ id, describedby }"
 				>
 					<UiInput
@@ -333,7 +345,7 @@
 					appearance="ghost"
 					loading-animation="spinner"
 					:loading="binding"
-					:disabled="formDisabled || !bindingInput.success"
+					:disabled="!canBind"
 				>
 					<template #leading><Save :size="16" aria-hidden="true" /></template>
 					{{ t('save') }}

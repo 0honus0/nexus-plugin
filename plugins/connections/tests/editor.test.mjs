@@ -35,16 +35,20 @@ test('each editor owns one draft and one completion even across late catalog rea
 	let dependent;
 	let writes = 0;
 	let refuseSave = false;
+	let dropReceipt = false;
 	const original = { id: crypto.randomUUID(), name: 'same', username: 'user', type: 'password' };
 	const chosen = { ...original, id: crypto.randomUUID() };
 	const credentials = {
 		items: shallowRef([original]),
 		loaded: ref(true),
 
+		async refresh() {},
+
 		async create(input) {
 			writes++;
 			const created = { id: crypto.randomUUID(), name: input.name, type: input.type, username: input.username };
 			this.items.value = [...this.items.value, created];
+			if (dropReceipt) throw new TypeError('network failure');
 			return created;
 		},
 	};
@@ -212,5 +216,26 @@ test('each editor owns one draft and one completion even across late catalog rea
 	refuseSave = false;
 	await draft.save();
 	assert.equal(writes, 1);
+	assert.equal(persisted.credentialId, credentials.items.value.at(-1).id);
+
+	// The server persisted the credential but its POST receipt was lost.
+	// Repeated Save must ask for confirmation instead of writing a duplicate.
+	const lost = (await mount().ready).editor;
+	lost.chosenMode.value = 'create';
+	lost.inlineCredential.value.username = 'unconfirmed';
+	lost.inlineCredential.value.password = 'test-fixture';
+	dropReceipt = true;
+	await lost.save();
+	assert.equal(writes, 2);
+	assert.equal(reports.at(-1), 'CONNECTIONS_INLINE_CREDENTIAL_UNCERTAIN');
+	assert.equal(lost.inlineCredential.value.password, '');
+	await lost.save();
+	assert.equal(lost.picker.value, 'target');
+	lost.finishPicker();
+	await lost.save();
+	assert.equal(lost.picker.value, 'target');
+	lost.finishPicker(credentials.items.value.at(-1));
+	await lost.save();
+	assert.equal(writes, 2);
 	assert.equal(persisted.credentialId, credentials.items.value.at(-1).id);
 });

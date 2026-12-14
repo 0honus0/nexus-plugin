@@ -4,7 +4,7 @@
 	import type { Credential, CredentialInput } from '@nexus-terminal/credentials/credentials-client-api';
 	import { useI18n } from 'vue-i18n';
 	import { computed, onScopeDispose, ref, toRaw, useId, watch } from 'vue';
-	import type { PluginWindowApi } from 'nexus-terminal/browser';
+	import { PluginHttpError, type PluginWindowApi } from 'nexus-terminal/browser';
 	import { UiDialog, UiButton, UiInput, UiSelect, UiField } from 'nexus-terminal/browser/ui';
 	import { Activity, KeyRound, Save, Upload } from '@lucide/vue';
 	import type { ConnectionTestInput } from '../shared/connection-http-types.js';
@@ -55,6 +55,7 @@
 	const route = ref<SshRoute>(structuredClone(toRaw(defaults?.route ?? { kind: 'direct' })));
 	const testing = ref<ConnectionTestInput>();
 	const saving = ref(false);
+	const uncertainCredential = ref(false);
 	const picker = ref<'target' | 'proxy'>();
 	const lifetime = new AbortController();
 	const signal = AbortSignal.any([props.signal, lifetime.signal]);
@@ -137,8 +138,10 @@
 		const destination = picker.value;
 		picker.value = undefined;
 		if (!item || signal.aborted || !destination || saving.value) return;
-		if (destination === 'target' && acceptsCredential(draft.value.type, item.type)) credentialId.value = item.id;
-		else if (destination === 'proxy' && route.value.kind === 'proxy' && acceptsCredential('proxy', item.type))
+		if (destination === 'target' && acceptsCredential(draft.value.type, item.type)) {
+			credentialId.value = item.id;
+			uncertainCredential.value = false;
+		} else if (destination === 'proxy' && route.value.kind === 'proxy' && acceptsCredential('proxy', item.type))
 			route.value.credentialId = item.id;
 	}
 
@@ -293,11 +296,15 @@
 
 	async function save() {
 		if (saving.value || signal.aborted) return;
+		if (uncertainCredential.value && canInlineCreate.value) {
+			picker.value = 'target';
+			return;
+		}
 		const prepared = prepare();
 		if (!prepared) return;
 		const { connection, credInput } = prepared;
 		const editId = props.duplicate ? undefined : defaults?.id;
-		let createdInline = false;
+		let inlineStage: 'none' | 'creating' | 'saved' = 'none';
 		saving.value = true;
 		try {
 			if (credInput) {
@@ -326,28 +333,46 @@
 				}
 				const api = credentials.value;
 				if (!api) throw new Error('CREDENTIALS_CATALOG_UNAVAILABLE');
+				inlineStage = 'creating';
 				const created = await api.create(credInput, {
 					view: props.view,
 					signal,
 					silent: true,
 				});
-				createdInline = true;
+				inlineStage = 'saved';
 				if (signal.aborted) return;
-				if (credentials.value !== api) throw new Error('CREDENTIALS_CATALOG_UNAVAILABLE');
 				connection.credentialId = created.id;
 				credentialId.value = created.id;
 				inlineCredential.value.password = '';
 				inlineCredential.value.privateKey = '';
 				inlineCredential.value.passphrase = '';
+				if (credentials.value !== api) throw new Error('CREDENTIALS_CATALOG_UNAVAILABLE');
 			}
 			const saved = await client.save(connection, editId, props.view, signal);
 			if (signal.aborted) return;
 			emit('saved', saved);
 		} catch (cause) {
+			if (
+				inlineStage === 'creating' &&
+				!signal.aborted &&
+				!(cause instanceof PluginHttpError && cause.status < 500) &&
+				!(cause instanceof Error && cause.message === 'CREDENTIALS_INVALID_REQUEST')
+			) {
+				// A lost POST receipt leaves no trustworthy ID. Never infer one
+				// from the name or silently repeat the non-idempotent write.
+				uncertainCredential.value = true;
+				credentialId.value = 'none';
+				inlineCredential.value.password = '';
+				inlineCredential.value.privateKey = '';
+				inlineCredential.value.passphrase = '';
+				client.report(new Error('CONNECTIONS_INLINE_CREDENTIAL_UNCERTAIN'), signal);
+				await credentials.value?.refresh(signal).catch((error) => client.report(error, signal, false));
+				return;
+			}
 			client.report(cause, signal);
 			// A late failure or lost receipt does not imply that the new record
 			// is unused. Never delete it or create a duplicate on retry.
-			if (createdInline) client.report(new Error('CONNECTIONS_INLINE_CREDENTIAL_SAVED'), signal);
+			if (inlineStage === 'saved') client.report(new Error('CONNECTIONS_INLINE_CREDENTIAL_SAVED'), signal);
 		} finally {
 			saving.value = false;
 		}
@@ -431,7 +456,10 @@
 							class="connections-segmented__item"
 							:aria-pressed="credentialMode === 'create'"
 							:disabled="saving"
-							@click="chosenMode = 'create'"
+							@click="
+								uncertainCredential = false;
+								chosenMode = 'create';
+							"
 						>
 							{{ t('createNewCredential') }}
 						</button>
@@ -440,6 +468,7 @@
 				<div v-if="credentialMode === 'select' || !canInlineCreate" class="connections-credential">
 					<UiSelect
 						v-model="credentialId"
+						@update:model-value="uncertainCredential = false"
 						:placeholder="t(ambiguous ? 'chooseCredential' : 'noCredential')"
 						:invalid="ambiguous"
 						:options="credentialOptions"

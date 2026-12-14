@@ -117,7 +117,7 @@ try {
 		});
 	}
 
-	await verifyConnectionActions(page, fixture, duplicatePorts);
+	await verifyConnectionActions(page, duplicatePorts.length);
 	await verifyProxyPicker(page);
 
 	async function verifyConnectionLabels(view) {

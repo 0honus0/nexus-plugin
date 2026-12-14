@@ -28,6 +28,7 @@
 	}>();
 	const emit = defineEmits<{
 		overlayChange: [open: boolean];
+		removed: [name: string];
 	}>();
 	const { t } = useI18n({ useScope: 'parent' });
 	const client = useConnections();
@@ -77,8 +78,13 @@
 			await client.removeTag(tag.id, props.view);
 			if (props.signal.aborted) return;
 			selected.value = selected.value.filter((name) => name !== tag.name);
-			pending.value = undefined;
-			void client.refresh(props.signal).catch((cause) => client.report(cause, props.signal));
+			try {
+				await client.refresh(props.signal);
+				if (!props.signal.aborted) emit('removed', tag.name);
+			} finally {
+				// DELETE already succeeded even if the following read fails.
+				pending.value = undefined;
+			}
 		} catch (cause) {
 			client.report(cause, props.signal);
 		} finally {

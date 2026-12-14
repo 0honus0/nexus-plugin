@@ -340,4 +340,61 @@ test('each editor owns one draft and one completion even across late catalog rea
 		assert.equal(unsupported.prepare(), undefined);
 		assert.equal(reports.at(-1), 'CONNECTIONS_HOST_INVALID');
 	});
+
+	await t.test('confirmed global tag removals advance only an otherwise identical saved snapshot', async () => {
+		dropReceipt = false;
+		credentials.loaded.value = true;
+
+		async function setupTags() {
+			persisted = { ...record, tags: ['Alpha', 'Beta'], updatedAt: persisted.updatedAt + 1 };
+			await client.refresh();
+			const { editor } = await mount().ready;
+			editor.draft.value.notes = 'local unsaved notes';
+			editor.draft.value.tags.push('new draft tag');
+			return editor;
+		}
+
+		async function remove(editor, tag, changes = {}) {
+			persisted = {
+				...persisted,
+				updatedAt: persisted.updatedAt + 1,
+				tags: persisted.tags.filter((name) => name !== tag),
+				...changes,
+			};
+			editor.draft.value.tags = editor.draft.value.tags.filter((name) => name !== tag);
+			await client.refresh();
+			editor.onTagRemoved(tag);
+		}
+
+		const draft = await setupTags();
+		await remove(draft, 'Alpha');
+		await remove(draft, 'Beta');
+		await draft.save();
+		assert.equal(reports.at(-1), 'CONNECTION_SAVED');
+		assert.deepEqual(persisted.tags, ['new draft tag']);
+		assert.equal(persisted.notes, 'local unsaved notes');
+
+		for (const changes of [
+			{ notes: 'peer notes' },
+			{ host: 'replacement.test' },
+			{ credentialId: original.id },
+			{ tags: ['Beta', 'another'] },
+			{ route: { kind: 'jump', connectionIds: [crypto.randomUUID()] } },
+		]) {
+			const stale = await setupTags();
+			await remove(stale, 'Alpha', changes);
+			const before = persisted;
+			await stale.save();
+			assert.equal(reports.at(-1), 'CONNECTIONS_EDIT_CHANGED');
+			assert.equal(persisted, before);
+			assert.equal(stale.draft.value.notes, 'local unsaved notes');
+		}
+
+		// No acknowledgement plus fresh snapshot means no version advancement.
+		const unconfirmed = await setupTags();
+		persisted = { ...persisted, tags: ['Beta'], updatedAt: persisted.updatedAt + 1 };
+		unconfirmed.onTagRemoved('Alpha');
+		await unconfirmed.save();
+		assert.equal(reports.at(-1), 'CONNECTIONS_EDIT_CHANGED');
+	});
 });

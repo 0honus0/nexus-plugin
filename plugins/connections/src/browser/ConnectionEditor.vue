@@ -195,6 +195,21 @@
 		}
 	}
 
+	// A global tag deletion changes the persisted row even while its editor
+	// is open. Advance only on our confirmed deletion and a fresh snapshot
+	// matching the previous server row minus exactly that tag. Never compare
+	// to the draft: it may contain other unsaved changes.
+	let editBase = props.duplicate ? undefined : defaults;
+
+	function onTagRemoved(name: string) {
+		const before = editBase;
+		if (!before?.tags.includes(name) || signal.aborted) return;
+		const after = catalog.value.connections.find(({ id }) => id === before.id);
+		if (!after || after.updatedAt <= before.updatedAt) return;
+		const expected = { ...before, tags: before.tags.filter((tag) => tag !== name), updatedAt: after.updatedAt };
+		if (JSON.stringify(after) === JSON.stringify(expected)) editBase = after;
+	}
+
 	const tagOverlay = ref(false);
 	const formId = useId();
 	const types = computed(() => ConnectionTypeSchema.options.map((value) => ({ value, label: t('types.' + value) })));
@@ -339,7 +354,7 @@
 			submitting = true;
 			const saved = await client.save(connection, editId, props.view, signal, {
 				inlineCredential: credInput,
-				expectedUpdatedAt: editId ? defaults?.updatedAt : undefined,
+				expectedUpdatedAt: editBase?.updatedAt,
 			});
 			if (signal.aborted) return;
 			emit('saved', saved);
@@ -604,6 +619,7 @@
 					:signal="signal"
 					:view="view"
 					:disabled="saving"
+					@removed="onTagRemoved"
 					@overlay-change="tagOverlay = $event"
 			/></UiField>
 			<UiField :label="t('notes')" v-slot="field">

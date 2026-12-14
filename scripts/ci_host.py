@@ -1,0 +1,46 @@
+"""Select the matching official host release, or pin a source build for joint work."""
+import json
+import os
+import re
+import subprocess
+
+from plugin_sources import compatible, plugins
+
+HOST = '0honus0/nexus-terminal'
+
+
+def select(releases, branch, requirements):
+    for item in releases:
+        if item['draft'] or item['prerelease'] != (branch == 'dev'):
+            continue
+        tag = item['tag_name']
+        match = re.fullmatch(r'v(\d+\.\d+\.\d+)' + (r'-dev\.\d+' if branch == 'dev' else ''), tag)
+        if not match or not all(compatible(match[1], required) for required in requirements):
+            continue
+        name = f'nexus-terminal-{match[1]}.tgz'
+        asset, = [a for a in item['assets'] if a['name'] == name]
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}', asset.get('digest') or ''):
+            raise ValueError(f'{tag} has no verified SDK digest')
+        return tag, name, asset['digest'][7:]
+    return branch, '', ''
+
+
+def main():
+    branch = os.environ['BRANCH']
+    ref = os.environ.get('HOST_REF')
+    name = digest = ''
+    if not ref:
+        # Only a missing compatible release permits a source build. API errors are fatal.
+        data = subprocess.check_output(['gh', 'api', '--paginate', f'repos/{HOST}/releases?per_page=100',
+                                        '--jq', '.[] | @json'], text=True)
+        requirements = [p['peerDependencies']['nexus-terminal'] for p in plugins().values()]
+        ref, name, digest = select(map(json.loads, data.splitlines()), branch, requirements)
+    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._/-]*', ref):
+        raise ValueError('Expected a host branch, tag or commit')
+    print(f'Host {ref}, SDK {name or "from source"}')
+    with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+        print(f'ref={ref}\nsdk={name}\ndigest={digest}', file=output)
+
+
+if __name__ == '__main__':
+    main()

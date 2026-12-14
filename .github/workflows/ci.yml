@@ -1,51 +1,127 @@
 name: Plugin CI
 
 on:
-  workflow_call:
   push:
-    branches: [dev]
+    branches: [dev, main]
   pull_request:
-    branches: [main, dev]
+    branches: [dev, main]
   workflow_dispatch:
     inputs:
       host_ref:
-        description: Matching Nexus Terminal branch or commit
+        description: Optional host branch or commit for a joint source build
         type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: plugin-ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  BRANCH: ${{ github.base_ref || github.ref_name }}
+  CARGO_TARGET_DIR: ${{ github.workspace }}/plugin/target
 
 jobs:
   source:
+    name: Check / Host selection and release plan
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       host: ${{ steps.host.outputs.commit }}
+      sdk: ${{ steps.source.outputs.sdk }}
+      tag: ${{ steps.source.outputs.ref }}
+      digest: ${{ steps.source.outputs.digest }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: plugin
           persist-credentials: false
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOST_REF: ${{ inputs.host_ref }}
+        run: python3 plugin/scripts/ci_host.py
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: host
         with:
           repository: 0honus0/nexus-terminal
-          ref: ${{ inputs.host_ref || github.base_ref || github.ref_name }}
+          ref: ${{ steps.source.outputs.ref }}
           path: host
           persist-credentials: false
-      - name: Validate versions and exercise the offline release flow
-        working-directory: plugin
+      - working-directory: plugin
         run: |
-          python3 scripts/release.py check
+          python3 scripts/release.py check --branch "$BRANCH"
           python3 scripts/test_release.py
 
-  checks:
+  rust:
+    name: Check / Rust and desktop contract
     needs: source
-    strategy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - *plugin
+      - &host
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 0honus0/nexus-terminal
+          ref: ${{ needs.source.outputs.host }}
+          path: host
+          persist-credentials: false
+      - uses: ./plugin/.github/actions/node
+      - uses: ./plugin/.github/actions/cargo
+        with:
+          profile: check
+      - run: pnpm --dir plugin install --frozen-lockfile
+      - run: bash plugin/scripts/check-rust.sh
+
+  web:
+    name: Build / Browser plugins
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - *plugin
+      - *host
+      - uses: ./plugin/.github/actions/node
+      - run: pnpm --dir host install --frozen-lockfile
+      - name: Fetch the matching SDK or build the pinned host source
+        env:
+          SDK: ${{ needs.source.outputs.sdk }}
+          DIGEST: ${{ needs.source.outputs.digest }}
+          TAG: ${{ needs.source.outputs.tag }}
+        run: |
+          if [[ -n "$SDK" ]]; then
+            curl -fsSL "https://github.com/0honus0/nexus-terminal/releases/download/$TAG/$SDK" -o "$SDK"
+            echo "$DIGEST  $SDK" | sha256sum -c -
+            mkdir -p host/dist/sdk
+            tar xzf "$SDK" -C host/dist/sdk --strip-components=1
+          else
+            pnpm --dir host build:sdk
+            pnpm --dir host build:frontend
+            (cd host && node scripts/bundle.mjs)
+          fi
+      - working-directory: plugin
+        run: |
+          pnpm install --frozen-lockfile
+          python3 scripts/release.py check --branch "$BRANCH" --sdk node_modules/nexus-terminal
+          pnpm check
+          pnpm test:unit
+          pnpm --dir ../host test:ui-parts
+          pnpm build
+      - run: tar cf browser.tar plugin/plugins/*/dist/browser host/dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser
+          path: browser.tar
+          retention-days: 2
+          if-no-files-found: error
+
+  native:
+    name: Build / Native plugins (${{ matrix.arch }})
+    needs: source
+    strategy: &linux
       fail-fast: false
       matrix:
         include:
@@ -54,62 +130,108 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/plugin/target
-      NEXUS_TEST_CATALOG: ${{ github.workspace }}/plugin/dist/native/catalog.json
-    defaults:
-      run:
-        working-directory: plugin
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *plugin
+      - *host
+      - uses: ./plugin/.github/actions/cargo
         with:
-          path: plugin
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          profile: release
+      - run: python3 plugin/scripts/build_native.py libraries
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          repository: 0honus0/nexus-terminal
-          ref: ${{ needs.source.outputs.host }}
-          path: host
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          package_json_file: plugin/package.json
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '26.13.1'
-          cache: pnpm
-          cache-dependency-path: |
-            host/pnpm-lock.yaml
-            plugin/pnpm-lock.yaml
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+          name: libraries-${{ matrix.arch }}
+          path: libraries
+          retention-days: 2
+          if-no-files-found: error
+
+  harness:
+    name: Build / Integration tests (${{ matrix.arch }})
+    needs: source
+    strategy: *linux
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - *host
+      - &go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.27.5'
           cache-dependency-path: host/go.sum
-      - run: bash scripts/package-all.sh http://127.0.0.1:8765 "$PWD/dist/native"
-      - run: python3 scripts/check-packages.py "$NEXUS_TEST_CATALOG"
-      - run: pnpm format:check
-      - run: pnpm test:unit
-      - run: pnpm --dir ../host test:ui-parts
-      - run: bash scripts/check-rust.sh
-      - run: go -C ../host test -race ./...
-      - name: Build the loopback host and exercise login plugins
+      - run: go -C host test -race -c -o ../host.test ./tests/host
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harness-${{ matrix.arch }}
+          path: host.test
+          retention-days: 2
+          if-no-files-found: error
+
+  verify:
+    name: Verify / Packages and host (${{ matrix.arch }})
+    needs: [source, web, native, harness]
+    strategy: *linux
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      NEXUS_TEST_CATALOG: ${{ github.workspace }}/plugin/dist/native/catalog.json
+      NEXUS_TEST_IMAGE: nexus-terminal:plugin-ci
+    steps:
+      - *plugin
+      - *host
+      - *go
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{browser,libraries-${{ matrix.arch }},harness-${{ matrix.arch }}}'
+          path: inputs
+      - name: Assemble and validate the exact packages under test
         run: |
-          pnpm exec playwright install --with-deps --only-shell chromium
-          pnpm --dir ../host build:frontend
-          pnpm --dir ../host build:backend
-          NEXUS_TEST_OIDC_BROWSER=1 NEXUS_TEST_PASSKEY_CATALOG="$NEXUS_TEST_CATALOG" go -C ../host test -count=1 -run '^(TestNativeOIDC|TestPasskeyLogin)$' ./tests/host
-      - name: Install the workspace and file manager separately and exercise terminal workflows
-        run: node plugins/workspace/tests/browser.mjs
-      - name: Exercise the remote desktop on loopback
-        run: node plugins/remote-desktop/tests/browser.mjs
-      - name: Install packaged plugins in the host image
+          tar xf inputs/browser/browser.tar
+          chmod +x inputs/harness-${{ matrix.arch }}/host.test
+          python3 plugin/scripts/package_all.py http://127.0.0.1:8765 plugin/dist/native --libraries inputs/libraries-${{ matrix.arch }}
+          python3 plugin/scripts/check-packages.py "$NEXUS_TEST_CATALOG"
+      - name: Prepare the matching host image
+        env:
+          SDK: ${{ needs.source.outputs.sdk }}
+          COMMIT: ${{ needs.source.outputs.host }}
         run: |
-          docker build -t nexus-terminal:plugin-ci ../host
-          NEXUS_TEST_IMAGE=nexus-terminal:plugin-ci go -C ../host test -count=1 -run '^TestNativeImage$' ./tests/host
+          if [[ -n "$SDK" ]]; then
+            image="ghcr.io/0honus0/nexus-terminal:sha-$COMMIT"
+            docker pull "$image"
+            test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$COMMIT"
+            docker tag "$image" "$NEXUS_TEST_IMAGE"
+          else
+            channel=dev
+            if [[ "$BRANCH" == main ]]; then channel=latest; fi
+            docker build --build-arg WEB_SOURCE=prepared --build-arg RELEASE_CHANNEL="$channel" -t "$NEXUS_TEST_IMAGE" host
+          fi
+      - uses: ./plugin/.github/actions/node
+        if: matrix.arch == 'amd64'
+      - name: Prepare Chromium and browser fixtures
+        if: matrix.arch == 'amd64'
+        run: |
+          pnpm --dir host install --frozen-lockfile
+          pnpm --dir plugin install --frozen-lockfile
+          pnpm --dir plugin exec playwright install --with-deps --only-shell chromium
+          container=$(docker create "$NEXUS_TEST_IMAGE")
+          docker cp "$container:/nexus" host/dist/nexus-dev
+          docker rm "$container"
+          echo "NEXUS_TEST_OIDC_BROWSER=1" >> "$GITHUB_ENV"
+          echo "NEXUS_TEST_PASSKEY_CATALOG=$NEXUS_TEST_CATALOG" >> "$GITHUB_ENV"
+      - name: Run native integration, login and image tests
+        working-directory: host/tests/host
+        run: ../../../inputs/harness-${{ matrix.arch }}/host.test -test.v -test.run '^(TestNative|TestPasskeyLogin$)'
+      - name: Verify connections, workspace and remote desktop in Chromium
+        if: matrix.arch == 'amd64'
+        working-directory: plugin
+        env:
+          NEXUS_TEST_HOST: ${{ github.workspace }}/host/dist/nexus-dev
+        run: |
+          node plugins/connections/tests/catalog-focus-browser.mjs
+          node plugins/workspace/tests/browser.mjs
+          node plugins/remote-desktop/tests/browser.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nexus-plugins-linux-${{ matrix.arch }}
           path: plugin/dist/native
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14

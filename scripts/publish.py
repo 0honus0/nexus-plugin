@@ -1,4 +1,4 @@
-"""Publish the tested official artifacts. Only the main release job runs this."""
+"""Publish the tested official artifacts. Only manual dev and main jobs may publish."""
 
 import json
 import os
@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 
-from release import REPOSITORY, assemble, encode, filename, merge, plan, plugins, tag, validate_archive
+from release import CATALOGS, REPOSITORY, assemble, encode, filename, merge, plan, plugins, tag, validate_archive
 
 
 def run(*args, data=None):
@@ -22,25 +22,25 @@ def api(method, path, body):
 
 
 def verify_run(env):
-    if (env.get('GITHUB_REPOSITORY') != REPOSITORY or env.get('GITHUB_REF') != 'refs/heads/main'
-            or env.get('GITHUB_EVENT_NAME') not in ('push', 'workflow_dispatch')
+    ref = env.get('GITHUB_REF', '')
+    branch = ref.removeprefix('refs/heads/')
+    if (env.get('GITHUB_REPOSITORY') != REPOSITORY or not ref.startswith('refs/heads/')
+            or branch not in CATALOGS or env.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
             or not re.fullmatch(r'[0-9a-f]{40}', env.get('GITHUB_SHA', ''))):
-        raise ValueError('Only the official main release job may publish')
-    if env['GITHUB_EVENT_NAME'] == 'workflow_dispatch' and not env.get('RELEASE_PLUGIN'):
-        raise ValueError('Manual release requires one plugin')
+        raise ValueError('Only manual releases from the official main or dev branch may publish')
+    return branch
 
 
-def verify_source(source, head):
-    # Another completed publication may have appended to catalog.json.
+def verify_source(source, head, branch):
     run('git', 'merge-base', '--is-ancestor', source, head)
-    run('git', 'diff', '--quiet', source, head, '--', '.', ':(exclude)catalog.json')
+    run('git', 'diff', '--quiet', source, head, '--', '.', ':(exclude)' + CATALOGS[branch])
 
 
-def current_main(source):
-    run('git', 'fetch', '--no-tags', 'origin', 'refs/heads/main')
+def current_catalog(source, branch):
+    run('git', 'fetch', '--no-tags', 'origin', 'refs/heads/' + branch)
     head = run('git', 'rev-parse', 'FETCH_HEAD')
-    verify_source(source, head)
-    return head, json.loads(run('git', 'show', 'FETCH_HEAD:catalog.json'))
+    verify_source(source, head, branch)
+    return head, json.loads(run('git', 'show', 'FETCH_HEAD:' + CATALOGS[branch]))
 
 
 def release_info(name):
@@ -52,17 +52,18 @@ def release_info(name):
         raise
 
 
-def publish_assets(release, artifacts, source):
+def publish_assets(release, artifacts, source, branch):
     package = release['package']
-    name = tag(package)
+    name = tag(package, branch)
     ref = 'refs/tags/' + name
     if run('git', 'tag', '--list', name):
-        verify_source(run('git', 'rev-parse', ref + '^{commit}'), source)
+        verify_source(run('git', 'rev-parse', ref + '^{commit}'), source, branch)
     else:
         api('POST', 'refs', {'ref': ref, 'sha': source})
     info = release_info(name)
     if info is None:
         run('gh', 'release', 'create', name, '--verify-tag', '--draft', '--latest=false',
+            '--prerelease=' + str(branch == 'dev').lower(),
             '--title', name, '--notes', f'{package["name"]} {package["version"]}')
         info = release_info(name)
     existing = {asset['name'] for asset in info['assets']}
@@ -85,48 +86,48 @@ def publish_assets(release, artifacts, source):
         raise ValueError(f'{name}: release is still a draft')
 
 
-def update_catalog(source, releases):
-    # A non-forced ref update cannot discard a concurrent main commit.
+def update_catalog(source, releases, branch):
+    # A non-forced ref update cannot discard a concurrent commit.
     # Re-read and merge a concurrent catalog append on the next attempt.
     for _ in range(3):
-        head, catalog = current_main(source)
+        head, catalog = current_catalog(source, branch)
         updated = merge(catalog, releases)
         if updated == catalog:
             return
         tree = api('POST', 'trees', {
             'base_tree': run('git', 'rev-parse', head + '^{tree}'),
-            'tree': [{'path': 'catalog.json', 'mode': '100644', 'type': 'blob',
+            'tree': [{'path': CATALOGS[branch], 'mode': '100644', 'type': 'blob',
                       'content': encode(updated).decode()}],
         })
         commit = api('POST', 'commits', {
-            'message': 'Publish ' + ', '.join(tag(r['package']) for r in releases),
+            'message': 'Publish ' + ', '.join(tag(r['package'], branch) for r in releases),
             'tree': tree['sha'], 'parents': [head],
         })
         try:
-            api('PATCH', 'refs/heads/main', {'sha': commit['sha'], 'force': False})
+            api('PATCH', 'refs/heads/' + branch, {'sha': commit['sha'], 'force': False})
             return
         except subprocess.CalledProcessError as error:
             if not re.search(r'HTTP (409|422)', error.stderr):
                 raise
-    raise RuntimeError('Concurrent main updates prevented publication. Retry the same release.')
+    raise RuntimeError('Concurrent branch updates prevented publication. Retry the same release.')
 
 
 def publish(artifacts, env):
-    verify_run(env)
+    branch = verify_run(env)
     source = env['GITHUB_SHA']
     if run('git', 'rev-parse', 'HEAD') != source:
         raise ValueError('Checkout differs from the tested commit')
-    _, history = current_main(source)
+    _, history = current_catalog(source, branch)
     selected = plan(plugins(), history, env.get('RELEASE_PLUGIN', ''), env.get('RELEASE_VERSION', ''))
     if not selected:
         print('No unpublished versions')
         return
-    releases = assemble(selected, artifacts)
+    releases = assemble(selected, artifacts, branch)
     merge(history, releases)  # Validate the entire candidate before creating any tags.
     for release in releases:
-        current_main(source)
-        publish_assets(release, artifacts, source)
-    update_catalog(source, releases)
+        current_catalog(source, branch)
+        publish_assets(release, artifacts, source, branch)
+    update_catalog(source, releases, branch)
 
 
 if __name__ == '__main__':
@@ -135,4 +136,4 @@ if __name__ == '__main__':
     except ValueError as error:
         raise SystemExit(str(error)) from error
     except subprocess.CalledProcessError as error:
-        raise SystemExit(error.stderr or 'Release command failed. Check main and release tag sources.') from error
+        raise SystemExit(error.stderr or 'Release command failed. Check branch and release tag sources.') from error

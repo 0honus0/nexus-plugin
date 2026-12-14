@@ -13,6 +13,7 @@ from package_all import FORBIDDEN_SUFFIXES, encode, required_files
 from plugin_sources import PLUGINS, PREFIX, ROOT, compatible, dependencies, load, order, plugins, version
 
 REPOSITORY = '0honus0/nexus-plugin'
+CATALOGS = {'dev': 'catalog-dev.json', 'main': 'catalog.json'}
 ARCHES = {'amd64': 62, 'arm64': 183}
 BROWSER_EXPORTS = ('./browser', './browser/ui')
 
@@ -113,8 +114,8 @@ def plan(packages, catalog, plugin='', expected=''):
     return selected
 
 
-def tag(package):
-    return package['name'].removeprefix(PREFIX) + '/v' + package['version']
+def tag(package, branch='main'):
+    return package['name'].removeprefix(PREFIX) + '/v' + package['version'] + ('-dev' if branch == 'dev' else '')
 
 
 def filename(package, arch):
@@ -174,7 +175,7 @@ def validate_distribution(directory, package, release, arch):
     return integrity
 
 
-def assemble(selected, artifacts):
+def assemble(selected, artifacts, branch='main'):
     # Browser-only plugins are delivered once, from the tested amd64 bundle.
     sources = {arch: index(load(artifacts / arch / 'catalog.json')) for arch in ARCHES}
     releases = []
@@ -187,7 +188,7 @@ def assemble(selected, artifacts):
             integrity = validate_distribution(artifacts / arch, package, release, target)
             if native or arch == 'amd64':
                 file = filename(package, target)
-                url = f'https://github.com/{REPOSITORY}/releases/download/{tag(package)}/{file}'
+                url = f'https://github.com/{REPOSITORY}/releases/download/{tag(package, branch)}/{file}'
                 entry = {'tarball': url, 'integrity': integrity}
                 if native:
                     entry['platform'] = platform(arch)
@@ -218,6 +219,7 @@ def merge(catalog, releases):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['check', 'plan', 'preview'])
+    parser.add_argument('--branch', choices=CATALOGS, default='main')
     parser.add_argument('--plugin', default='')
     parser.add_argument('--version', default='')
     parser.add_argument('--artifacts', type=Path)
@@ -225,7 +227,7 @@ def main():
     args = parser.parse_args()
     packages = plugins()
     check_host(packages, ROOT.parent / 'host', args.sdk)
-    history = load(ROOT / 'catalog.json')
+    history = load(ROOT / CATALOGS[args.branch])
     if args.command == 'check':
         plan(packages, history)
         print(f'Validated {len(packages)} plugin manifests')
@@ -234,9 +236,9 @@ def main():
         if args.command == 'preview':
             if not args.artifacts:
                 parser.error('preview requires --artifacts')
-            print(encode(merge(history, assemble(chosen, args.artifacts))).decode(), end='')
+            print(encode(merge(history, assemble(chosen, args.artifacts, args.branch))).decode(), end='')
         else:
-            print(json.dumps([tag(pkg) for pkg in chosen.values()]))
+            print(json.dumps([tag(pkg, args.branch) for pkg in chosen.values()]))
 
 
 if __name__ == '__main__':

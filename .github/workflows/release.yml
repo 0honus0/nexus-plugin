@@ -1,54 +1,56 @@
 name: Plugin Release
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       plugin:
-        description: One plugin directory name, e.g. ssh
+        description: Plugin directory name, or leave empty for all unpublished versions
         type: string
-        required: true
       version:
-        description: Expected current version (optional)
+        description: Optional expected version for a single plugin
         type: string
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  verify:
-    if: github.ref == 'refs/heads/main' && github.repository == '0honus0/nexus-plugin'
-    uses: ./.github/workflows/ci.yml
-
   publish:
-    needs: verify
-    if: github.ref == 'refs/heads/main' && github.repository == '0honus0/nexus-plugin'
+    if: github.repository == '0honus0/nexus-plugin' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write
-    concurrency:
-      group: plugin-release-main
-      cancel-in-progress: false
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Locate verified artifacts
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verified-ci.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: nexus-plugins-linux-amd64
-          path: ${{ runner.temp }}/release/amd64
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: nexus-plugins-linux-arm64
-          path: ${{ runner.temp }}/release/arm64
-      - name: Publish immutable releases and append the catalog
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.ci.outputs.run }}
+          pattern: nexus-plugins-linux-*
+          path: ${{ runner.temp }}/release
+      - name: Publish verified packages and append the selected catalog
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_ARTIFACTS: ${{ runner.temp }}/release
           RELEASE_PLUGIN: ${{ inputs.plugin }}
           RELEASE_VERSION: ${{ inputs.version }}
-        run: python3 scripts/publish.py
+        run: |
+          for arch in amd64 arm64; do
+            mv "$RELEASE_ARTIFACTS/nexus-plugins-linux-$arch" "$RELEASE_ARTIFACTS/$arch"
+          done
+          python3 scripts/publish.py

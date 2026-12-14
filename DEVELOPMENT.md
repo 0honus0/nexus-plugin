@@ -26,7 +26,7 @@ bash scripts/check-rust.sh
 
 ## 本地插件目录
 
-根目录的 `catalog.json` 记录已发布版本。开发和联调请使用本次构建输出的 `dist/native/catalog.json`。
+根目录的 `catalog.json` 和 `catalog-dev.json` 分别记录正式版和开发版。开发和联调请使用本次构建输出的 `dist/native/catalog.json`。
 
 ```sh
 bash scripts/package-all.sh http://127.0.0.1:8765 "$PWD/dist/native"
@@ -94,14 +94,28 @@ python3 scripts/release.py plan --plugin ssh --version 0.1.0
 python3 scripts/release.py preview --artifacts dist/release > dist/catalog-preview.json
 ```
 
-## 正式发布
+## CI 和手动发布
 
-[Plugin CI](.github/workflows/ci.yml) 在 PR、重构分支推送及手动检查时只读运行。两台 Linux 运行器固定同一宿主提交，分别打包并验证 amd64、arm64。重构分支没有发布任务。向官方仓库 `main` 推送后，[Plugin Release](.github/workflows/release.yml) 调用同一套检查，全部通过才由独立任务取得 `contents: write`。希望单独重试某个插件时，在 GitHub Actions 选择 `Plugin Release`、`main` 和插件目录名，可填写当前版本进行复核。例如 SSH 插件可以用以下命令触发正式发布。
+[Plugin CI](.github/workflows/ci.yml) 在向 `dev`、`main` 推送、提交 PR 或手动运行时执行。选择目标渠道最新的兼容宿主 Release，按标签固定宿主提交，核对浏览器 SDK 的 SHA-256，并使用该提交的原生 SDK、测试代码与镜像。首次没有兼容 Release 时从同名宿主分支构建。手动指定 `host_ref` 可固定联调分支或提交。下载或摘要校验失败会终止流程。
+
+- **检查** 校验版本与依赖顺序，运行离线发布测试、Rust 格式检查、Clippy、单测及桌面契约检查。
+- **构建** 浏览器资源只产出一次。amd64 和 arm64 分别在原生运行器上编译动态库与带竞态检测的宿主集成测试程序。
+- **验证** 两个架构组包、核对清单与摘要、执行集成测试并在宿主镜像安装。amd64 额外用 Chromium 验证登录、连接管理、工作区和远程桌面。
+
+[Plugin Release](.github/workflows/release.yml) 只接受手动触发。选择分支后使用该分支当前提交成功的推送或手动 CI 产物，保存期为 14 天。若缺失，先运行 CI。默认按依赖顺序发布该渠道所有未发布版本。填写 `plugin` 可指定单个插件，`version` 可再检查一次清单版本。首次手动运行前，默认分支须包含该工作流。
+
+| 分支   | 标签                        | 目录               |
+| ------ | --------------------------- | ------------------ |
+| `dev`  | `<目录>/v<版本>-dev` 预发布 | `catalog-dev.json` |
+| `main` | `<目录>/v<版本>`            | `catalog.json`     |
+
+`check`、`plan` 和 `preview` 默认读取正式目录。开发渠道预演与单插件发布示例
 
 ```sh
-gh workflow run release.yml --ref main -f plugin=ssh -f version=0.1.0
+python3 scripts/release.py plan --branch dev
+gh workflow run release.yml --ref dev -f plugin=ssh -f version=0.1.0
 ```
 
-自动发布按依赖顺序创建 `<目录>/v<版本>` 标签和 Release 草稿。原生插件每个版本有两个 Linux glibc ABI 1 分发包。纯浏览器插件只发布一份不带平台字段的前端包，取自 amd64 的验证产物。上传后重新下载核对清单和 SHA-256，全部通过后再公开。所有选中版本就绪后，发布任务通过单次非强制更新把新记录追加到 [官方目录](https://raw.githubusercontent.com/0honus0/nexus-plugin/main/catalog.json)。
+版本取自各插件清单，同一渠道内已经公开的版本不可替换。原生插件发布两个 Linux glibc ABI 1 包，纯浏览器插件发布一份通用包。草稿上传后重新下载并核对 SHA-256，全部选中版本就绪后再非强制更新对应目录。目录提交由工作流令牌写入，需要继续发布另一插件时先对新提交运行 CI。
 
 若只有目录发生并发更新，任务会重读并合并。若源码发生变化，旧任务停止发布。部分上传失败时优先重跑原任务，已上传的同名文件必须与验证产物一致。若标签指向不同源码、公开版本缺少必要文件或摘要不一致，停止重试并检查发布记录，修正后使用新版本。

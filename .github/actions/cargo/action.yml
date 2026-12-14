@@ -1,0 +1,20 @@
+name: Cargo
+description: Separate release builds from clippy and test caches
+inputs:
+  profile:
+    description: Cargo build profile
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      id: rust
+      run: echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          plugin/target
+        key: cargo-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ inputs.profile }}-${{ hashFiles('plugin/**/Cargo.lock') }}

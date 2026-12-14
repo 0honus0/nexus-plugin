@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import ci_host
 import package_all
 import publish
 import release
@@ -446,16 +447,42 @@ class Release(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     release.assemble(selected, self.root)
 
-    def test_main_only(self):
+    def test_only_manual_branch_releases(self):
         env = {'GITHUB_REF': 'refs/heads/main', 'GITHUB_REPOSITORY': release.REPOSITORY,
-               'GITHUB_SHA': 'f' * 40, 'GITHUB_EVENT_NAME': 'push'}
-        publish.verify_run(env)
+               'GITHUB_SHA': 'f' * 40, 'GITHUB_EVENT_NAME': 'workflow_dispatch'}
+        self.assertEqual(publish.verify_run(env), 'main')
+        self.assertEqual(publish.verify_run({**env, 'GITHUB_REF': 'refs/heads/dev'}), 'dev')
         for field, value in [('GITHUB_REF', 'refs/heads/refactor/go-host'), ('GITHUB_REF', 'refs/tags/main'),
                              ('GITHUB_REPOSITORY', 'other/repo'), ('GITHUB_EVENT_NAME', 'pull_request'),
-                             ('GITHUB_EVENT_NAME', 'workflow_dispatch')]:
+                             ('GITHUB_EVENT_NAME', 'push')]:
             with self.assertRaises(ValueError):
                 publish.verify_run({**env, field: value})
         publish.verify_run({**env, 'GITHUB_EVENT_NAME': 'workflow_dispatch', 'RELEASE_PLUGIN': 'fixture-provider'})
+
+    def test_host_selection_and_missing_digest(self):
+        asset = {'name': 'nexus-terminal-0.1.1.tgz', 'digest': 'sha256:' + 'a' * 64}
+        dev = {'draft': False, 'prerelease': True, 'tag_name': 'v0.1.1-dev.123', 'assets': [asset]}
+        stable = dict(dev, prerelease=False, tag_name='v0.1.1')
+        for branch, expected in [('dev', dev), ('main', stable)]:
+            choice = ci_host.select([dict(expected, draft=True), stable, dev], branch, ['~0.1.0'])
+            self.assertEqual(choice, (expected['tag_name'], asset['name'], 'a' * 64))
+            self.assertEqual(ci_host.select([expected], branch, ['~0.2.0']), (branch, '', ''))
+        asset['digest'] = None
+        with self.assertRaises(ValueError):
+            ci_host.select([dev], 'dev', ['~0.1.0'])
+
+    def test_dev_release_is_isolated(self):
+        selected = {self.provider: self.packages[self.provider]}
+        bundles(self.root, selected)
+        item, = release.assemble(selected, self.root, 'dev')
+        for dist in item['distributions']:
+            self.assertIn('/fixture-provider/v1.2.3-dev/', dist['tarball'])
+        with patch.object(publish, 'current_catalog', return_value=('head', [])), \
+                patch.object(publish, 'run', return_value='tree'), \
+                patch.object(publish, 'api', return_value={'sha': 'abc'}) as api:
+            publish.update_catalog('source', [item], 'dev')
+        self.assertEqual(api.call_args_list[0].args[2]['tree'][0]['path'], 'catalog-dev.json')
+        self.assertEqual(api.call_args.args[1], 'refs/heads/dev')
 
     def test_publish_both_architectures_before_opening_draft(self):
         selected = {self.provider: self.packages[self.provider]}
@@ -478,7 +505,7 @@ class Release(unittest.TestCase):
         states = [None, {'isDraft': True, 'assets': []}, {'isDraft': False}]
         with patch.object(publish, 'run', command), patch.object(publish, 'api') as api, \
                 patch.object(publish, 'release_info', side_effect=states):
-            publish.publish_assets(item, self.root, 'source')
+            publish.publish_assets(item, self.root, 'source', 'main')
         api.assert_called_once_with('POST', 'refs', {'ref': 'refs/tags/fixture-provider/v1.2.3', 'sha': 'source'})
         self.assertEqual(events, ['create', 'upload', 'download', 'upload', 'download', 'edit'])
         self.assertEqual(len(assets), 2)
@@ -499,13 +526,13 @@ class Release(unittest.TestCase):
             (Path(args[-1]) / name).write_bytes((self.root / 'amd64' / name).read_bytes())
 
         with patch.object(publish, 'run', command), patch.object(publish, 'release_info', return_value=existing):
-            publish.publish_assets(item, self.root, 'source')
+            publish.publish_assets(item, self.root, 'source', 'main')
             item['distributions'][0]['integrity'] = 'different'
             with self.assertRaisesRegex(ValueError, 'differs from'):
-                publish.publish_assets(item, self.root, 'source')
+                publish.publish_assets(item, self.root, 'source', 'main')
             existing['assets'] = []
             with self.assertRaisesRegex(ValueError, 'missing'):
-                publish.publish_assets(item, self.root, 'source')
+                publish.publish_assets(item, self.root, 'source', 'main')
 
     def test_catalog_conflict_reloads_history(self):
         bundles(self.root, self.packages)
@@ -524,8 +551,8 @@ class Release(unittest.TestCase):
             return {'sha': 'hash'}
 
         with patch.object(publish, 'run', return_value='tree'), patch.object(publish, 'api', api), \
-                patch.object(publish, 'current_main', side_effect=history):
-            publish.update_catalog('source', releases[:1])
+                patch.object(publish, 'current_catalog', side_effect=history):
+            publish.update_catalog('source', releases[:1], 'main')
         self.assertEqual(writes[-1], release.merge(concurrent, releases[:1]))
 
 

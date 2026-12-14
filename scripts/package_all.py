@@ -125,7 +125,7 @@ def native_target():
     return target, arch
 
 
-def main(base, out, stage, backends, graph):
+def main(base, out, stage, backends, graph, libraries=None):
     url = urlsplit(base)
     if url.scheme not in {'http', 'https'} or not url.hostname or url.username is not None or url.query or url.fragment:
         raise ValueError('Invalid repository base URL')
@@ -141,7 +141,9 @@ def main(base, out, stage, backends, graph):
     catalog = []
     for key, package in packages.items():
         name = key.removeprefix(PREFIX)
-        library = build(name, package['version'], target) if 'backend' in package['nexus']['entry'] else None
+        library = None
+        if 'backend' in package['nexus']['entry']:
+            library = libraries / (name + '.so') if libraries else build(name, package['version'], target)
         suffix = '-linux-' + arch if library else ''
         archive = stage / f"{name}-{package['version']}{suffix}.tgz"
         distribution = {
@@ -164,9 +166,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('base')
     parser.add_argument('out', type=Path)
+    parser.add_argument('--libraries', type=Path, help='Use prebuilt native libraries for the current platform')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--backend', nargs='+', metavar='NAME')
     selection.add_argument('--backend-graph', metavar='ROOT')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='nexus-catalog-') as directory:
-        main(args.base, args.out, Path(directory), args.backend, args.backend_graph)
+        main(args.base, args.out, Path(directory), args.backend, args.backend_graph, args.libraries)

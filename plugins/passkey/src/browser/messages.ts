@@ -58,6 +58,8 @@ export const notices = {
 		PASSKEY_CHALLENGE_EXPIRED: 'The passkey request expired. Try again.',
 		PASSKEY_LOGIN_FAILED: 'No matching passkey could be verified for this site.',
 		PASSKEY_REGISTRATION_FAILED: 'Could not verify the new passkey.',
+		PASSKEY_REGISTRATION_UNCONFIRMED:
+			'Nexus did not receive registration confirmation. Check the list or reopen the app.',
 		PASSKEY_ALREADY_REGISTERED: 'This passkey is already registered.',
 		PASSKEY_BUSY: 'Too many passkey requests. Try again shortly.',
 		PASSKEY_NOT_FOUND: 'The passkey no longer exists.',
@@ -72,6 +74,7 @@ export const notices = {
 		PASSKEY_CHALLENGE_EXPIRED: '通行密钥请求已过期，请重试。',
 		PASSKEY_LOGIN_FAILED: '无法验证此站点对应的通行密钥。',
 		PASSKEY_REGISTRATION_FAILED: '无法验证新的通行密钥。',
+		PASSKEY_REGISTRATION_UNCONFIRMED: '未收到登记确认，请检查列表，必要时重新打开通行密钥。',
 		PASSKEY_ALREADY_REGISTERED: '此通行密钥已登记。',
 		PASSKEY_BUSY: '通行密钥请求过多，请稍后再试。',
 		PASSKEY_NOT_FOUND: '此通行密钥已不存在。',

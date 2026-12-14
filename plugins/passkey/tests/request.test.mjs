@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { PluginHttpError } from 'nexus-terminal/browser';
 import { registerPasskey, signInWithPasskey } from '../src/browser/passkey-client-api.ts';
 
 function browser(t) {
@@ -63,4 +64,97 @@ test('closing a view still aborts a registration waiting for options', async (t)
 		},
 	};
 	await assert.rejects(registerPasskey({ app: { http } }, owner.signal), { name: 'AbortError' });
+});
+
+function registration(t, { phase = 'verify', failure, abort } = {}) {
+	browser(t);
+	const owner = new AbortController();
+	const blob = new Uint8Array([1]).buffer;
+	const old = Object.getOwnPropertyDescriptor(navigator, 'credentials');
+	Object.defineProperty(navigator, 'credentials', {
+		configurable: true,
+		value: {
+			async create() {
+				if (phase === 'authenticator') throw failure;
+				return {
+					id: 'AQ',
+					rawId: blob,
+					response: { attestationObject: blob, clientDataJSON: blob },
+					type: 'public-key',
+
+					getClientExtensionResults: () => ({}),
+				};
+			},
+		},
+	});
+	t.after(() => {
+		if (old) Object.defineProperty(navigator, 'credentials', old);
+		else delete navigator.credentials;
+	});
+	const calls = [];
+	const result = { id: 'AQ', name: 'fixture', origin: 'https://nexus.example', createdAt: 0 };
+	const http = {
+		async json(path, _schema, { signal }) {
+			calls.push(path);
+			if (path.endsWith('/options')) {
+				if (phase === 'options') throw failure;
+				return { transaction: 'AQ', options: { challenge: 'AQ', user: { id: 'AQ' } } };
+			}
+			if (abort) owner.abort();
+			signal.throwIfAborted();
+			if (failure) throw failure;
+			return result;
+		},
+	};
+	return {
+		calls,
+		result,
+
+		submit: () => registerPasskey({ app: { http } }, owner.signal),
+	};
+}
+
+test('only a transport failure while receiving registration verification makes its receipt unknown', async (t) => {
+	for (const failure of [new TypeError('connection lost'), new DOMException('deadline', 'TimeoutError')]) {
+		await t.test(failure.name, async (t) => {
+			const { calls, submit } = registration(t, { failure });
+			await assert.rejects(
+				submit(),
+				(error) => error.message === 'PASSKEY_REGISTRATION_UNCONFIRMED' && error.cause === failure,
+			);
+			assert.deepEqual(calls, ['/passkeys/options', '/passkeys/verify']);
+		});
+	}
+});
+
+test('registration distinguishes a usable receipt, explicit rejection and cancellation from an unknown receipt', async (t) => {
+	await t.test('success', async (t) => {
+		const { submit, result } = registration(t);
+		assert.equal(await submit(), result);
+	});
+	await t.test('early options failure', async (t) => {
+		const failure = new TypeError('options network loss');
+		const { calls, submit } = registration(t, { failure, phase: 'options' });
+		await assert.rejects(submit(), (error) => error === failure);
+		assert.deepEqual(calls, ['/passkeys/options']);
+	});
+	await t.test('authenticator dismiss', async (t) => {
+		const { calls, submit } = registration(t, {
+			failure: new DOMException('dismissed', 'NotAllowedError'),
+			phase: 'authenticator',
+		});
+		await assert.rejects(submit(), (error) => error.message !== 'PASSKEY_REGISTRATION_UNCONFIRMED');
+		assert.deepEqual(calls, ['/passkeys/options']);
+	});
+	await t.test('explicit server response', async (t) => {
+		const failure = new PluginHttpError(422, 'PASSKEY_REGISTRATION_FAILED');
+		const { calls, submit } = registration(t, { failure });
+		await assert.rejects(submit(), (error) => error === failure);
+		assert.deepEqual(calls, ['/passkeys/options', '/passkeys/verify']);
+	});
+	await t.test('view abort', async (t) => {
+		const { calls, submit } = registration(t, { failure: new TypeError('network'), abort: true });
+		await assert.rejects(submit(), { name: 'AbortError' });
+		assert.deepEqual(calls, ['/passkeys/options', '/passkeys/verify']);
+	});
 });

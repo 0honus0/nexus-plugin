@@ -21,6 +21,12 @@ import {
 
 let cancelActiveCeremony: (() => void) | undefined;
 
+export class PasskeyRegistrationUnconfirmed extends Error {
+	constructor(cause: Error) {
+		super('PASSKEY_REGISTRATION_UNCONFIRMED', { cause });
+	}
+}
+
 // Give each HTTP exchange its own budget. The authenticator prompt belongs to the action.
 export function passkeyRequestSignal(lifetime: AbortSignal): AbortSignal {
 	return AbortSignal.any([lifetime, AbortSignal.timeout(15_000)]);
@@ -65,12 +71,19 @@ export async function registerPasskey(context: PluginContextApi, signal: AbortSi
 		},
 	);
 	const credential = await ceremony(signal, () => startRegistration({ optionsJSON: options }));
-	return context.app.http.json('/passkeys/verify', PasskeySchema, {
-		method: 'POST',
-		signal: passkeyRequestSignal(signal),
-		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ transaction, credential }),
-	});
+	try {
+		return await context.app.http.json('/passkeys/verify', PasskeySchema, {
+			method: 'POST',
+			signal: passkeyRequestSignal(signal),
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ transaction, credential }),
+		});
+	} catch (cause) {
+		signal.throwIfAborted();
+		if (cause instanceof TypeError || (cause instanceof DOMException && cause.name === 'TimeoutError'))
+			throw new PasskeyRegistrationUnconfirmed(cause);
+		throw cause;
+	}
 }
 
 const ErrorSchema = HttpProblemSchema.pick({ code: true });

@@ -17,6 +17,7 @@
 	import { PasskeyListSchema, PasskeyNameSchema, PasskeySchema, type Passkey } from '../shared/passkey-http-types.js';
 	import { messages } from './messages.js';
 	import {
+		PasskeyRegistrationUnconfirmed,
 		passkeyRequestSignal,
 		passkeysSupported,
 		registerPasskey,
@@ -57,7 +58,7 @@
 		return date ? t('renameMetaDated', { origin: item.origin, date }) : t('renameMeta', { origin: item.origin });
 	}
 
-	async function load() {
+	async function load(mode: 'normal' | 'reconcile' = 'normal') {
 		if (reading.value || view.signal.aborted) return;
 		reading.value = true;
 		const signal = passkeyRequestSignal(view.signal);
@@ -66,7 +67,7 @@
 			signal.throwIfAborted();
 			items.value = result.items;
 		} catch (cause) {
-			reportPasskeyFailure(context, cause, view.signal);
+			if (mode === 'normal') reportPasskeyFailure(context, cause, view.signal);
 		} finally {
 			reading.value = false;
 		}
@@ -86,6 +87,7 @@
 			context.app.log.report({ level: 'info', code: 'PASSKEY_ADDED', userVisible: true });
 		} catch (cause) {
 			reportPasskeyFailure(context, cause, view.signal);
+			if (cause instanceof PasskeyRegistrationUnconfirmed) await load('reconcile');
 		} finally {
 			adding.value = false;
 		}
@@ -162,7 +164,7 @@
 	<UiScrollArea class="passkey-app" :aria-label="t('title')" :aria-busy="reading">
 		<UiLoadingTiles v-if="reading && !items" class="passkey-empty" :label="t('loading')" />
 		<UiEmptyState v-else-if="!items" class="passkey-empty" :icon="Fingerprint" :title="t('loadFailed')">
-			<UiButton @click="load"><RefreshCw :size="16" />{{ t('retry') }}</UiButton>
+			<UiButton @click="load()"><RefreshCw :size="16" />{{ t('retry') }}</UiButton>
 		</UiEmptyState>
 		<UiEmptyState
 			v-else-if="items.length === 0"

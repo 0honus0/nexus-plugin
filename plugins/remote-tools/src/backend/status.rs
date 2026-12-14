@@ -169,22 +169,25 @@ fn parse(raw: &str, at: u64, previous: Option<&Sample>) -> Option<(Value, Sample
             _ => {}
         }
     }
-    let bytes = |key: &str| mem.get(key).copied().unwrap_or_default();
-    if sample.total <= 0.0 || !sample.total.is_finite() || bytes("MemTotal") <= 0.0 {
+    if sample.total <= 0.0 || !sample.total.is_finite() {
         return None;
     }
-    let available = mem
-        .get("MemAvailable")
-        .copied()
-        .unwrap_or_else(|| bytes("MemFree") + bytes("Buffers") + bytes("Cached"));
+    // Missing memory counters are not zero. Older kernels may omit
+    // MemAvailable; only use their fallback when all components arrived.
+    let bytes = |key: &str| mem.get(key).copied().filter(|n| n.is_finite());
+    let available = bytes("MemAvailable")
+        .or_else(|| Some(bytes("MemFree")? + bytes("Buffers")? + bytes("Cached")?));
     for (key, total, free) in [
         ("mem", bytes("MemTotal"), available),
         ("swap", bytes("SwapTotal"), bytes("SwapFree")),
     ] {
-        if total > 0.0 {
+        let Some(total) = total.filter(|n| *n > 0.0) else {
+            continue;
+        };
+        report[format!("{key}Total")] = json!(total);
+        if let Some(free) = free.filter(|n| n.is_finite()) {
             let used = (total - free).max(0.0);
             report[format!("{key}Used")] = json!(used);
-            report[format!("{key}Total")] = json!(total);
             report[format!("{key}Percent")] = json!(percent(used, total));
         }
     }
@@ -241,6 +244,46 @@ __NET__
 eth1: 1 0 0 0 0 0 0 0 2
 eth0: 100 1 0 0 0 0 0 0 200 2 0 0 0 0 0 0
 "#;
+
+    #[test]
+    fn incomplete_memory_counters_preserve_other_metrics_without_claiming_full_usage() {
+        let report = |memory: &str| {
+            let raw = format!("__MEMORY__\n{memory}\n__CPU__\ncpu 5 1 4 90\n__DISK__\ntmpfs 100 0 100 0% /\n__LOAD__\n0 0 0\n__NET__\neth0: 0 0 0 0 0 0 0 0 0\n");
+            let (v, _) = parse(&raw, 1000, None).unwrap();
+            assert_eq!(v["diskPercent"], 0.0);
+            assert_eq!(v["netInterface"], "eth0");
+            assert_eq!(v["loadAvg"], json!([0.0, 0.0, 0.0]));
+            v
+        };
+        for free in [
+            "",
+            "MemFree: 10 kB",
+            "Buffers: 10 kB\nCached: 20 kB",
+            "MemFree: 10 kB\nCached: 20 kB",
+            "MemFree: 1 kB\nBuffers: 2 kB",
+            "MemAvailable: n/a",
+        ] {
+            let v = report(&format!("MemTotal: 100 kB\nSwapTotal: 200 kB\n{free}"));
+            for key in ["memPercent", "memUsed", "swapPercent", "swapUsed"] {
+                assert!(v.get(key).is_none(), "{key}: {free}");
+            }
+            assert_eq!(v["memTotal"], 102400.0);
+            assert_eq!(v["swapTotal"], 204800.0);
+        }
+        let v = report("MemAvailable: 50 kB\nSwapTotal: 20 kB\nSwapFree: 0 kB");
+        assert!(v.get("memPercent").is_none() && v.get("memTotal").is_none());
+        assert_eq!(v["swapPercent"], 100.0);
+        let v = report("MemTotal: 100 kB\nMemAvailable: 0 kB\nSwapFree: 10 kB");
+        assert_eq!(v["memPercent"], 100.0);
+        assert!(v.get("swapTotal").is_none() && v.get("swapUsed").is_none());
+        let v = report("MemTotal: 100 kB\nMemAvailable: 100 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB");
+        assert_eq!(v["memPercent"], 0.0);
+        assert!(v.get("swapTotal").is_none() && v.get("swapPercent").is_none());
+        let v=report("MemTotal: 100 kB\nMemFree: 10 kB\nCached: 20 kB\nBuffers: 5 kB\nSwapTotal: 200 kB\nSwapFree: 200 kB");
+        assert_eq!(v["memPercent"], 65.0);
+        assert_eq!(v["swapPercent"], 0.0);
+        assert_eq!(v["swapUsed"], 0.0);
+    }
 
     #[test]
     fn server_status() {

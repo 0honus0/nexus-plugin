@@ -69,7 +69,7 @@ pub struct Session {
 }
 
 pub enum Open {
-    Ready(Session),
+    Ready(Session, Value),
     Trust(Value),
 }
 
@@ -77,10 +77,13 @@ const TARGET_CHANGED: Problem = Problem(409, "WORKSPACE_RECONNECT_TARGET_CHANGED
 
 // Match Workspace's authenticated origin without returning the username,
 // credential reference, route or any connection handle to the browser.
-fn matches_terminal(connection: &str, endpoint: &Value, actual: &Value) -> bool {
-    let Some(host) = actual["host"].as_str() else {
-        return false;
-    };
+fn authenticated_origin(connection: &str, actual: &Value) -> ResultValue {
+    let host = text(&actual["host"])?;
+    text(&actual["credentialId"])?;
+    actual["credentialUpdatedAt"]
+        .as_i64()
+        .filter(|n| *n >= 0)
+        .ok_or(FAILED)?;
     let binding = json!([
         connection,
         host.to_ascii_lowercase(),
@@ -91,12 +94,20 @@ fn matches_terminal(connection: &str, endpoint: &Value, actual: &Value) -> bool 
         actual["route"],
         actual["fingerprint"]
     ]);
-    endpoint["host"]
-        .as_str()
-        .is_some_and(|old| old.eq_ignore_ascii_case(host))
-        && endpoint["port"] == actual["port"]
+    Ok(
+        json!({"host":host,"port":actual["port"],"fingerprint":actual["fingerprint"],
+               "binding":format!("{:x}", Sha256::digest(binding.to_string()))}),
+    )
+}
+
+fn matches_terminal(endpoint: &Value, actual: &Value) -> bool {
+    endpoint["host"].as_str().is_some_and(|old| {
+        actual["host"]
+            .as_str()
+            .is_some_and(|host| old.eq_ignore_ascii_case(host))
+    }) && endpoint["port"] == actual["port"]
         && endpoint["fingerprint"] == actual["fingerprint"]
-        && endpoint["binding"] == format!("{:x}", Sha256::digest(binding.to_string()))
+        && endpoint["binding"] == actual["binding"]
 }
 
 fn terminal_expectation(host: &dyn Host, connection: &str, endpoint: &Value) -> ResultValue {
@@ -129,7 +140,7 @@ fn terminal_expectation(host: &dyn Host, connection: &str, endpoint: &Value) -> 
     let mut expected = json!({"host":profile["host"],"port":profile["port"],"route":profile["route"],
       "username":login["username"],"credentialId":profile["credentialId"],
       "credentialUpdatedAt":login["updatedAt"],"fingerprint":endpoint["fingerprint"]});
-    if !matches_terminal(connection, endpoint, &expected) {
+    if !matches_terminal(endpoint, &authenticated_origin(connection, &expected)?) {
         return Err(TARGET_CHANGED);
     }
     expected
@@ -218,29 +229,33 @@ pub fn dial(
         *cleanup_unconfirmed = true;
         return Err(FAILED);
     };
-    if endpoint.is_some_and(|old| !matches_terminal(connection, old, &res)) {
-        *cleanup_unconfirmed |= !close_handle(host, handle);
-        return Err(TARGET_CHANGED);
-    }
-    let (Ok(name), Ok(identity), false) = (
+    let (Ok(name), Ok(identity), Ok(origin), false) = (
         text(&res["name"]),
         server_identity(connection, &res),
+        authenticated_origin(connection, &res),
         host.cancelled(),
     ) else {
         *cleanup_unconfirmed |= !close_handle(host, handle);
         return Err(FAILED);
     };
-    Ok(Open::Ready(Session {
-        id,
-        identity,
-        owner: owner.into(),
-        name: name.into(),
-        connection: connection.into(),
-        handle: handle.into(),
-        routed: !res["route"].is_null(),
-        socket: None,
-        expires: now() + 10000,
-    }))
+    if endpoint.is_some_and(|old| !matches_terminal(old, &origin)) {
+        *cleanup_unconfirmed |= !close_handle(host, handle);
+        return Err(TARGET_CHANGED);
+    }
+    Ok(Open::Ready(
+        Session {
+            id,
+            identity,
+            owner: owner.into(),
+            name: name.into(),
+            connection: connection.into(),
+            handle: handle.into(),
+            routed: !res["route"].is_null(),
+            socket: None,
+            expires: now() + 10000,
+        },
+        origin,
+    ))
 }
 
 fn server_identity(connection: &str, res: &Value) -> Result<String, Problem> {

@@ -684,7 +684,7 @@ impl Copy {
                     t.view["host"] = trust;
                     return Err(Problem(409, "WORKSPACE_HOST_KEY_CONFIRM"));
                 }
-                Open::Ready(s) => {
+                Open::Ready(s, _) => {
                     t.view["destination"] = json!(s.name);
                     self.plan.destination = Some(s);
                     self.plan.directory = self

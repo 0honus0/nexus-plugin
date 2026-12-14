@@ -90,7 +90,7 @@ impl Host for Fixture {
             }
             "get" if v["pluginId"] == "@nexus-terminal/credentials" => {
                 assert_eq!(args["id"], CREDENTIAL);
-                json!({"id":CREDENTIAL,"username":"hidden","updatedAt":if self.dial_mode.get()=="rotated"{13}else{12}})
+                json!({"id":CREDENTIAL,"username":if self.dial_mode.get()=="other-login" {"another"} else {"hidden"},"updatedAt":if self.dial_mode.get()=="rotated"{13}else{12}})
             }
             "dial" if !args["expected"].is_null() => {
                 self.terminal_dials.set(self.terminal_dials.get() + 1);
@@ -143,7 +143,7 @@ impl Host for Fixture {
                     _ => Value::Null,
                 };
                 json!({"handle":"priv","connectionId":args["id"],"name":"server","route":route,
-                    "host":"example","fingerprint":PIN,"port":22,"username":"hidden"})
+                    "host":"example","fingerprint":PIN,"port":22,"username":"hidden","credentialId":CREDENTIAL,"credentialUpdatedAt":12})
             }
             "ssh.close" => {
                 self.closed.set(self.closed.get() + 1);
@@ -422,6 +422,58 @@ pub(crate) fn open(h: &Fixture, s: &mut State) -> String {
         .as_str()
         .unwrap()
         .into()
+}
+
+#[test]
+fn standalone_origin_can_only_reopen_matching_server_and_login() {
+    let h = Fixture::default();
+    let mut s = State::default();
+    let initial = s
+        .http(
+            &h,
+            request(
+                "POST",
+                "/sessions",
+                json!({"connectionId":CONNECTION,"hostKeyFingerprint":PIN}),
+            ),
+        )
+        .unwrap();
+    let origin = &initial["body"]["result"]["origin"];
+    assert_eq!(
+        origin,
+        &json!({"host":"example","port":22,"fingerprint":PIN,
+                        "binding":"4a994142308fbbef1d2d32fd68fe56b708d49586763b1fde38e2aacaf15e5fae"})
+    );
+    assert!(!initial.to_string().contains("hidden") && !initial.to_string().contains(CREDENTIAL));
+    let list = s
+        .http(&h, request("GET", "/sessions", Value::Null))
+        .unwrap();
+    assert!(list["body"]["items"][0].get("origin").is_none());
+    let retry = |s: &mut State| {
+        s.http(
+            &h,
+            request(
+                "POST",
+                "/terminal-sessions",
+                json!({"connectionId":CONNECTION,"endpoint":origin}),
+            ),
+        )
+    };
+    for mode in ["port", "rotated", "route", "other-login"] {
+        h.dial_mode.set(mode);
+        assert_eq!(
+            retry(&mut s).unwrap_err(),
+            Problem(409, "WORKSPACE_RECONNECT_TARGET_CHANGED")
+        );
+    }
+    assert_eq!(h.terminal_dials.get(), 0);
+    h.dial_mode.set("");
+    let same = retry(&mut s).unwrap();
+    assert_eq!(&same["body"]["result"]["origin"], origin);
+    assert_eq!(same["body"]["result"]["session"]["name"], "renamed");
+    assert_eq!(h.terminal_dials.get(), 1);
+    assert!(s.stop(&h));
+    assert_eq!(h.closed.get(), 2);
 }
 
 #[test]

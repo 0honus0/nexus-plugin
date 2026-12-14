@@ -262,8 +262,9 @@ impl State {
                 }
                 let result = match dial(host, owner, &req.body, &mut self.cleanup_unconfirmed)? {
                     Open::Trust(value) => value,
-                    Open::Ready(session) => {
-                        let result = json!({"state":"opened","session":session.info()});
+                    Open::Ready(session, origin) => {
+                        let result =
+                            json!({"state":"opened","session":session.info(),"origin":origin});
                         self.sessions.insert(session.id.clone(), session);
                         result
                     }

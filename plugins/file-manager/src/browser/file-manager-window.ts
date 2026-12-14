@@ -46,7 +46,7 @@ interface FileWindowSession {
 	readonly controller: AbortController;
 	readonly signal: AbortSignal;
 	readonly connectionId: string;
-	readonly terminal?: TerminalFileTarget;
+	pinned?: TerminalFileTarget;
 	readonly expectedUpdatedAt?: number;
 	readonly purpose: 'tab' | 'destination';
 	readonly directory: Ref<string>;
@@ -99,7 +99,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		);
 		const stopConfirmations = watch(this.#files.connections, () => {
 			for (const [id, entry] of this.#entries) {
-				if (entry.state === 'confirm-host' && !entry.terminal && !this.#currentProfile(entry)) this.cancel(id);
+				if (entry.state === 'confirm-host' && !entry.pinned && !this.#currentProfile(entry)) this.cancel(id);
 			}
 		});
 		this.#signal.addEventListener('abort', stopConfirmations, { once: true });
@@ -223,7 +223,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		id: string,
 		connectionId: string,
 		purpose: FileWindowSession['purpose'],
-		terminal?: TerminalFileTarget,
+		pinned?: TerminalFileTarget,
 		directory = ref('.'),
 	): FileWindowSession {
 		const controller = new AbortController();
@@ -233,8 +233,8 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			signal,
 			previews: new PreviewSession(signal),
 			connectionId,
-			terminal,
-			expectedUpdatedAt: terminal ? undefined : this.#profile(connectionId)?.updatedAt,
+			pinned,
+			expectedUpdatedAt: pinned ? undefined : this.#profile(connectionId)?.updatedAt,
 			purpose,
 			directory,
 			panelBusy: false,
@@ -291,7 +291,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			id,
 			previous.connectionId,
 			previous.purpose,
-			previous.terminal,
+			previous.pinned,
 			previous.directory,
 		);
 		entry.releasing = this.#closeEntry(previous);
@@ -394,17 +394,16 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		const request = Promise.resolve().then(async () => {
 			signal.throwIfAborted();
 			// Keep every confirmation on the revision selected for this attempt.
-			if (!entry.terminal && !this.#currentProfile(entry)) return this.cancel(id);
+			if (!entry.pinned && !this.#currentProfile(entry)) return this.cancel(id);
 			const connection = this.#profile(entry.connectionId);
-			const address =
-				entry.terminal?.endpoint ?? (connection && { host: connection.host, port: connection.port });
+			const address = entry.pinned?.endpoint ?? (connection && { host: connection.host, port: connection.port });
 			const client = new FileClient(this.context, signal);
 			const { result } = await client.request(
-				entry.terminal ? 'terminal-sessions' : 'sessions',
+				entry.pinned ? 'terminal-sessions' : 'sessions',
 				'POST',
 				{
 					...entry.trust,
-					...(entry.terminal ?? {
+					...(entry.pinned ?? {
 						connectionId: entry.connectionId,
 						expectedUpdatedAt: entry.expectedUpdatedAt,
 					}),
@@ -416,13 +415,16 @@ export class FileManagerWindow implements FileManagerWindowApi {
 				return;
 			}
 			if (result.state === 'confirm-host') {
-				if (!entry.terminal && !this.#currentProfile(entry)) return this.cancel(id);
+				if (!entry.pinned && !this.#currentProfile(entry)) return this.cancel(id);
 				entry.host = address ? { ...result, address } : result;
 				entry.state = 'confirm-host';
 				return;
 			}
 			entry.host = undefined;
 			entry.connectionHost = address?.host;
+			// A missing standalone session, like a terminal side panel, may
+			// only redial the authenticated origin, never a later profile.
+			entry.pinned ??= { connectionId: entry.connectionId, endpoint: result.origin };
 			entry.session = result.session;
 			this.#attach(id, entry, result.session);
 		});

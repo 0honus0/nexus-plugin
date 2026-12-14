@@ -13,6 +13,7 @@ class Fixture {
 	lifecycle = { foreground: true, online: true };
 	opened = 0;
 	terminalRequests = [];
+	origin = { host: 'alpha', port: 22, fingerprint: 'SHA256:' + 'a'.repeat(43), binding: 'c'.repeat(64) };
 	close = Promise.withResolvers();
 	save = Promise.withResolvers();
 	sockets = new Map();
@@ -56,7 +57,7 @@ class Fixture {
 							serverIdentity: 'a'.repeat(64),
 							name: 'server',
 						};
-						return schema.parse({ result: { state: 'opened', session } });
+						return schema.parse({ result: { state: 'opened', session, origin: this.origin } });
 					},
 
 					request: (_path, options) => {
@@ -475,4 +476,31 @@ for (const timing of ['before', 'after']) {
 			assert.equal(f.requests.at(-1).expectedUpdatedAt, 11);
 		},
 	);
+}
+
+for (const mode of ['foreground', 'manual']) {
+	test('a missing standalone file session redials only its original authenticated target on ' + mode, async (t) => {
+		const f = new Fixture(t);
+		await f.open('a');
+		const session = f.files.get('a').session;
+		f.catalog.value = { connections: [{ id: f.connectionId, host: 'beta', port: 23, updatedAt: 11 }] };
+		const socket = f.sockets.get('/file-session?sessionId=' + session.id);
+		socket.onDisconnected();
+		f.live = [session];
+		await f.files.retry('a');
+		const rebound = f.sockets.get('/file-session?sessionId=' + session.id);
+		rebound.onConnected();
+		assert.equal(f.opened, 1);
+		assert.equal(f.files.get('a').session, session);
+		f.live = [];
+		if (mode === 'foreground') await f.files.resume(async () => new Set(), f.source.signal);
+		else {
+			rebound.onDisconnected();
+			await f.files.retry('a');
+		}
+		await f.files.get('a').opening;
+		assert.deepEqual(f.terminalRequests, [{ connectionId: f.connectionId, endpoint: f.origin }]);
+		assert.equal(f.opened, 2);
+		assert.deepEqual(f.removed, ['sessions/' + session.id]);
+	});
 }

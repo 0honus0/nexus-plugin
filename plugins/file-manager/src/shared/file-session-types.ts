@@ -20,9 +20,16 @@ export function sameFileSessionIdentity(left: FileSessionIdentity, right: FileSe
 
 export const FileSessionListSchema = z.strictObject({ items: z.array(FileSessionSchema) });
 
+const FileOriginSchema = z.strictObject({
+	host: z.string().min(1),
+	port: z.number().int().min(1).max(65535),
+	fingerprint: HostConfirmationSchema.shape.fingerprint,
+	binding: z.hash('sha256'),
+});
+
 export const OpenFileSessionResultSchema = z.strictObject({
 	result: z.discriminatedUnion('state', [
-		z.strictObject({ state: z.literal('opened'), session: FileSessionSchema }),
+		z.strictObject({ state: z.literal('opened'), session: FileSessionSchema, origin: FileOriginSchema }),
 		HostConfirmationSchema.extend({ state: z.literal('confirm-host') }),
 	]),
 });

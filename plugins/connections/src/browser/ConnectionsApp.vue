@@ -70,14 +70,18 @@
 		{ immediate: true },
 	);
 
-	const searchable = computed(() =>
-		catalog.value.connections.map((item) => {
+	const searchable = computed(() => {
+		// Count before filtering so each action keeps its accessible name during a search.
+		const counts = new Map<string, number>();
+		for (const { name } of catalog.value.connections) counts.set(name, (counts.get(name) ?? 0) + 1);
+		return catalog.value.connections.map((item) => {
 			const user = username(item);
 			const address = connectionAddress({ host: item.host, port: item.port, username: user });
+			const actionName = counts.get(item.name) === 1 ? item.name : item.name + ' · ' + address;
 			const terms = [item.name, item.host, user, address, ...item.tags].map((term) => term.toLocaleLowerCase());
-			return { item, address, terms };
-		}),
-	);
+			return { item, address, actionName, terms };
+		});
+	});
 	const groups = computed(() =>
 		groupConnections(
 			searchable.value.filter(({ terms }) => !query.value || terms.some((term) => term.includes(query.value))),
@@ -162,12 +166,12 @@
 			>
 				<div class="connections-group-cards">
 					<UiCard
-						v-for="{ item, address } in groups.get(tag)"
+						v-for="{ item, address, actionName } in groups.get(tag)"
 						:key="item.id"
 						class="connections-card plugin-catalog__card"
 						:data-type="item.type"
 						:title="item.name"
-						:action-label="t('edit') + ' · ' + item.name + ' · ' + t('types.' + item.type)"
+						:action-label="t('edit') + ' · ' + actionName + ' · ' + t('types.' + item.type)"
 						:icon="icons[item.type]"
 						:tone="item.type === 'ssh' ? 'primary' : item.type === 'rdp' ? 'success' : 'neutral'"
 						@select="editor = { connection: item }"
@@ -181,7 +185,7 @@
 								:loading="testing.has(item.id)"
 								loading-focusable
 								loading-animation="spinner"
-								:aria-label="t('test.title') + ' · ' + item.name"
+								:aria-label="t('test.title') + ' · ' + actionName"
 								:title="t('test.title')"
 								@click="testConnection(item)"
 							>
@@ -192,7 +196,7 @@
 								density="compact"
 								icon-only
 								:title="t('duplicate')"
-								:aria-label="t('duplicate') + ' · ' + item.name"
+								:aria-label="t('duplicate') + ' · ' + actionName"
 								@click="editor = { connection: item, duplicate: true }"
 							>
 								<Copy :size="15" aria-hidden="true" />
@@ -203,7 +207,7 @@
 								tone="danger"
 								icon-only
 								:title="t('delete')"
-								:aria-label="t('delete') + ' · ' + item.name"
+								:aria-label="t('delete') + ' · ' + actionName"
 								@click="pending = item"
 								><Trash2 :size="15" aria-hidden="true"
 							/></UiButton>

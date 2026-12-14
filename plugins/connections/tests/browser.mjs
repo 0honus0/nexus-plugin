@@ -33,3 +33,17 @@ export async function verifyProxyPicker(page) {
 		await expect(await page.request.delete(path + '/' + id)).toBeOK();
 	}
 }
+
+export async function verifyConnectionActions(page, { host, username }, ports) {
+	await page.goto('/');
+	await page.getByRole('button', { name: 'Connections', exact: true }).click();
+	for (const port of ports) {
+		const label = 'Duplicate · ' + username + '@' + host + ':' + port;
+		for (const action of ['Edit connection', 'Test connection', 'Duplicate', 'Delete']) {
+			const name = action + ' · ' + label + (action === 'Edit connection' ? ' · SSH' : '');
+			await expect(page.getByRole('button', { name, exact: true })).toBeVisible({ timeout: 3000 });
+		}
+	}
+	await expect(page.getByRole('button', { name: 'Edit connection · Without key · SSH', exact: true })).toBeVisible();
+	console.log('Same-name connection manager actions include their displayed addresses');
+}

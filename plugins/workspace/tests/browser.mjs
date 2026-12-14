@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium, expect } from '@playwright/test';
-import { verifyProxyPicker } from '../../connections/tests/browser.mjs';
+import { verifyConnectionActions, verifyProxyPicker } from '../../connections/tests/browser.mjs';
 import { GoHost } from '../../../../host/tests/fixtures/go-host.ts';
 
 const catalog = process.env.NEXUS_TEST_CATALOG;
@@ -117,6 +117,7 @@ try {
 		});
 	}
 
+	await verifyConnectionActions(page, fixture, duplicatePorts);
 	await verifyProxyPicker(page);
 
 	async function verifyConnectionLabels(view) {

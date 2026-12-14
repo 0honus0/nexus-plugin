@@ -1270,3 +1270,34 @@ fn a_completed_inline_save_survives_temporary_reference_cleanup_failure() {
     f.fail_final.set(false);
     dispatch(&f, "plugin.tick", json!({})).unwrap();
 }
+
+#[test]
+fn first_dial_rejects_superseded_connection_before_any_ssh_attempt() {
+    let f = Fixture::default();
+    let id = f.create(conn("one.test"));
+    let prior = rpc(&f, "get", json!({"id":id})).unwrap().1;
+    let next = f
+        .http(
+            "PUT",
+            &format!("/connections/{id}"),
+            json!({"connection":conn("two.test"),
+        "expectedUpdatedAt":prior["updatedAt"]}),
+        )
+        .unwrap();
+    assert_eq!(next["status"], 200);
+    let request = json!({"id":id,"expectedUpdatedAt":prior["updatedAt"]});
+    let (status, problem) = rpc(&f, "dial", request).unwrap();
+    assert_eq!(status, 409);
+    assert_eq!(problem["code"], "CONNECTIONS_TARGET_CHANGED");
+    assert!(f.attempts.borrow().is_empty());
+    for bad in [json!(-1), json!(true), Value::Null] {
+        assert_eq!(
+            rpc(&f, "dial", json!({"id":id,"expectedUpdatedAt":bad})),
+            Err(BAD)
+        );
+    }
+    assert!(f.attempts.borrow().is_empty());
+    let fresh = json!({"id":id,"expectedUpdatedAt":next["body"]["updatedAt"],"hostKeyFingerprint":pin('A')});
+    assert_eq!(rpc(&f, "dial", fresh).unwrap().0, 200);
+    assert_eq!(f.attempts.borrow().len(), 1);
+}

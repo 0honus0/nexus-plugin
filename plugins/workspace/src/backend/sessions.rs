@@ -246,13 +246,18 @@ impl Dial {
 fn dial_input(body: &Value, allowed: &str, id: &str) -> Reply {
     if !body.as_object().is_some_and(|m| {
         m.keys().all(|key| {
-            matches!(key.as_str(), "hostKeyFingerprint" | "jumpHostFingerprints") || key == allowed
+            matches!(key.as_str(), "hostKeyFingerprint" | "jumpHostFingerprints")
+                || key == allowed
+                || (allowed == "connectionId" && key == "expectedUpdatedAt")
         })
     }) || !valid_trust(body)
     {
         return Err(INVALID);
     }
     let mut input = json!({"id": id});
+    if let Some(stamp) = body.get("expectedUpdatedAt") {
+        input["expectedUpdatedAt"] = json!(stamp.as_i64().filter(|v| *v >= 0).ok_or(INVALID)?);
+    }
     for name in ["hostKeyFingerprint", "jumpHostFingerprints"] {
         if let Some(value) = body.get(name) {
             input[name] = value.clone();

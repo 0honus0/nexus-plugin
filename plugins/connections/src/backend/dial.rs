@@ -353,10 +353,29 @@ impl Database {
         {
             return Err(BAD);
         }
-        input.as_object_mut().ok_or(BAD)?.remove("id");
+        let fields = input.as_object_mut().ok_or(BAD)?;
+        fields.remove("id");
+        let revision = fields
+            .remove("expectedUpdatedAt")
+            .map(|v| v.as_i64().filter(|n| *n >= 0).ok_or(BAD))
+            .transpose()?;
         let opts: Options = serde_json::from_value(input).map_err(|_| BAD)?;
         opts.validate()?;
         let target = self.catalog.connections[i].clone();
+        // Compare inside the same catalog snapshot used for this dial. A
+        // separate lookup in the caller could race the first network hop.
+        if revision.is_some_and(|stamp| stamp != target.updated_at) {
+            return Ok((
+                409,
+                issue(
+                    TARGET_CHANGED,
+                    "target",
+                    &target.id,
+                    &target.profile.host,
+                    target.profile.port,
+                ),
+            ));
+        }
         self.dial(host, &target, opts)
     }
 

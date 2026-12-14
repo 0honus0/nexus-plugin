@@ -931,3 +931,23 @@ fn cancelled_terminal_writes_allow_reattach_but_disconnected_writes_close_ssh() 
         assert_eq!(h.closed.get(), 1);
     }
 }
+
+#[test]
+fn first_terminal_dial_preserves_the_selected_revision_through_confirmation() {
+    let mut registry = Registry::default();
+    let host = Local::default();
+    for revision in [json!(-1), Value::Null, json!("1")] {
+        let value = json!({"connectionId":CONNECTION,"expectedUpdatedAt":revision});
+        assert_eq!(
+            request(&mut registry, &host, "POST", "/sessions", value),
+            Err(INVALID)
+        );
+    }
+    let body = json!({"connectionId":CONNECTION,"expectedUpdatedAt":1234});
+    let mut confirmed = body.clone();
+    confirmed["hostKeyFingerprint"] = json!(PIN);
+    for value in [body, confirmed] {
+        let plan = begin(&mut registry, &host, "/sessions", value);
+        assert_eq!(plan["rpc"]["input"]["expectedUpdatedAt"], 1234);
+    }
+}

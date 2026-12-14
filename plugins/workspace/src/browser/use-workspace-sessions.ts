@@ -30,7 +30,8 @@ export function useWorkspaceSessions(props: {
 		sessions = ref<SessionInfo[]>([]),
 		tabs = ref<SessionInfo[]>([]),
 		active = ref('home'),
-		selected = ref(''),
+		selection = shallowRef<Connection>(),
+		selected = computed(() => selection.value?.id ?? ''),
 		opening = shallowRef<AbortController>(),
 		suspending = ref<string>(),
 		marking = ref<string>(),
@@ -297,7 +298,11 @@ export function useWorkspaceSessions(props: {
 		markedSessions.value.filter((s) => s.state === 'suspended' && !tabIds.value.has(s.id)),
 	);
 	watch(savedConnections, (items) => {
-		if (selected.value && !items.some((c) => c.id === selected.value)) cancelConnect();
+		const pending = selection.value;
+		if (pending) {
+			const current = items.find((c) => c.id === pending.id);
+			if (!current || (host.value && current.updatedAt !== pending.updatedAt)) cancelConnect();
+		}
 		const editor = editing.value;
 		if (editor && (!items.some((c) => c.id === editor.target) || !items.some((c) => c.id === editor.id)))
 			editing.value = undefined;
@@ -321,7 +326,7 @@ export function useWorkspaceSessions(props: {
 		if (!connection) return;
 		const missing = missingCredential(connection);
 		if (missing) return editCredential(missing, id);
-		selected.value = id;
+		selection.value = connection;
 		trust = {};
 		void connect();
 	}
@@ -357,10 +362,15 @@ export function useWorkspaceSessions(props: {
 	}
 
 	async function connect() {
-		const connectionId = selected.value;
-		if (!connectionId || opening.value || changingTabs()) return;
-		const connection = savedConnections.value.find(({ id }) => id === connectionId);
-		const address = connection && { host: connection.host, port: connection.port };
+		// Retain the revision the user chose across every host confirmation.
+		const connection = selection.value;
+		if (!connection || opening.value || changingTabs()) return;
+		const { id: connectionId, updatedAt } = connection;
+
+		const current = () =>
+			savedConnections.value.some((item) => item.id === connectionId && item.updatedAt === updatedAt);
+
+		if (!current()) return cancelConnect();
 		const attempt = new AbortController();
 		const requestSignal = AbortSignal.any([signal, attempt.signal]);
 		opening.value = attempt;
@@ -370,6 +380,7 @@ export function useWorkspaceSessions(props: {
 				'POST',
 				{
 					connectionId,
+					expectedUpdatedAt: updatedAt,
 					...trust,
 				},
 				SessionCreateResultSchema,
@@ -382,7 +393,8 @@ export function useWorkspaceSessions(props: {
 				return;
 			}
 			if (value.state === 'confirm-host') {
-				host.value = address ? { ...value, address } : value;
+				if (!current()) return cancelConnect();
+				host.value = { ...value, address: { host: connection.host, port: connection.port } };
 				return;
 			}
 			host.value = undefined;
@@ -391,8 +403,12 @@ export function useWorkspaceSessions(props: {
 			if (tabIds.value.has(value.session.id)) owned.set(value.session.id, undefined);
 		} catch (cause) {
 			if (requestSignal.aborted) return;
+			if (cause instanceof PluginHttpError && cause.code === 'WORKSPACE_RECONNECT_TARGET_CHANGED') {
+				cancelConnect();
+				report(cause);
+				return;
+			}
 			if (
-				connection &&
 				cause instanceof PluginHttpError &&
 				[
 					'WORKSPACE_CREDENTIAL_REQUIRED',
@@ -413,7 +429,7 @@ export function useWorkspaceSessions(props: {
 		editing.value = undefined;
 		const attempt = opening.value;
 		opening.value = undefined;
-		selected.value = '';
+		selection.value = undefined;
 		host.value = undefined;
 		trust = {};
 		attempt?.abort();

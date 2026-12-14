@@ -39,7 +39,7 @@ SSH 可使用密码或私钥。RDP、VNC 和代理只允许绑定密码。切换
 
 SSH 支持直接连接、SOCKS5、HTTP CONNECT 或最多八个顺序跳板。跳板必须是已保存、直连的 SSH 配置。代理认证只能使用密码凭据。配置仅保存凭据引用。主机和代理地址与端口分开提交。表单可自动拆分合法的快捷地址；未解析的内嵌端口（如服务器名后跟 :65536）会被拒绝，IPv6 地址中的冒号不作为端口分隔符。测试和保存时会将带方括号的 IPv6 地址转换为裸地址，例如 `[::1]` 会转换为 `::1`。连接测试只确认目标端口可连接。测试在地址解析前后及每次连接返回时检查取消状态。已开始的系统解析或连接须等待调用返回，系统解析可能超过 5 秒的测试预算。
 
-内部 `dial` 对调用方保持同步。目标没有绑定凭据时，插件在连接第一跳前返回 `CONNECTIONS_CREDENTIAL_REQUIRED`。连接测试可单独提交临时凭据。每一跳通过 `ssh.connect` 取得任务编号，等待期间定期调用 `ssh.connect.poll`，让 SSH 插件能同时处理已连接终端的输入和输出。请求取消、轮询失败或领取结果后，连接管理通过 `ssh.connect.close` 释放任务。新一跳建立成功后接管上一跳，交付前发生错误或取消时，连接管理关闭已取得的连接。
+内部 `dial` 对调用方保持同步。若调用方提供 `expectedUpdatedAt`，在用于拨号的同一目录快照内比对所选档案的更新时间，不一致时在打开任何网络连接前返回 409 `CONNECTIONS_TARGET_CHANGED`。未提供时以当前档案为准。目标没有绑定凭据时，插件在连接第一跳前返回 `CONNECTIONS_CREDENTIAL_REQUIRED`。连接测试可单独提交临时凭据。每一跳通过 `ssh.connect` 取得任务编号，等待期间定期调用 `ssh.connect.poll`，让 SSH 插件能同时处理已连接终端的输入和输出。请求取消、轮询失败或领取结果后，连接管理通过 `ssh.connect.close` 释放任务。新一跳建立成功后接管上一跳，交付前发生错误或取消时，连接管理关闭已取得的连接。
 
 `dial` 成功返回 `handle`、`connectionId`、`name`、`route`、`host`、`port`、`username`、`credentialId`、`credentialUpdatedAt` 和 `fingerprint`。直连的 `route` 为 `null`，其他路由只包含配置和凭据引用。
 

@@ -617,7 +617,7 @@ html[data-ui-motion='reduced'] .desktop-connect-spinner {
 	display: flex;
 	align-items: center;
 	gap: 4px;
-	background: var(--ui-raised);
+	background: var(--ui-surface);
 }
 .remote-desktop-touch {
 	position: absolute;

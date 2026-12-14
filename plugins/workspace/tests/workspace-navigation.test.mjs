@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { effectScope, ref } from 'vue';
+import { PluginHttpError } from 'nexus-terminal/browser';
 import { useWorkspaceSessions } from '../src/browser/use-workspace-sessions.ts';
 
-function setup(t, connections = [], credentials = []) {
+function setup(t, connections = [], credentials = [], report = assert.fail) {
 	const scope = effectScope();
 	t.after(() => scope.stop());
 	const view = new AbortController();
@@ -37,7 +38,7 @@ function setup(t, connections = [], credentials = []) {
 				},
 			},
 			http: { json },
-			log: { report: assert.fail },
+			log: { report },
 		},
 	};
 	const source = scope.run(() =>
@@ -256,4 +257,34 @@ test('only a local terminal snapshot changes the attachment sent on close, inclu
 	source.add(session);
 	await source.close(session.id);
 	assert.equal(json.mock.callCount(), 1);
+});
+
+test('only a confirmed handoff can retire the stale tab when releasing it returns busy', async (t) => {
+	for (const scenario of ['handoff', 'same', 'reacquired', 'unrelated', 'offline']) {
+		const report = t.mock.fn();
+		const { source, handlers, json } = setup(t, [], [], report);
+		const session = {
+			id: 'same',
+			name: 'fixture',
+			state: 'attached',
+			terminal: 'running',
+			markedForSuspend: true,
+			attachmentId: crypto.randomUUID(),
+		};
+		const next = scenario === 'same' ? session.attachmentId : crypto.randomUUID();
+		source.add(session);
+		source.confirmAttachment(session.id, session.attachmentId);
+		handlers.updated({ items: [{ ...session, attachmentId: next }] });
+		json.mock.mockImplementation(async () => {
+			if (scenario === 'reacquired') source.confirmAttachment(session.id, next);
+			if (scenario === 'unrelated') throw new PluginHttpError(409, 'WORKSPACE_RECONNECT_TARGET_CHANGED');
+			if (scenario === 'offline') throw new TypeError('offline');
+			throw new PluginHttpError(409, 'WORKSPACE_SESSION_BUSY');
+		});
+		await source.close(session.id);
+		assert.equal(json.mock.callCount(), 1);
+		assert.equal(JSON.parse(json.mock.calls[0].arguments[2].body).attachmentId, session.attachmentId);
+		assert.equal(source.tabs.value.length, scenario === 'handoff' ? 0 : 1, scenario);
+		assert.equal(report.mock.callCount(), scenario === 'handoff' ? 0 : 1, scenario);
+	}
 });

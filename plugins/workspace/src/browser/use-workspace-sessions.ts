@@ -446,7 +446,25 @@ export function useWorkspaceSessions(props: {
 		const attachmentId = owned.get(id);
 		const presentation = props.prepareSuspend?.(id);
 		signal.throwIfAborted();
-		await request('sessions/' + id + '/release', 'POST', { presentation, attachmentId });
+		try {
+			await request('sessions/' + id + '/release', 'POST', { presentation, attachmentId });
+		} catch (cause) {
+			// After a handoff this tab can be closed locally. Never release
+			// the new attachment or dismiss a tab we reattached in the meantime.
+			const current = sessionsById.value.get(id);
+			if (
+				cause instanceof PluginHttpError &&
+				cause.status === 409 &&
+				cause.code === 'WORKSPACE_SESSION_BUSY' &&
+				attachmentId &&
+				owned.get(id) === attachmentId &&
+				current?.state === 'attached' &&
+				current.attachmentId &&
+				current.attachmentId !== attachmentId
+			)
+				return;
+			throw cause;
+		}
 	}
 
 	function removeTabs(ids: Set<string>) {

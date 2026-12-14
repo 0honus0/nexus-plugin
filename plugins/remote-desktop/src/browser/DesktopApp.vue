@@ -48,6 +48,7 @@
 		type DesktopCertificate,
 		type DesktopDisplay,
 		type DesktopMode,
+		type DesktopProtocol,
 		type DesktopSessionInput,
 	} from '../shared/desktop-session';
 	import type {
@@ -112,6 +113,7 @@
 	});
 	const toolbarShown = ref(false);
 	const nativeFullscreen = ref(false);
+	const activeSession = shallowRef<Readonly<{ name: string; protocol: DesktopProtocol; mode: DesktopMode }>>();
 	const sessionDisplay = shallowRef<DesktopDisplay>();
 	const textDialog = ref(false);
 	const remoteClipboardText = ref<string | null>(null);
@@ -217,9 +219,11 @@
 		() => !toolbarFixed.value && !toolbarShown.value && !textDialog.value && !filesDialog.value,
 	);
 	const sessionDetails = computed(() => {
+		const session = activeSession.value;
+		if (!session) return '';
 		const display = sessionDisplay.value;
-		const engine = mode.value === 'guacamole' ? 'Guacd' : selected.value?.type === 'vnc' ? 'noVNC' : 'IronRDP';
-		return [selected.value?.type.toUpperCase(), engine, display && `${display.width} × ${display.height}`]
+		const engine = session.mode === 'guacamole' ? 'Guacd' : session.protocol === 'vnc' ? 'noVNC' : 'IronRDP';
+		return [session.protocol.toUpperCase(), engine, display && `${display.width} × ${display.height}`]
 			.filter(Boolean)
 			.join(' · ');
 	});
@@ -330,6 +334,7 @@
 	function stop(next: RemoteDesktopState = 'disconnected'): void {
 		rememberDisplay();
 		windowDisplay = undefined;
+		activeSession.value = undefined;
 		sessionDisplay.value = undefined;
 		clearTimeout(connectionTimer);
 		attempt?.abort();
@@ -392,11 +397,15 @@
 				certificate.value = result;
 				return;
 			}
+			// Keep only the established peer’s display identity, never a ticket, login or mutable catalog row.
+			const protocol = result.kind === 'native' ? result.protocol : chosen.type;
+			if (protocol === 'ssh') return showFailure('DESKTOP_PROTOCOL_UNSUPPORTED');
+			activeSession.value = Object.freeze({ name: chosen.name, protocol, mode: result.kind });
 			const url = props.context.app.ws.url('/desktop');
 			const query = new URLSearchParams({ ticket: result.ticket }).toString();
 			const options: RemoteDesktopPeerOptions = {
 				hasTouch,
-				fillViewport: chosen.type === 'rdp',
+				fillViewport: protocol === 'rdp',
 				touchMode: touchMode.value,
 				mobileInput: mobileInput.value ?? null,
 
@@ -449,8 +458,7 @@
 			if (result.kind === 'guacamole') {
 				const { GuacamoleDesktop } = await import('./adapters/guacamole');
 				if (signal.aborted) return;
-				if (chosen.type === 'ssh') return showFailure('DESKTOP_PROTOCOL_UNSUPPORTED');
-				const gateway = new GuacamoleDesktop(options, url, chosen.type, requested);
+				const gateway = new GuacamoleDesktop(options, url, protocol, requested);
 				peer = gateway;
 				textClipboard.value = gateway.textClipboard;
 				screen.value?.append(gateway.element);
@@ -766,10 +774,10 @@
 				:data-hidden="hideToolbar || undefined"
 				:inert="hideToolbar"
 			>
-				<div class="remote-desktop-session" :title="selected?.name">
+				<div class="remote-desktop-session" :title="activeSession?.name">
 					<Monitor :size="16" aria-hidden="true" />
 					<div class="remote-desktop-session__label">
-						<strong>{{ selected?.name }}</strong>
+						<strong>{{ activeSession?.name }}</strong>
 						<span :title="sessionDetails">{{ sessionDetails }}</span>
 					</div>
 				</div>

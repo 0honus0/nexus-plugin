@@ -391,6 +391,54 @@ try {
 		assert.equal(probes, 3);
 		console.log('IronRDP certificate prompt, TLS and clean path verified');
 	}
+	// An update from a second window is for the next connection, not the current remote desktop.
+	for (const [mode, engine] of [
+		['Native', 'noVNC'],
+		['Guacd', 'Guacd'],
+	]) {
+		const original = { type: 'vnc', name: mode + ' original', host: '127.0.0.1', port: vnc.address().port };
+		const changed = {
+			...original,
+			type: 'rdp',
+			name: mode + ' edited',
+			port: rdp.address().port,
+			credentialId: login.id,
+		};
+		const path = plugin('connections') + '/connections';
+		const saved = await request(path, { connection: original });
+		await page.reload();
+		await page.locator('.desktop-cover').filter({ hasText: 'Remote Desktop' }).first().click();
+		await page.getByRole('button', { name: mode, exact: true }).click();
+		await page.locator('[data-protocol=vnc]').filter({ hasText: original.name }).click();
+		const session = page.locator('.remote-desktop-session');
+		await expect(session).toContainText(original.name);
+		const before = probes;
+		const refreshed = page.waitForResponse(async (response) => {
+			if (!decodeURIComponent(new URL(response.url()).pathname).endsWith('/connections/catalog')) return false;
+			const { connections } = await response.json();
+			return connections.some((item) => item.id === saved.id && item.name === changed.name);
+		});
+		const edit = await page.request.put(path + '/' + saved.id, {
+			data: { connection: changed, expectedUpdatedAt: saved.updatedAt },
+		});
+		assert.equal(edit.status(), 200);
+		await refreshed;
+		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+		await expect(session).toContainText(original.name);
+		await expect(session.locator('span')).toContainText(/\bVNC\b/);
+		await expect(session.locator('span')).toContainText(engine);
+		assert.equal(probes, before);
+
+		const handle = page.locator('.remote-desktop-toolbar-handle');
+		if (await handle.count()) await handle.hover();
+		await page.locator('.remote-desktop-disconnect').click();
+		await page.getByRole('button', { name: 'Native', exact: true }).click();
+		await page.locator('[data-protocol=rdp]').filter({ hasText: changed.name }).click();
+		await expect(page.getByRole('button', { name: 'Trust once', exact: true })).toBeVisible();
+		assert.equal(probes, before + 1);
+		await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+		console.log(engine + ' keeps the active VNC identity until the edited RDP profile is explicitly reopened');
+	}
 } finally {
 	await browser?.close();
 	if (proc?.pid && proc.exitCode === null && proc.signalCode === null) {

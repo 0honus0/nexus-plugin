@@ -3,16 +3,17 @@
 	import { Download, History, Pause, Pencil, Play, Search, X } from '@lucide/vue';
 	import { UiButton, UiCard, UiInput } from 'nexus-terminal/browser/ui';
 	import type { SessionInfo } from '../shared/workspace-types';
+	import type { SuspendedSessionRow } from './suspended-session-rows';
 	import type { WorkspaceI18n } from './workspace-i18n';
 
 	const props = defineProps<{
-		sessions: SessionInfo[];
+		rows: SuspendedSessionRow[];
 		owned: ReadonlySet<string>;
 		i18n: WorkspaceI18n;
 	}>();
 	const emit = defineEmits<{
 		resume: [session: SessionInfo];
-		close: [id: string];
+		close: [id: string, actionName: string];
 		rename: [session: SessionInfo];
 		history: [session: SessionInfo];
 		export: [session: SessionInfo];
@@ -20,14 +21,10 @@
 	const { t } = props.i18n;
 	const search = ref('');
 
-	function address({ endpoint: { host, port } }: SessionInfo) {
-		return (host.includes(':') ? '[' + host + ']' : host) + ':' + port;
-	}
-
 	const matching = computed(() => {
 		const query = search.value.trim().toLocaleLowerCase();
-		return props.sessions.filter((session) =>
-			[session.name, address(session)].some((text) => text.toLocaleLowerCase().includes(query)),
+		return props.rows.filter(({ session, address }) =>
+			[session.name, address].some((text) => text.toLocaleLowerCase().includes(query)),
 		);
 	});
 
@@ -45,31 +42,32 @@
 <template>
 	<div class="workspace-suspended-list">
 		<UiInput
-			v-if="sessions.length"
+			v-if="rows.length"
 			v-model="search"
 			:placeholder="t('suspendedSession.search')"
 			:aria-label="t('suspendedSession.search')"
 		>
 			<template #leading><Search :size="16" /></template>
 		</UiInput>
-		<p v-if="!sessions.length" role="status">{{ t('suspendedSession.empty') }}</p>
+		<p v-if="!rows.length" role="status">{{ t('suspendedSession.empty') }}</p>
 		<p v-else-if="!matching.length" role="status">{{ t('suspendedSession.noResults') }}</p>
 		<UiCard
-			v-for="session in matching"
+			v-for="{ session, address, ordinal, actionName } in matching"
 			:key="session.id"
 			:title="session.name"
-			:description="address(session)"
+			:description="address"
 			class="workspace-suspended-card"
 			:tone="session.terminal === 'lost' ? 'danger' : 'warning'"
 			:disabled="!canResume(session)"
 			:action-label="
-				t(session.state === 'suspended' ? 'resume' : 'suspendedSession.openSession') + ' · ' + session.name
+				t(session.state === 'suspended' ? 'resume' : 'suspendedSession.openSession') + ' · ' + actionName
 			"
 			@select="emit('resume', session)"
 		>
 			<template #icon
 				><component :is="canResume(session) ? Play : Pause" :size="15" aria-hidden="true"
 			/></template>
+			<template v-if="ordinal" #title-end>· {{ ordinal }}</template>
 			<template #tags
 				><span class="workspace-suspended-state">{{ stateLabel(session) }}</span></template
 			>
@@ -78,7 +76,7 @@
 					appearance="ghost"
 					density="compact"
 					icon-only
-					:aria-label="t('suspendedSession.rename') + ' · ' + session.name"
+					:aria-label="t('suspendedSession.rename') + ' · ' + actionName"
 					:title="t('suspendedSession.rename')"
 					@click="emit('rename', session)"
 					><Pencil :size="15"
@@ -88,7 +86,7 @@
 					appearance="ghost"
 					density="compact"
 					icon-only
-					:aria-label="t('suspendedSession.history') + ' · ' + session.name"
+					:aria-label="t('suspendedSession.history') + ' · ' + actionName"
 					:title="t('suspendedSession.history')"
 					@click="emit('history', session)"
 					><History :size="15"
@@ -98,7 +96,7 @@
 					appearance="ghost"
 					density="compact"
 					icon-only
-					:aria-label="t('suspendedSession.export') + ' · ' + session.name"
+					:aria-label="t('suspendedSession.export') + ' · ' + actionName"
 					:title="t('suspendedSession.export')"
 					@click="emit('export', session)"
 					><Download :size="15"
@@ -111,10 +109,10 @@
 					:aria-label="
 						t(session.terminal === 'lost' ? 'suspendedSession.removeRecord' : 'closeSession') +
 						' · ' +
-						session.name
+						actionName
 					"
 					:title="t(session.terminal === 'lost' ? 'suspendedSession.removeRecord' : 'closeSession')"
-					@click="emit('close', session.id)"
+					@click="emit('close', session.id, actionName)"
 					><X :size="15"
 				/></UiButton>
 			</template>

@@ -268,14 +268,15 @@ test('creating a terminal and confirming removal of a suspended session cannot h
 	};
 	state.updated({ items: [{ id: 'old', state: 'suspended', markedForSuspend: true, terminal: 'running' }] });
 	source.start('saved');
-	source.requestCloseSuspended('old');
+	source.requestCloseSuspended('old', 'selected');
 	pending.resolve({ result: { state: 'created', session: { id: 'new', state: 'attached' } } });
 	await pending.promise;
 	await Promise.resolve();
 	assert.equal(source.active.value, 'new');
 	assert.equal(source.suspendedClose.value, undefined);
-	source.requestCloseSuspended('old');
+	source.requestCloseSuspended('old', 'selected');
 	assert.equal(source.suspendedClose.value.id, 'old');
+	assert.equal(source.suspendedClose.value.actionName, 'selected');
 	source.start('saved');
 	assert.equal(json.mock.callCount(), 1);
 });

@@ -95,7 +95,7 @@ export function useWorkspaceSessions(props: {
 		{ flush: 'sync' },
 	);
 	const confirmOpen = ref(false);
-	const suspendedClose = ref<SessionInfo>();
+	const suspendedClose = ref<SessionInfo & { actionName: string }>();
 	const removingSuspended = ref(false);
 	let resolveConfirmation: ((value: boolean) => void) | undefined;
 
@@ -501,9 +501,11 @@ export function useWorkspaceSessions(props: {
 		}
 	}
 
-	function requestCloseSuspended(id: string) {
+	function requestCloseSuspended(id: string, actionName: string) {
 		if (changingTabs() || marking.value || connecting.value || host.value) return;
-		suspendedClose.value = suspended.value.find((session) => session.id === id);
+		const target = suspended.value.find((session) => session.id === id);
+		// Keep the selected row's label even if the list changes while confirming.
+		if (target) suspendedClose.value = { ...target, actionName };
 	}
 
 	async function confirmCloseSuspended() {

@@ -25,6 +25,7 @@
 	import WorkspaceHome from '../../../../shared/browser/connections/ConnectionDirectory.vue';
 	import WorkspaceHostTrust from '../../../../shared/browser/connections/SshHostTrust.vue';
 	import WorkspaceConnectionDialog from '../../../../shared/browser/connections/CreateSshConnection.vue';
+	import { suspendedSessionRows } from './suspended-session-rows';
 	import WorkspaceSuspendedSessions from './WorkspaceSuspendedSessions.vue';
 	import WorkspaceRetainedOutput from './WorkspaceRetainedOutput.vue';
 	import { useWorkspaceSessions } from './use-workspace-sessions';
@@ -131,6 +132,11 @@
 	const renameName = ref('');
 	const renaming = ref(false);
 	const historyTarget = ref<SessionInfo>();
+	const markedRows = computed(() => suspendedSessionRows(markedSessions.value));
+	const suspendedRows = computed(() => {
+		const ids = new Set(suspended.value.map(({ id }) => id));
+		return markedRows.value.filter(({ session }) => ids.has(session.id));
+	});
 	const suspendedCloseTitle = computed(() =>
 		t(suspendedClose.value?.terminal === 'lost' ? 'suspendedSession.removeRecord' : 'closeSession'),
 	);
@@ -359,7 +365,7 @@
 				<section v-if="suspended.length" class="workspace-suspended" :aria-label="t('sessions')">
 					<h3>{{ t('sessions') }}</h3>
 					<WorkspaceSuspendedSessions
-						:sessions="suspended"
+						:rows="suspendedRows"
 						:owned="tabIds"
 						:i18n="i18n"
 						@resume="resumeSuspended"
@@ -405,7 +411,7 @@
 	/>
 	<UiDialog v-model:open="suspendedOpen" :title="t('sessions')" :close-label="t('cancel')" size="lg">
 		<WorkspaceSuspendedSessions
-			:sessions="markedSessions"
+			:rows="markedRows"
 			:owned="tabIds"
 			:i18n="i18n"
 			@resume="resumeSuspended"
@@ -453,7 +459,7 @@
 		:title="suspendedCloseTitle"
 		:description="
 			t(suspendedClose?.terminal === 'lost' ? 'suspendedSession.removeHint' : 'closeSuspendedHint', {
-				name: suspendedClose?.name ?? '',
+				name: suspendedClose?.actionName ?? '',
 			})
 		"
 		:close-label="t('close')"

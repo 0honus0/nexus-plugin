@@ -56,9 +56,10 @@
 	}
 
 	function cardLabel(connection: Connection): string {
-		if (isOpening(connection)) return `${t('cancel')} · ${connection.name}`;
+		const label = `${connection.name} · ${address(connection)}`;
+		if (isOpening(connection)) return `${t('cancel')} · ${label}`;
 		const warning = connectionWarning(connection);
-		return warning ? `${connection.name} · ${warning}` : connection.name;
+		return warning ? `${label} · ${warning}` : label;
 	}
 
 	const groups = computed(() => {

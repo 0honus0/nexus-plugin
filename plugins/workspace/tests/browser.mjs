@@ -108,9 +108,24 @@ try {
 		connection: { type: 'ssh', name: 'Without key', host: fixture.host, port: fixture.port, credentialId: null },
 	});
 
+	const duplicatePorts = [2222, 2223];
+	for (const port of duplicatePorts) {
+		await request(plugin('connections') + '/connections', {
+			connection: { type: 'ssh', name: 'Duplicate', host: fixture.host, port, credentialId: credential.id },
+		});
+	}
+
+	async function verifyConnectionLabels(view) {
+		for (const port of duplicatePorts) {
+			const name = `Duplicate · ${fixture.host}:${port}`;
+			await expect(view.getByRole('button', { name, exact: true })).toBeVisible();
+		}
+	}
+
 	async function open(title) {
 		await page.goto('/');
 		await page.locator('.desktop-cover:not([aria-busy="true"])').filter({ hasText: title }).first().click();
+		await verifyConnectionLabels(page);
 		await page.getByText('Local Fixture', { exact: true }).first().click();
 	}
 
@@ -337,6 +352,7 @@ try {
 		await expect(mobile.locator('html')).toHaveAttribute('data-ui-mode', 'dark');
 		await expect(mobile.locator('.dock-region')).toBeAttached();
 		await mobile.getByRole('button', { name: 'Remote Terminal', exact: true }).first().tap();
+		await verifyConnectionLabels(mobile);
 		await mobile.getByText('Local Fixture', { exact: true }).first().tap();
 		const screen = mobile.locator('.xterm-screen:visible');
 		const output = mobile.locator('.xterm-rows:visible');

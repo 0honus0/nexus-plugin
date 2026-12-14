@@ -482,6 +482,8 @@ export function useWorkspaceSessions(props: {
 	}
 
 	async function renameSuspended(target: SessionInfo, name: string) {
+		// Compare with the draft opened by this window, not a new name from the state topic.
+		if (name === target.name.trim()) return;
 		const confirmed = await request(
 			'sessions/' + target.id + '/suspended',
 			'PATCH',

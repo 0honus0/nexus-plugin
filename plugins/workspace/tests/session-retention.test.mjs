@@ -394,3 +394,56 @@ test('switching tabs or closing the window cancels pending SSH recovery and igno
 	t.mock.timers.tick(60000);
 	assert.equal(attempts.length, 2);
 });
+
+test('a stale unchanged rename cannot undo a later suspended session name', async (t) => {
+	const scope = effectScope();
+	t.after(() => scope.stop());
+	const signal = new AbortController().signal;
+	const initial = {
+		id: crypto.randomUUID(),
+		outputLogId: crypto.randomUUID(),
+		state: 'suspended',
+		terminal: 'running',
+		markedForSuspend: true,
+		name: 'Before',
+	};
+	const json = t.mock.fn(async (_path, _schema, { body }) => ({ ...initial, name: JSON.parse(body).name }));
+	let state;
+	const ctx = {
+		signal,
+
+		use: () => () => {},
+
+		app: {
+			lifecycle: { state: { value: { foreground: true } } },
+			state: {
+				subscribe(_topic, _schema, handlers) {
+					state = handlers;
+					return () => {};
+				},
+			},
+			http: { json },
+			log: { report: assert.fail },
+		},
+	};
+	const view = {
+		signal,
+
+		onBeforeClose: () => () => {},
+	};
+	const source = scope.run(() => useWorkspaceSessions({ ctx, view }));
+	state.updated({ items: [initial] });
+	const original = source.suspended.value[0];
+	state.updated({ items: [{ ...initial, name: 'Saved elsewhere' }] });
+	await source.renameSuspended(original, original.name);
+	assert.equal(json.mock.callCount(), 0);
+	assert.equal(source.suspended.value[0].name, 'Saved elsewhere');
+
+	await source.renameSuspended(source.suspended.value[0], 'Edited');
+	assert.equal(json.mock.callCount(), 1);
+	const [path, , options] = json.mock.calls[0].arguments;
+	assert.equal(path, 'sessions/' + initial.id + '/suspended');
+	assert.equal(options.method, 'PATCH');
+	assert.deepEqual(JSON.parse(options.body), { name: 'Edited', logId: initial.outputLogId });
+	assert.equal(source.suspended.value[0].name, 'Edited');
+});

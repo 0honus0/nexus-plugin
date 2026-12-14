@@ -33,7 +33,7 @@
 		signal: AbortSignal;
 		view: PluginWindowApi;
 	}>();
-	const emit = defineEmits<{ close: []; saved: [connection: Connection] }>();
+	const emit = defineEmits<{ close: []; closeAutoFocus: [event: Event]; saved: [connection: Connection] }>();
 	const { t } = useI18n({ useScope: 'local', messages });
 	const client = useConnections();
 	const { catalog, credentials } = client;
@@ -391,6 +391,7 @@
 		:close-disabled="saving"
 		:close-on-escape="!tagOverlay && !picker"
 		:close-on-interact-outside="false"
+		@close-auto-focus="emit('closeAutoFocus', $event)"
 		@update:open="(value) => !value && !saving && !picker && emit('close')"
 	>
 		<form :id="formId" class="connections-form" @submit.prevent="save">

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 	import '../../../../shared/browser/styles/catalog.css';
-	import { ref, computed, onMounted } from 'vue';
+	import { ref, computed, onMounted, useId } from 'vue';
 	import { KeyRound, LockKeyhole, Pencil, Plus, Search, Trash2 } from '@lucide/vue';
 	import { UiInput, UiButton, UiCard, UiEmptyState, UiDialog, UiLoadingTiles } from 'nexus-terminal/browser/ui';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
+	import { useCatalogFocus } from '../../../../shared/browser/catalog/catalog-focus.js';
 	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 	import { useI18n } from 'vue-i18n';
 	import { messages } from './messages.js';
@@ -15,6 +16,9 @@
 	const { t, locale } = useI18n({ useScope: 'local', messages });
 	const { items, loaded, pending: requests } = props.runtime;
 	const labels = computed(() => credentialLabels(items.value));
+	const deleteDetailsId = useId();
+	const deleteHintId = useId();
+	const { catalogRoot, retry, rememberOpener, onDialogCloseFocus } = useCatalogFocus(props.view.signal);
 	const loading = computed(() => requests.value > 0);
 	const dateFormatter = computed(
 		() => new Intl.DateTimeFormat(locale.value, { year: 'numeric', month: '2-digit', day: '2-digit' }),
@@ -31,13 +35,20 @@
 		{ value: 'password', label: t('tile.password') },
 		{ value: 'privateKey', label: t('tile.privateKey') },
 	]);
-	const searchable = computed(() =>
-		items.value.map((item) => ({
-			item,
-			label: labels.value.get(item.id) ?? item.name,
-			terms: [item.name.toLowerCase(), item.username.toLowerCase()],
-		})),
-	);
+	const searchable = computed(() => {
+		const names = new Map<string, number>();
+		for (const { name } of items.value) names.set(name, (names.get(name) ?? 0) + 1);
+		return items.value.map((item) => {
+			const label = labels.value.get(item.id) ?? item.name;
+			return {
+				item,
+				label,
+				actionName:
+					names.get(item.name) === 1 ? label : label + ' · ' + item.username + ' · ' + t(item.type + 'Type'),
+				terms: [item.name.toLowerCase(), item.username.toLowerCase()],
+			};
+		});
+	});
 	const entries = computed(() => {
 		const query = search.value.trim().toLowerCase();
 		return searchable.value.filter(
@@ -53,15 +64,25 @@
 		searchInput.value?.focus();
 	}
 
-	function load() {
+	async function load() {
 		if (loaded.value) return;
 		const { signal } = props.view;
-		void readWithRetry(props.context.app.log, signal, 'CREDENTIALS_CATALOG_UNAVAILABLE', () =>
+		return readWithRetry(props.context.app.log, signal, 'CREDENTIALS_CATALOG_UNAVAILABLE', () =>
 			props.runtime.refresh(signal),
 		);
 	}
 
-	onMounted(load);
+	onMounted(() => void load());
+
+	function edit(credential?: Credential) {
+		rememberOpener();
+		editor.value = { credential };
+	}
+
+	function confirmDelete(item: Credential) {
+		rememberOpener();
+		pending.value = item;
+	}
 
 	async function remove() {
 		if (!pending.value || deleting.value || props.view.signal.aborted) return;
@@ -77,11 +98,12 @@
 	}
 </script>
 <template>
-	<section class="credentials-app plugin-catalog" data-ui-selection="none">
+	<section ref="catalogRoot" class="credentials-app plugin-catalog" data-ui-selection="none">
 		<header v-if="!loaded || items.length" class="plugin-catalog__header">
 			<div class="plugin-catalog__search">
 				<UiInput
 					ref="searchInput"
+					data-catalog-focus="search"
 					type="search"
 					v-model="search"
 					:placeholder="t('searchShort')"
@@ -110,7 +132,7 @@
 				icon-only
 				:aria-label="t('add')"
 				:title="t('add')"
-				@click="editor = {}"
+				@click="edit()"
 			>
 				<Plus :size="20" aria-hidden="true" />
 			</UiButton>
@@ -122,7 +144,7 @@
 			:aria-busy="loading"
 		>
 			<UiCard
-				v-for="{ item, label } in entries"
+				v-for="{ item, label, actionName } in entries"
 				:key="item.id"
 				class="credentials-card plugin-catalog__card"
 				:data-type="item.type"
@@ -131,7 +153,7 @@
 				:action-label="t('edit') + ' · ' + label + ' · ' + item.username + ' · ' + t(item.type + 'Type')"
 				:icon="item.type === 'password' ? LockKeyhole : KeyRound"
 				tone="primary"
-				@select="editor = { credential: item }"
+				@select="edit(item)"
 			>
 				<template #actions>
 					<UiButton
@@ -139,8 +161,8 @@
 						density="compact"
 						icon-only
 						:title="t('editShort')"
-						:aria-label="t('editShort') + ' · ' + label"
-						@click="editor = { credential: item }"
+						:aria-label="t('editShort') + ' · ' + actionName"
+						@click="edit(item)"
 					>
 						<Pencil :size="15" aria-hidden="true" />
 					</UiButton>
@@ -150,8 +172,8 @@
 						tone="danger"
 						icon-only
 						:title="t('delete')"
-						:aria-label="t('delete') + ' · ' + label"
-						@click="pending = item"
+						:aria-label="t('delete') + ' · ' + actionName"
+						@click="confirmDelete(item)"
 					>
 						<Trash2 :size="15" aria-hidden="true" />
 					</UiButton>
@@ -178,7 +200,9 @@
 				:icon="KeyRound"
 				:title="t('notices.CREDENTIALS_CATALOG_UNAVAILABLE')"
 			>
-				<UiButton @click="load">{{ t('retry') }}</UiButton>
+				<UiButton data-catalog-focus="retry" @click="(event: MouseEvent) => retry(event, load)">{{
+					t('retry')
+				}}</UiButton>
 			</UiEmptyState>
 			<UiEmptyState
 				class="plugin-catalog__empty"
@@ -186,7 +210,13 @@
 				:icon="items.length ? Search : KeyRound"
 				:title="t(items.length ? 'noResults' : 'empty')"
 			>
-				<UiButton v-if="!items.length" tone="primary" appearance="solid" @click="editor = {}">
+				<UiButton
+					v-if="!items.length"
+					tone="primary"
+					appearance="solid"
+					data-catalog-focus="add"
+					@click="edit()"
+				>
 					<template #leading><Plus :size="15" /></template>{{ t('add') }}
 				</UiButton>
 				<UiButton v-else appearance="soft" @click="clearFilters">{{ t('clearFilters') }}</UiButton>
@@ -199,17 +229,21 @@
 		:runtime="runtime"
 		:credential="editor.credential"
 		@close="editor = undefined"
+		@close-auto-focus="onDialogCloseFocus"
 	/>
 	<UiDialog
 		:open="!!pending"
+		@close-auto-focus="onDialogCloseFocus"
 		size="sm"
 		:close-disabled="deleting"
 		:title="t('deleteTitle')"
 		:description="t('deleteHint')"
+		:aria-describedby="pending ? deleteHintId + ' ' + deleteDetailsId : undefined"
 		:close-label="t('close')"
 		@update:open="(value) => !value && (pending = undefined)"
 	>
-		<dl v-if="pending" class="credentials-delete" data-ui-selection="text">
+		<span v-if="pending" :id="deleteHintId" hidden>{{ t('deleteHint') }}</span>
+		<dl v-if="pending" :id="deleteDetailsId" class="credentials-delete" data-ui-selection="text">
 			<dt>{{ t('name') }}</dt>
 			<dd>{{ labels.get(pending.id) ?? pending.name }}</dd>
 			<dt>{{ t('username') }}</dt>

@@ -6,6 +6,7 @@
 	import { Activity, Server, Terminal, Monitor, PanelsTopLeft, Search, Plus, Copy, Trash2 } from '@lucide/vue';
 	import { UiInput, UiButton, UiCard, UiEmptyState, UiDialog, UiLoadingTiles } from 'nexus-terminal/browser/ui';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
+	import { useCatalogFocus } from '../../../../shared/browser/catalog/catalog-focus.js';
 	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
 	import ConnectionGroups from '../../../../shared/browser/connections/ConnectionGroups.vue';
 	import { groupConnections } from '../../../../shared/browser/connections/group-connections.mjs';
@@ -26,6 +27,7 @@
 	const loading = computed(() => requests.value > 0);
 	const { signal } = props.view;
 	const { log } = props.context.app;
+	const { catalogRoot, retry, rememberOpener, onDialogCloseFocus, afterDelete } = useCatalogFocus(signal);
 
 	function refresh() {
 		return readWithRetry(log, signal, 'CONNECTIONS_CATALOG_UNAVAILABLE', () => client.refresh(signal));
@@ -98,6 +100,16 @@
 		searchInput.value?.focus();
 	}
 
+	function edit(connection?: Connection, duplicate?: boolean) {
+		rememberOpener();
+		editor.value = { connection, duplicate };
+	}
+
+	function confirmDelete(item: Connection) {
+		rememberOpener();
+		pending.value = item;
+	}
+
 	function saved() {
 		const current = editor.value;
 		if (current?.connection && !current.duplicate) testing.delete(current.connection.id);
@@ -112,8 +124,10 @@
 			await client.remove(id, props.view);
 			if (signal.aborted) return;
 			testing.delete(id);
-			pending.value = undefined;
-			await refresh();
+			await afterDelete(() => {
+				pending.value = undefined;
+				return refresh();
+			});
 		} catch (cause) {
 			client.report(cause, signal);
 		} finally {
@@ -122,12 +136,13 @@
 	}
 </script>
 <template>
-	<section class="connections-app plugin-catalog" :aria-label="t('title')" data-ui-selection="none">
+	<section ref="catalogRoot" class="connections-app plugin-catalog" :aria-label="t('title')" data-ui-selection="none">
 		<header v-if="!loaded || catalog.connections.length" class="plugin-catalog__header">
 			<div class="plugin-catalog__tools">
 				<div class="plugin-catalog__search">
 					<UiInput
 						ref="searchInput"
+						data-catalog-focus="search"
 						v-model="search"
 						:placeholder="t('searchShort')"
 						:aria-label="t('search')"
@@ -144,7 +159,7 @@
 					icon-only
 					:aria-label="t('add')"
 					:title="t('add')"
-					@click="editor = {}"
+					@click="edit()"
 				>
 					<Plus :size="20" aria-hidden="true" />
 				</UiButton>
@@ -174,7 +189,7 @@
 						:action-label="t('edit') + ' · ' + actionName + ' · ' + t('types.' + item.type)"
 						:icon="icons[item.type]"
 						:tone="item.type === 'ssh' ? 'primary' : item.type === 'rdp' ? 'success' : 'neutral'"
-						@select="editor = { connection: item }"
+						@select="edit(item)"
 					>
 						<template #actions>
 							<UiButton
@@ -197,7 +212,7 @@
 								icon-only
 								:title="t('duplicate')"
 								:aria-label="t('duplicate') + ' · ' + actionName"
-								@click="editor = { connection: item, duplicate: true }"
+								@click="edit(item, true)"
 							>
 								<Copy :size="15" aria-hidden="true" />
 							</UiButton>
@@ -208,7 +223,7 @@
 								icon-only
 								:title="t('delete')"
 								:aria-label="t('delete') + ' · ' + actionName"
-								@click="pending = item"
+								@click="confirmDelete(item)"
 								><Trash2 :size="15" aria-hidden="true"
 							/></UiButton>
 						</template>
@@ -242,7 +257,9 @@
 				:icon="Server"
 				:title="t('notices.CONNECTIONS_CATALOG_UNAVAILABLE')"
 			>
-				<UiButton @click="refresh">{{ t('reload') }}</UiButton>
+				<UiButton data-catalog-focus="retry" @click="(event: MouseEvent) => retry(event, refresh)">{{
+					t('reload')
+				}}</UiButton>
 			</UiEmptyState>
 			<UiEmptyState
 				class="connections-empty plugin-catalog__empty"
@@ -250,7 +267,13 @@
 				:icon="catalog.connections.length ? Search : Server"
 				:title="t(catalog.connections.length ? 'noResults' : 'empty')"
 			>
-				<UiButton v-if="!catalog.connections.length" tone="primary" appearance="solid" @click="editor = {}">
+				<UiButton
+					v-if="!catalog.connections.length"
+					tone="primary"
+					appearance="solid"
+					data-catalog-focus="add"
+					@click="edit()"
+				>
 					<template #leading><Plus :size="15" /></template>{{ t('add') }}
 				</UiButton>
 				<UiButton v-else-if="query" appearance="soft" @click="clearSearch">
@@ -268,6 +291,7 @@
 		:view="view"
 		@close="editor = undefined"
 		@saved="saved"
+		@close-auto-focus="onDialogCloseFocus"
 	/>
 	<ConnectionTest
 		v-for="[id, request] in testing"
@@ -278,6 +302,7 @@
 	/>
 	<UiDialog
 		:open="!!pending"
+		@close-auto-focus="onDialogCloseFocus"
 		:title="t('deleteTitle')"
 		:description="pending ? t('deleteDescription', { name: pending.name }) : ''"
 		:close-label="t('close')"

@@ -15,7 +15,7 @@
 			signal?: AbortSignal;
 			types?: readonly Credential['type'][];
 		}>(),
-		emit = defineEmits<{ close: []; saved: [item: Credential] }>();
+		emit = defineEmits<{ close: []; closeAutoFocus: [event: Event]; saved: [item: Credential] }>();
 	const scope = new AbortController();
 	const active = AbortSignal.any([scope.signal, props.view.signal, ...(props.signal ? [props.signal] : [])]);
 	onScopeDispose(() => scope.abort());
@@ -96,6 +96,7 @@
 		:close-label="t('close')"
 		:close-disabled="saving"
 		:close-on-interact-outside="false"
+		@close-auto-focus="emit('closeAutoFocus', $event)"
 		@update:open="(value) => !value && emit('close')"
 	>
 		<form :id="form" class="credentials-form" @submit.prevent="save">

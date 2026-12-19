@@ -7,7 +7,7 @@ function browser(t, navigate = assert.fail) {
 	const controller = new AbortController();
 	const popup = { closed: false, close: t.mock.fn(), location: { assign: navigate } };
 	const open = t.mock.fn(() => popup);
-	const action = { signal: controller.signal, baseURL: '/alternate/provider/', onComplete: t.mock.fn() };
+	const action = { signal: controller.signal, http: { json: t.mock.fn(assert.fail) }, onComplete: t.mock.fn() };
 	const channels = [];
 	class Channel extends EventTarget {
 		constructor(name) {
@@ -38,18 +38,18 @@ function browser(t, navigate = assert.fail) {
 	return { controller, action, channels, open };
 }
 
-test('a login uses the contributed same-origin base and accepts a single matching popup result', async (t) => {
+test('a login uses the scoped client and accepts a single matching popup result', async (t) => {
 	const { action, channels } = browser(t, () => {
 		channels[0].emit({ error: 'OIDC_ACCOUNT_BOUND' });
 		channels[0].emit({ error: null });
 		channels[0].emit({ error: 'OIDC_OPERATION_FAILED' });
 	});
-	t.mock.method(globalThis, 'fetch', async (url, options) => {
-		assert.equal(url.href, 'https://nexus.example/alternate/provider/start');
-		assert.equal(options.mode, 'same-origin');
-		assert.equal(options.redirect, 'error');
-		return Response.json({ authorizationUrl: 'https://issuer.example/authorize?state=fixture' });
-	});
+	action.http.json = async (step, schema, { body, signal }) => {
+		assert.equal(step, 'start');
+		assert.deepEqual(body, { origin: location.origin });
+		signal.throwIfAborted();
+		return schema.parse({ authorizationUrl: 'https://issuer.example/authorize?state=fixture' });
+	};
 	await signInWithOidc(action);
 	assert.equal(channels[0].name, channels[1].name);
 	assert.equal(action.onComplete.mock.callCount(), 1);
@@ -57,24 +57,16 @@ test('a login uses the contributed same-origin base and accepts a single matchin
 	for (const channel of channels) assert.equal(channel.close.mock.callCount(), 1);
 });
 
-test('login refuses invalid bases or duplicate state and never completes after cancellation', async (t) => {
+test('login refuses duplicate state and never completes after cancellation', async (t) => {
 	const { controller, action, open, channels } = browser(t);
-	const fetch = t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
-		assert.equal(url.href, 'https://nexus.example/alternate/provider/finish');
+	action.http.json = t.mock.fn(async (step, _schema, { body, signal }) => {
+		assert.equal(step, 'finish');
+		assert.deepEqual(body, { query: '?state=fixture', challengeId: 'fixture' });
 		controller.abort();
 		signal.throwIfAborted();
 	});
-	for (const baseURL of [
-		'https://other.example/login/',
-		'https://test@nexus.example/login/',
-		'/invalid',
-		'/invalid/?',
-		'/invalid/#',
-	]) {
-		await assert.rejects(signInWithOidc({ ...action, baseURL }), /OIDC_LOGIN_FAILED/);
-	}
 	await assert.rejects(resumeOidcSignIn(action, '?state=one&state=two'), /OIDC_LOGIN_FAILED/);
-	assert.equal(fetch.mock.callCount(), 0);
+	assert.equal(action.http.json.mock.callCount(), 0);
 	assert.equal(open.mock.callCount(), 0);
 	await assert.rejects(resumeOidcSignIn(action, '?state=fixture'), { name: 'AbortError' });
 	assert.equal(action.onComplete.mock.callCount(), 0);

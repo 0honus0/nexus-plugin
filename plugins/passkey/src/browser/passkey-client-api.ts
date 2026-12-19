@@ -4,13 +4,7 @@ import {
 	startRegistration,
 	WebAuthnAbortService,
 } from '@simplewebauthn/browser';
-import {
-	HttpProblemSchema,
-	PluginHttpError,
-	type AuthLoginActionApi,
-	type PluginContextApi,
-} from 'nexus-terminal/browser';
-import type { z } from 'zod';
+import { PluginHttpError, type AuthLoginActionApi, type PluginContextApi } from 'nexus-terminal/browser';
 import {
 	EmptySchema,
 	PasskeyAuthenticationOptionsSchema,
@@ -105,47 +99,18 @@ export async function registerPasskey(context: PluginContextApi, signal: AbortSi
 	}
 }
 
-const ErrorSchema = HttpProblemSchema.pick({ code: true });
-
-async function loginRequest<Schema extends z.ZodType>(
-	action: AuthLoginActionApi,
-	path: 'options' | 'verify',
-	schema: Schema,
-	body: object,
-): Promise<z.output<Schema>> {
-	// The host supplies the public auth namespace separately from the session-only plugin API.
-	const signal = passkeyRequestSignal(action.signal);
-	signal.throwIfAborted();
-	const base = URL.parse(action.baseURL, location.origin);
-	if (!base || base.href !== location.origin + base.pathname || !base.pathname.endsWith('/') || base.pathname === '/')
-		throw new PasskeyFailure('PASSKEY_LOGIN_FAILED');
-	const response = await fetch(new URL(path, base), {
-		mode: 'same-origin',
-		method: 'POST',
-		signal,
-		credentials: 'same-origin',
-		redirect: 'error',
-		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify(body),
-	});
-	if (!response.ok) {
-		const error = ErrorSchema.safeParse(await response.json().catch(() => undefined));
-		signal.throwIfAborted();
-		throw new PluginHttpError(response.status, error.data?.code ?? 'PASSKEY_LOGIN_FAILED');
-	}
-	const data: unknown = await response.json();
-	signal.throwIfAborted();
-	return schema.parse(data);
-}
-
 export async function signInWithPasskey(action: AuthLoginActionApi) {
 	action.signal.throwIfAborted();
 	if (!passkeysSupported()) throw new PasskeyFailure('PASSKEY_UNAVAILABLE');
-	const { options } = await loginRequest(action, 'options', PasskeyAuthenticationOptionsSchema, {
-		origin: location.origin,
+	const { options } = await action.http.json('options', PasskeyAuthenticationOptionsSchema, {
+		body: { origin: location.origin },
+		signal: passkeyRequestSignal(action.signal),
 	});
 	const credential = await ceremony(action.signal, () => startAuthentication({ optionsJSON: options }));
-	await loginRequest(action, 'verify', EmptySchema, { credential });
+	await action.http.json('verify', EmptySchema, {
+		body: { credential },
+		signal: passkeyRequestSignal(action.signal),
+	});
 	action.signal.throwIfAborted();
 	await action.onComplete();
 }

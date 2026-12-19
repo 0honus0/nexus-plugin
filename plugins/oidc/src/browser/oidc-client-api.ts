@@ -1,5 +1,4 @@
 import {
-	HttpProblemSchema,
 	PluginHttpError,
 	type AuthLoginActionApi,
 	type PluginContextApi,
@@ -19,8 +18,6 @@ import {
 	oidcFlowLifetime,
 	type OidcBindingInput,
 } from '../shared/oidc-http-types.js';
-
-const ErrorSchema = HttpProblemSchema.pick({ code: true });
 
 const OidcFailureSchema = z.enum([
 	'OIDC_OPERATION_FAILED',
@@ -81,36 +78,9 @@ export function requestOidcConfiguration(
 	);
 }
 
-function postLogin<Schema extends z.ZodType>(url: URL, output: Schema, body: unknown, signal: AbortSignal) {
-	return withOidcDeadline(signal, async (active) => {
-		const response = await fetch(url, {
-			method: 'POST',
-			signal: active,
-			credentials: 'same-origin',
-			mode: 'same-origin',
-			redirect: 'error',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(body),
-		});
-		if (!response.ok) {
-			const error = ErrorSchema.safeParse(await response.json().catch(() => undefined));
-			throw new PluginHttpError(response.status, error.data?.code ?? 'OIDC_LOGIN_FAILED');
-		}
-		return output.parse(await response.json());
-	});
-}
-
 function readState(params: URLSearchParams) {
 	const states = params.getAll('state');
 	return states.length === 1 ? states[0] : undefined;
-}
-
-function loginBaseURL(baseURL: string) {
-	const origin = location.origin;
-	const base = URL.parse(baseURL, origin);
-	if (!base || base.href !== origin + base.pathname || !base.pathname.endsWith('/') || base.pathname === '/')
-		throw new OidcFailure('OIDC_LOGIN_FAILED');
-	return base;
 }
 
 function callbackChannel(state: string) {
@@ -208,14 +178,16 @@ async function authorizeInPopup<Authorization extends { authorizationUrl: string
 	}
 }
 
-export async function signInWithOidc({ baseURL, signal, onComplete }: AuthLoginActionApi) {
+export async function signInWithOidc({ http, signal, onComplete }: AuthLoginActionApi) {
 	const origin = location.origin;
 	if (!OidcOriginSchema.safeParse(origin).success) throw new OidcFailure('OIDC_ORIGIN_MISMATCH');
-	const base = loginBaseURL(baseURL);
 	const { callback, state } = await authorizeInPopup(
 		signal,
 		'login',
-		() => postLogin(new URL('start', base), OidcAuthorizationSchema, { origin }, signal),
+		() =>
+			withOidcDeadline(signal, (active) =>
+				http.json('start', OidcAuthorizationSchema, { body: { origin }, signal: active }),
+			),
 		(data) => LoginResultSchema.safeParse(data).data,
 	);
 	signal.throwIfAborted();
@@ -253,15 +225,16 @@ async function announceLoginResult(state: string, error: string | null, signal: 
 	}
 }
 
-export async function resumeOidcSignIn({ baseURL, signal, onComplete }: AuthLoginActionApi, query: string) {
+export async function resumeOidcSignIn({ http, signal, onComplete }: AuthLoginActionApi, query: string) {
 	signal.throwIfAborted();
 	const callback = OidcFinishSchema.parse({ query });
 	const state = readState(new URLSearchParams(query));
 	if (!state) throw new OidcFailure('OIDC_LOGIN_FAILED');
-	const base = loginBaseURL(baseURL);
 	let failure: { cause: unknown } | undefined;
 	try {
-		await postLogin(new URL('finish', base), EmptySchema, { ...callback, challengeId: state }, signal);
+		await withOidcDeadline(signal, (active) =>
+			http.json('finish', EmptySchema, { body: { ...callback, challengeId: state }, signal: active }),
+		);
 	} catch (cause) {
 		failure = { cause };
 	}

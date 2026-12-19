@@ -295,7 +295,7 @@
 					</UiField>
 				</div>
 			</section>
-			<section class="oidc-section oidc-redirects" :aria-labelledby="signInTitleId">
+			<section class="oidc-section" :aria-labelledby="signInTitleId">
 				<header class="oidc-section__header">
 					<h2 :id="signInTitleId" class="oidc-section__title">
 						<span class="oidc-section__icon" aria-hidden="true"><Link2 :size="15" /></span>
@@ -407,6 +407,7 @@
 <style scoped>
 	.oidc-app {
 		container-type: inline-size;
+		inline-size: 100%;
 		max-width: 680px;
 		margin-inline: auto;
 		padding: clamp(16px, 4vw, 24px);
@@ -531,13 +532,6 @@
 		.oidc-footer__action {
 			--ui-button-hover-background: color-mix(in srgb, var(--ui-text) 6%, var(--ui-surface));
 		}
-	}
-
-	.oidc-clear-note {
-		margin: 0;
-		color: var(--ui-muted);
-		font-size: 13px;
-		line-height: 1.6;
 	}
 
 	@container (max-width: 32rem) {

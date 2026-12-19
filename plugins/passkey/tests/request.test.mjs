@@ -18,7 +18,7 @@ function browser(t) {
 	}
 }
 
-test('sign-in bounds the network request and response body independently of the login action', async (t) => {
+test('sign-in gives each request its own deadline independent of the login action', async (t) => {
 	browser(t);
 	const owner = new AbortController();
 	const deadlines = [];
@@ -28,25 +28,17 @@ test('sign-in bounds the network request and response body independently of the 
 		deadlines.push(deadline);
 		return deadline.signal;
 	});
-
-	const action = { signal: owner.signal, baseURL: '/test/', onComplete: assert.fail };
-	let body;
-	t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
-		function expire() {
-			deadlines.at(-1)?.abort(new DOMException('test deadline', 'TimeoutError'));
+	const http = {
+		async json(step, _schema, { signal, body }) {
+			assert.equal(step, 'options');
+			assert.deepEqual(body, { origin: location.origin });
 			signal.throwIfAborted();
-			assert.fail('the request has no deadline');
-		}
-
-		if (!body) expire();
-		return {
-			ok: true,
-
-			json: async () => expire(),
-		};
-	});
-
-	for (body of [false, true]) {
+			deadlines.at(-1).abort(new DOMException('test deadline', 'TimeoutError'));
+			signal.throwIfAborted();
+		},
+	};
+	const action = { signal: owner.signal, http, onComplete: assert.fail };
+	for (let i = 0; i < 2; i++) {
 		await assert.rejects(signInWithPasskey(action), { name: 'TimeoutError' });
 		assert.equal(owner.signal.aborted, false);
 	}
@@ -159,30 +151,17 @@ test('registration distinguishes a usable receipt, explicit rejection and cancel
 	});
 });
 
-test('passkey login uses the supplied same-origin directory and rejects other destinations before fetch', async (t) => {
+test('passkey login preserves explicit rejection from the scoped login client', async (t) => {
 	browser(t);
 	const signal = new AbortController().signal;
-	const request = t.mock.method(globalThis, 'fetch', async (url, options) => {
-		assert.equal(url.href, 'https://nexus.example/alternate/provider/options');
-		assert.equal(options.mode, 'same-origin');
-		assert.equal(options.redirect, 'error');
-		return Response.json({ code: 'PASSKEY_LOGIN_FAILED' }, { status: 401 });
-	});
-	for (const baseURL of [
-		'https://other.example/login/',
-		'https://test@nexus.example/login/',
-		'/invalid',
-		'/invalid/?',
-		'/invalid/#',
-	]) {
-		await assert.rejects(signInWithPasskey({ baseURL, signal, onComplete: assert.fail }), /PASSKEY_LOGIN_FAILED/);
-	}
-	assert.equal(request.mock.callCount(), 0);
-	await assert.rejects(signInWithPasskey({ baseURL: '/alternate/provider/', signal, onComplete: assert.fail }), {
-		status: 401,
-		code: 'PASSKEY_LOGIN_FAILED',
-	});
-	assert.equal(request.mock.callCount(), 1);
+	const failure = new PluginHttpError(401, 'PASSKEY_LOGIN_FAILED');
+	const http = {
+		async json(step) {
+			assert.equal(step, 'options');
+			throw failure;
+		},
+	};
+	await assert.rejects(signInWithPasskey({ http, signal, onComplete: assert.fail }), (error) => error === failure);
 });
 
 test('passkey notifications only use declared failure codes and do not outlive their action', async (t) => {

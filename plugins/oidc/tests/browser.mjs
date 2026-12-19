@@ -33,7 +33,22 @@ try {
 	await expect(site).toHaveAttribute('aria-invalid', 'true');
 	await site.fill(origin);
 	await expect(save).toBeEnabled();
-	await app.getByRole('button', { name: 'Verify and save', exact: true }).click();
+	const form = app.locator('.oidc-app');
+	const viewport = page.viewportSize();
+	const desktopWidth = await form.evaluate((element) => Math.min(element.parentElement.clientWidth, 680));
+	for (const width of [320, 390, viewport.width]) {
+		await page.setViewportSize({ width, height: viewport.height });
+		await expect
+			.poll(() =>
+				form.evaluate((element) => ({
+					width: element.offsetWidth,
+					overflow: element.scrollWidth - element.clientWidth,
+				})),
+			)
+			.toEqual({ width: width === viewport.width ? desktopWidth : width, overflow: 0 });
+		await save.click({ trial: true });
+	}
+	await save.click();
 	await expect(app.getByText('Configured', { exact: true })).toBeVisible();
 	await expect(app.getByLabel('Client secret', { exact: true })).toHaveValue('');
 	await expect(save).toBeEnabled();

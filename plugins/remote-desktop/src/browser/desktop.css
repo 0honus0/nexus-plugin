@@ -88,9 +88,9 @@
 	backdrop-filter: blur(12px);
 	pointer-events: auto;
 	transition:
-		transform calc(170ms * var(--ui-motion-factor, 1) / var(--ui-motion-speed, 1)) ease,
-		opacity calc(150ms * var(--ui-motion-factor, 1) / var(--ui-motion-speed, 1)) ease,
-		visibility calc(150ms * var(--ui-motion-factor, 1) / var(--ui-motion-speed, 1));
+		transform calc(170ms * var(--ui-motion-scale, 1)) ease,
+		opacity calc(150ms * var(--ui-motion-scale, 1)) ease,
+		visibility calc(150ms * var(--ui-motion-scale, 1));
 }
 
 .remote-desktop-toolbar[data-hidden] {
@@ -445,7 +445,7 @@
 }
 
 .desktop-connect-spinner {
-	animation: desktop-connect-spin 900ms linear infinite;
+	animation: desktop-connect-spin calc(900ms * var(--ui-motion-scale, 1)) linear infinite;
 }
 
 @keyframes desktop-connect-spin {

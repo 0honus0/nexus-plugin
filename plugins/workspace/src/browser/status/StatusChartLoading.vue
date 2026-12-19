@@ -27,7 +27,7 @@
 		background: linear-gradient(to bottom, var(--ui-border) 1px, transparent 1px) 0 0 / 100% 25%;
 		content: '';
 		pointer-events: none;
-		animation: status-chart-loading-pulse 1.8s ease-in-out infinite;
+		opacity: 0.3;
 	}
 
 	@keyframes status-chart-loading-pulse {
@@ -40,10 +40,9 @@
 		}
 	}
 
-	@media (prefers-reduced-motion: reduce) {
-		.history-chart-loading::before {
-			opacity: 0.3;
-			animation: none;
+	@media (prefers-reduced-motion: no-preference) {
+		html:not([data-ui-motion='reduced']) .history-chart-loading::before {
+			animation: status-chart-loading-pulse calc(1.8s * var(--ui-motion-scale, 1)) ease-in-out infinite;
 		}
 	}
 </style>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { useUiMotionSettings } from 'nexus-terminal/browser/ui';
 	import { computed, ref, watch } from 'vue';
 	import { useDocumentVisibility, useResizeObserver } from '@vueuse/core';
 	import { resolveLayoutProfile } from '../layout-profile.js';
@@ -14,6 +15,8 @@
 	const root = ref<HTMLElement>(),
 		frame = ref<HTMLIFrameElement>();
 	const visibility = useDocumentVisibility();
+	const { enabled, speed } = useUiMotionSettings();
+	const motion = computed(() => enabled.value && props.animated);
 	const width = ref(0),
 		height = ref(0);
 	useResizeObserver(root, ([entry]) => {
@@ -35,18 +38,17 @@
 			html: props.html,
 			imageVisible: !!props.imageUrl,
 			compact: resolveLayoutProfile(width.value, height.value) === 'compact',
-			motion: true,
 		}),
 	);
 
 	function ready() {
 		frame.value?.contentWindow?.postMessage(
-			{ type: 'nexus-background-geometry', visible: visible.value, motion: props.animated },
+			{ type: 'nexus-background-geometry', visible: visible.value, motion: motion.value, speed: speed.value },
 			'*',
 		);
 	}
 
-	watch([visible, () => props.animated], ready, { flush: 'post' });
+	watch([visible, motion, speed], ready, { flush: 'post' });
 </script>
 <template>
 	<div ref="root" class="workspace-background-layer" aria-hidden="true">

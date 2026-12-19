@@ -158,12 +158,58 @@ try {
 	const edit = page.getByRole('dialog', { name: 'Edit connection' });
 	const picker = page.getByRole('dialog', { name: 'Choose a credential' });
 
+	async function verifyBackgroundMotion() {
+		const frame = page.frameLocator('.workspace-terminal-frame .workspace-background-frame').locator('body');
+		const settings = plugin('settings') + '/preferences';
+
+		const update = async (data) => assert.ok((await page.request.patch(settings, { data })).ok());
+
+		const check = (rate, state) =>
+			expect
+				.poll(() =>
+					frame.evaluate(() => {
+						const animation = document.getAnimations()[0];
+						return animation && [animation.playbackRate, animation.playState];
+					}),
+				)
+				.toEqual([rate, state]);
+
+		await update({ animationSpeed: 0.5 });
+		await check(0.5, 'running');
+		await update({ motionEffects: false });
+		await check(0.5, 'paused');
+		await update({ animationSpeed: 2, motionEffects: true });
+		await check(2, 'running');
+		await page.emulateMedia({ reducedMotion: 'reduce' });
+		await check(2, 'paused');
+		await page.emulateMedia({ reducedMotion: 'no-preference' });
+		await update({ animationSpeed: 1.2 });
+		await check(1.2, 'running');
+	}
+
 	async function terminalInput() {
+		const appearance = plugin('workspace') + '/appearance';
+		const previous = await request(appearance);
+
+		const setBackground = async (version, value) => {
+			const response = await page.request.patch(appearance + '/settings', { data: { version, value } });
+			assert.ok(response.ok(), 'appearance ' + response.status());
+			return response.json();
+		};
+
+		const applied = await setBackground(previous.version, {
+			...previous.settings,
+			enabled: true,
+			animation: true,
+			preset: 'preset:neonCubes',
+		});
 		await open('Remote Terminal');
 		await expect(page.locator('.fingerprint-rows code')).toHaveAttribute('aria-label', fixture.fingerprint);
 		await page.getByRole('button', { name: 'Trust and connect' }).click();
 		await expect(page.locator('.xterm-rows')).toContainText('fixture$');
 		await page.locator('.xterm-screen').click();
+		await verifyBackgroundMotion();
+		await setBackground(applied.version, previous.settings);
 		await page.keyboard.type('EchoTest123');
 		await expect(page.locator('.xterm-rows')).toContainText('EchoTest123');
 		console.log('Terminal output and input echo verified');

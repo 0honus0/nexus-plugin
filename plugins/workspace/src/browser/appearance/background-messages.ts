@@ -13,7 +13,7 @@ export const backgroundMessages = {
 		cover: '填满',
 		contain: '完整显示',
 		overlay: '遮罩深度',
-		motionHint: '窗口隐藏或开启系统减少动态效果时，动态背景会自动暂停运行。',
+		motionHint: '背景跟随全局动画速度，隐藏窗口、关闭动态效果或启用系统减少动态效果时暂停。',
 		library: '背景预设',
 		clearPreset: '停用当前预设',
 		search: '搜索背景',
@@ -63,7 +63,7 @@ export const backgroundMessages = {
 		contain: 'Contain',
 		overlay: 'Overlay',
 		motionHint:
-			'Background animation pauses automatically when the window is hidden or system reduced motion is enabled.',
+			'Backgrounds follow the global animation speed and pause when hidden, when motion effects are off, or when the system requests reduced motion.',
 		library: 'Background presets',
 		clearPreset: 'Stop using preset',
 		search: 'Search backgrounds',

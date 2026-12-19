@@ -1,17 +1,20 @@
 // Runs before theme scripts in the opaque-origin background document. Keep
 // background frame work separate from terminal input/output rendering.
-const createBackgroundRuntime = (frameIntervalMs: number, motion: boolean) => `<script>(() => {
+const createBackgroundRuntime = (frameIntervalMs: number) => `<script>(() => {
   const requestFrame = window.requestAnimationFrame.bind(window);
   const cancelFrame = window.cancelAnimationFrame.bind(window);
   const callbacks = new Map();
-  let motionEnabled = ${motion};
+  // Start still until the parent sends its effective settings. The iframe survives speed changes.
+  let motionEnabled = false, speed = 1, elapsed = 0, previousTime = null;
+  // Built-in frame-based presets scale their step without drawing extra frames.
+  window.nexusMotionSpeed = speed;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const pausedStyle = document.createElement('style');
   document.head.appendChild(pausedStyle);
   let nextId = 0, timer = null, frame = null, deadline = null, lastFrame = 0, generation = 0;
   let visible = true, paintedFrames = 0;
   let width = -1, height = -1;
-  const staticFrameTarget = 24;
+  const staticFrameTarget = 1;
   const paused = () => !visible || document.hidden || ((!motionEnabled || reducedMotion.matches) && paintedFrames >= staticFrameTarget);
   const clearSchedule = () => {
     generation++;
@@ -31,12 +34,14 @@ const createBackgroundRuntime = (frameIntervalMs: number, motion: boolean) => `<
         clearSchedule();
         if (paused()) return;
         lastFrame = timestamp;
+        if (previousTime !== null) elapsed += Math.max(0, timestamp - previousTime) * speed;
+        previousTime = timestamp;
         const ids = [...callbacks.keys()];
         for (const id of ids) {
           const callback = callbacks.get(id);
           if (!callback) continue;
           callbacks.delete(id);
-          try { callback(timestamp); }
+          try { callback(elapsed); }
           catch (error) { window.setTimeout(() => { throw error; }, 0); }
         }
         paintedFrames++;
@@ -62,9 +67,18 @@ const createBackgroundRuntime = (frameIntervalMs: number, motion: boolean) => `<
     callbacks.delete(id);
     if (!callbacks.size) clearSchedule();
   };
+  const updateRates = target => {
+    for (const animation of target.getAnimations()) {
+      if (animation.playbackRate !== speed) animation.playbackRate = speed;
+    }
+  };
+  document.addEventListener('animationstart', event => updateRates(event.target), true);
+  document.addEventListener('transitionrun', event => updateRates(event.target), true);
   const sync = () => {
+    previousTime = null;
     pausedStyle.textContent = !visible || document.hidden || !motionEnabled || reducedMotion.matches
-      ? '*,*::before,*::after{animation-play-state:paused!important}' : '';
+      ? '*,*::before,*::after{animation-play-state:paused!important;transition:none!important}' : '';
+    updateRates(document);
     // A browser may discard a queued native callback while retaining its ID.
     // Re-arm from our callback queue on every explicit lifecycle notification.
     clearSchedule();
@@ -91,6 +105,10 @@ const createBackgroundRuntime = (frameIntervalMs: number, motion: boolean) => `<
     if (event.data.visible && !visible) paintedFrames = 0;
     visible = event.data.visible;
     if (typeof event.data.motion === 'boolean') motionEnabled = event.data.motion;
+    if (Number.isFinite(event.data.speed) && event.data.speed > 0) {
+      speed = event.data.speed;
+      window.nexusMotionSpeed = speed;
+    }
     syncGeometry();
     sync();
   });
@@ -108,7 +126,6 @@ interface TerminalBackgroundDocumentOptions {
 	html: string;
 	imageVisible: boolean;
 	compact: boolean;
-	motion: boolean;
 }
 
 export function createTerminalBackgroundDocument(options: TerminalBackgroundDocumentOptions): string {
@@ -132,7 +149,7 @@ export function createTerminalBackgroundDocument(options: TerminalBackgroundDocu
 	return [
 		`<meta http-equiv="Content-Security-Policy" content="${csp}">`,
 		`<style>${baseStyle}${imageOverride}</style>`,
-		createBackgroundRuntime(options.compact ? 50 : 0, options.motion),
+		createBackgroundRuntime(options.compact ? 50 : 0),
 		options.html,
 	].join('');
 }

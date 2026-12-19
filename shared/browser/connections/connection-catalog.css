@@ -294,7 +294,7 @@
 }
 .workspace-connection-spinner {
 	color: var(--connection-tone);
-	animation: workspace-connecting 1s linear infinite;
+	animation: workspace-connecting calc(1s * var(--ui-motion-scale, 1)) linear infinite;
 }
 @keyframes workspace-connecting {
 	to {

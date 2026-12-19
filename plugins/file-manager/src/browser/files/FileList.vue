@@ -443,7 +443,7 @@
 		border-radius: 7px;
 		padding: 5px calc(4px / var(--workspace-file-scale, 1));
 		cursor: pointer;
-		transition: background-color 120ms ease;
+		transition: background-color calc(120ms * var(--ui-motion-scale, 1)) ease;
 	}
 	.workspace-file-row:hover:not(:disabled) {
 		background: color-mix(in srgb, var(--ui-text) 5.5%, transparent);
@@ -628,12 +628,9 @@
 		pointer-events: none;
 		color: var(--ui-primary);
 	}
-	.workspace-file-loading svg {
-		animation: workspace-file-spin 0.8s linear infinite;
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.workspace-file-loading svg {
-			animation: none;
+	@media (prefers-reduced-motion: no-preference) {
+		html:not([data-ui-motion='reduced']) .workspace-file-loading svg {
+			animation: workspace-file-spin calc(800ms * var(--ui-motion-scale, 1)) linear infinite;
 		}
 	}
 	@keyframes workspace-file-spin {

@@ -196,11 +196,10 @@
 	min-height: 0;
 	min-width: 0;
 	overflow: hidden;
-	background: #161821;
 }
 
-.remote-desktop-viewport[data-setup] {
-	background: transparent;
+.remote-desktop-viewport:not([data-setup]) {
+	background: #161821;
 }
 
 .remote-desktop-viewport[data-setup] .remote-desktop-screen {

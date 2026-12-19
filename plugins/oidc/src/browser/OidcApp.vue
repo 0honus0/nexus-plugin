@@ -408,9 +408,7 @@
 	.oidc-app {
 		container-type: inline-size;
 		inline-size: 100%;
-		max-width: 680px;
-		margin-inline: auto;
-		padding: clamp(16px, 4vw, 24px);
+		padding: clamp(16px, 4%, 24px);
 	}
 
 	.oidc-app--reading {

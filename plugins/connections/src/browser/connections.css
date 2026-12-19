@@ -1,13 +1,8 @@
-.connections-app {
-	--catalog-accent: var(--ui-primary);
-}
-
 .connections-app .plugin-catalog__header {
 	grid-template-columns: minmax(0, 1fr) auto;
 	gap: 8px;
 	padding-block: 12px 0;
 	border-bottom: 0;
-	background: transparent;
 }
 
 .connections-app .plugin-catalog__tools {
@@ -607,11 +602,4 @@
 }
 .connections-batch__error {
 	color: var(--ui-danger);
-}
-
-.connections-empty-actions {
-	display: flex;
-	justify-content: center;
-	flex-wrap: wrap;
-	gap: 8px;
 }

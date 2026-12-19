@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import { chromium, expect } from '@playwright/test';
-import { applicationButton } from '../../../scripts/browser-fixtures.mjs';
+import { applicationButton, expectWindowBackground } from '../../../scripts/browser-fixtures.mjs';
 import { VncFixture } from './vnc-fixture.mjs';
 import manifest from '../package.json' with { type: 'json' };
 
@@ -216,6 +216,7 @@ try {
 	]) {
 		await page.setViewportSize({ width, height });
 		await expect(empty).toBeVisible();
+		await expectWindowBackground(empty);
 		await expect
 			.poll(() =>
 				empty.evaluate((element) => {
@@ -224,7 +225,7 @@ try {
 					const bottom = frame.getBoundingClientRect().bottom;
 					const icon = element.querySelector('[data-ui-part="empty-state-icon"]').getBoundingClientRect();
 					const button = element.querySelector('button').getBoundingClientRect();
-					return Math.abs((icon.top + button.bottom - top - bottom) / 2);
+					return Math.abs((icon.top + button.bottom - top - bottom) / 2 + 16);
 				}),
 			)
 			.toBeLessThan(2);
@@ -306,6 +307,11 @@ try {
 	}
 	await page.goto('/');
 	await applicationButton(page, 'Remote Desktop').click();
+	const search = page.getByRole('searchbox');
+	await search.fill('no-such-desktop');
+	await empty.getByRole('button', { name: 'Clear search' }).click();
+	await expect(search).toHaveValue('');
+	await expect(search).toBeFocused();
 	await page.getByRole('button', { name: 'Native', exact: true }).click();
 	await page.locator('[data-protocol=vnc]').first().click();
 	await page.waitForFunction(() =>

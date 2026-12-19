@@ -99,7 +99,14 @@
 	const createOpen = ref(false);
 	const mode = ref<DesktopMode>('native');
 	const search = ref('');
+	const searchInput = ref<InstanceType<typeof UiInput>>();
 	const query = computed(() => search.value.trim().toLocaleLowerCase());
+
+	function clearSearch() {
+		search.value = '';
+		searchInput.value?.focus({ preventScroll: true });
+	}
+
 	const guacamole = ref<boolean>();
 	const queryingModes = ref(false);
 	const modeFailed = ref(false);
@@ -877,6 +884,7 @@
 					>
 						<div class="remote-desktop-setup__toolbar">
 							<UiInput
+								ref="searchInput"
 								v-model="search"
 								type="search"
 								:placeholder="t('search')"
@@ -988,7 +996,7 @@
 							</div>
 						</ConnectionGroups>
 						<UiEmptyState v-if="!groups.size && connections.length" :icon="Search" :title="t('noMatches')">
-							<UiButton @click="search = ''">{{ t('clearSearch') }}</UiButton>
+							<UiButton @click="clearSearch">{{ t('clearSearch') }}</UiButton>
 						</UiEmptyState>
 						<UiLoadingTiles
 							v-else-if="!connections.length && !catalog.loaded && loadingCatalog"
@@ -997,8 +1005,10 @@
 						/>
 						<UiEmptyState
 							v-else-if="catalog.loaded && !connections.length"
+							raised
 							:icon="Monitor"
 							:title="t('empty')"
+							:description="t('emptyHint')"
 						>
 							<UiButton tone="primary" appearance="soft" @click="createOpen = true">
 								<template #leading><Plus :size="16" aria-hidden="true" /></template

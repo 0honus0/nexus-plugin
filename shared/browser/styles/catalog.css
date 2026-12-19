@@ -16,7 +16,6 @@
 	gap: 12px 18px;
 	padding: 14px var(--catalog-inset);
 	border-bottom: 1px solid var(--ui-border);
-	background: var(--ui-surface);
 }
 
 .plugin-catalog__actions,
@@ -64,11 +63,7 @@
 	gap: 10px;
 }
 
-.plugin-catalog__list[data-first] {
-	align-content: safe center;
-}
-
-.plugin-catalog .plugin-catalog__list[data-loading] {
+.plugin-catalog .plugin-catalog__list:is([data-empty], [data-loading]) {
 	align-content: safe center;
 	padding-block: 0;
 	scrollbar-gutter: auto;
@@ -76,23 +71,6 @@
 
 .plugin-catalog__empty {
 	grid-column: 1 / -1;
-}
-
-.plugin-catalog__list[data-first] .plugin-catalog__empty {
-	justify-self: center;
-	width: min(100%, 424px);
-	padding: 28px 16px;
-	border: 1px solid var(--ui-border);
-	border-radius: 14px;
-	background: var(--ui-surface);
-}
-
-.plugin-catalog__list[data-first] [data-ui-part='empty-state-icon'] {
-	width: 46px;
-	height: 46px;
-	border-radius: 11px;
-	color: var(--catalog-accent);
-	background: color-mix(in srgb, var(--catalog-accent) 10%, transparent);
 }
 
 .plugin-catalog__card[data-ui='card'] {

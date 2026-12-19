@@ -9,15 +9,18 @@
 	width: min(100%, 1140px);
 	margin-inline: auto;
 }
-.workspace-home[data-loading] {
+.workspace-home:is([data-loading], [data-empty]) {
 	padding-block: 18px;
 }
-.workspace-home[data-loading] .workspace-home-content {
+.workspace-home[data-empty] .workspace-home-content:not(:has(> .connection-directory-toolbar)) {
+	width: 100%;
+}
+.workspace-home:is([data-loading], [data-empty]) .workspace-home-content {
 	display: flex;
 	flex-direction: column;
 	min-block-size: 100%;
 }
-.workspace-home[data-loading] .workspace-home-groups {
+.workspace-home:is([data-loading], [data-empty]) .workspace-home-groups {
 	flex: 1;
 	justify-content: safe center;
 }
@@ -30,12 +33,6 @@
 }
 .workspace-connection-view > :is(.workspace-home, .workspace-sessions) {
 	grid-area: 1 / 1;
-}
-.workspace-home-empty-card .workspace-home-add {
-	--ui-button-radius: 10px;
-	--ui-button-height: 40px;
-	--ui-button-padding-inline: 13px;
-	--ui-button-gap: 7px;
 }
 .workspace-home-groups {
 	display: flex;
@@ -113,43 +110,6 @@
 	text-align: center;
 	font-size: 13px;
 	line-height: 1.7;
-	color: var(--ui-muted);
-}
-.workspace-home-empty-card {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	justify-content: center;
-	gap: 12px;
-	max-width: 440px;
-	width: 100%;
-	margin: clamp(18px, 6vh, 56px) auto 0;
-	padding: clamp(23px, 5cqw, 34px) 22px;
-	border: 1px solid var(--ui-border-subtle, var(--ui-border));
-	border-radius: 16px;
-	background: var(--ui-surface);
-	text-align: center;
-}
-.workspace-home-empty-card__icon {
-	display: grid;
-	place-items: center;
-	width: 48px;
-	height: 48px;
-	border-radius: 12px;
-	color: var(--ui-primary);
-	background: color-mix(in srgb, var(--ui-primary) 10%, var(--ui-surface));
-}
-.workspace-home-empty-card h3 {
-	margin: 4px 0 0;
-	font-size: 15px;
-	font-weight: 600;
-	color: var(--ui-text);
-}
-.workspace-home-empty-card p {
-	margin: 0 0 6px;
-	max-width: 34ch;
-	font-size: 12.5px;
-	line-height: 1.65;
 	color: var(--ui-muted);
 }
 .workspace-create-dialog {
@@ -352,11 +312,6 @@ html[data-ui-motion='reduced'] .workspace-connection-spinner {
 @container (max-width: 480px) {
 	.workspace-home {
 		padding: 20px 14px 24px;
-	}
-	.workspace-home-empty-card .workspace-home-add {
-		--ui-button-height: 36px;
-		--ui-button-padding-inline: 10px;
-		font-size: 12px;
 	}
 }
 

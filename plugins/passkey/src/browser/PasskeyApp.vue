@@ -172,6 +172,7 @@
 			:icon="Fingerprint"
 			:title="t('empty')"
 			:description="supported ? t('emptyDescription') : t('secureOrigin')"
+			:raised="supported"
 		>
 			<template v-if="supported" #default>
 				<UiButton

@@ -205,7 +205,7 @@
 		</header>
 		<div
 			class="connections-list plugin-catalog__list"
-			:data-first="(loaded && !catalog.connections.length) || undefined"
+			:data-empty="(loaded && !groups.size) || undefined"
 			:data-loading="(!loaded && loading) || undefined"
 			:aria-busy="loading"
 		>
@@ -300,19 +300,21 @@
 				}}</UiButton>
 			</UiEmptyState>
 			<UiEmptyState
-				class="connections-empty plugin-catalog__empty"
+				class="plugin-catalog__empty"
 				v-if="loaded && !groups.size"
 				:icon="catalog.connections.length ? Search : Server"
 				:title="t(catalog.connections.length ? 'noResults' : 'empty')"
+				:description="catalog.connections.length ? undefined : t('emptyHint')"
+				:raised="!catalog.connections.length"
 			>
-				<div v-if="!catalog.connections.length" class="connections-empty-actions">
-					<UiButton tone="primary" appearance="solid" data-catalog-focus="add" @click="edit()">
+				<template v-if="!catalog.connections.length">
+					<UiButton tone="primary" data-catalog-focus="add" @click="edit()">
 						<template #leading><Plus :size="15" /></template>{{ t('add') }}
 					</UiButton>
 					<UiButton appearance="soft" @click="openBatch(true)">
 						<template #leading><FileUp :size="15" /></template>{{ t('batch.import') }}
 					</UiButton>
-				</div>
+				</template>
 				<UiButton v-else-if="query" appearance="soft" @click="clearSearch">
 					{{ t('clearSearch') }}
 				</UiButton>

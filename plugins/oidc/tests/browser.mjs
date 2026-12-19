@@ -35,7 +35,11 @@ try {
 	await expect(save).toBeEnabled();
 	const form = app.locator('.oidc-app');
 	const viewport = page.viewportSize();
-	const desktopWidth = await form.evaluate((element) => Math.min(element.parentElement.clientWidth, 680));
+	await app.getByRole('button', { name: 'Maximize', exact: true }).click();
+	await expect.poll(() => form.evaluate((el) => el.offsetWidth)).toBe(viewport.width);
+	await app.getByRole('button', { name: 'Restore window', exact: true }).click();
+	await expect.poll(() => form.evaluate((el) => el.parentElement.clientWidth)).toBeLessThan(viewport.width);
+	const desktopWidth = await form.evaluate((element) => element.parentElement.clientWidth);
 	for (const width of [320, 390, viewport.width]) {
 		await page.setViewportSize({ width, height: viewport.height });
 		await expect

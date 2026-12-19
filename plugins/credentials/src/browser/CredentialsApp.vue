@@ -138,7 +138,7 @@
 		</header>
 		<div
 			class="credentials-list plugin-catalog__list"
-			:data-first="(loaded && !items.length) || undefined"
+			:data-empty="(loaded && !entries.length) || undefined"
 			:data-loading="(!loaded && loading) || undefined"
 			:aria-busy="loading"
 		>
@@ -208,14 +208,10 @@
 				v-else-if="!entries.length"
 				:icon="items.length ? Search : KeyRound"
 				:title="t(items.length ? 'noResults' : 'empty')"
+				:description="items.length ? undefined : t('emptyHint')"
+				:raised="!items.length"
 			>
-				<UiButton
-					v-if="!items.length"
-					tone="primary"
-					appearance="solid"
-					data-catalog-focus="add"
-					@click="edit()"
-				>
+				<UiButton v-if="!items.length" tone="primary" data-catalog-focus="add" @click="edit()">
 					<template #leading><Plus :size="15" /></template>{{ t('add') }}
 				</UiButton>
 				<UiButton v-else appearance="soft" @click="clearFilters">{{ t('clearFilters') }}</UiButton>

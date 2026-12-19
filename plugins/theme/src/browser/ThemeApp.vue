@@ -65,7 +65,9 @@
 					@update:model-value="select"
 				/>
 			</UiFormRow>
-			<UiButton @click="confirming = true"><RotateCcw :size="15" />{{ t('reset') }}</UiButton>
+			<UiButton class="theme-editor__reset" @click="confirming = true">
+				<RotateCcw :size="14" />{{ t('reset') }}
+			</UiButton>
 		</div>
 		<p class="theme-editor__help">{{ t('apply', { theme: t('custom.' + mode) }) }}</p>
 		<UiSection appearance="panel" :title="t('palette')">
@@ -133,11 +135,21 @@
 		padding: clamp(12px, 4%, 24px);
 	}
 	.theme-editor__bar {
+		--_theme-bar-control-width: 100px;
+		--_theme-bar-control-height: 32px;
+		--_theme-bar-control-font-size: 12.5px;
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
 		gap: 8px 16px;
+	}
+	.theme-editor__reset {
+		--ui-button-height: var(--_theme-bar-control-height);
+		--ui-button-font-size: var(--_theme-bar-control-font-size);
+		--ui-button-padding-inline: 11px;
+		--ui-button-gap: 6px;
+		min-inline-size: var(--_theme-bar-control-width);
 	}
 	.theme-editor__help {
 		margin: 0;
@@ -163,7 +175,14 @@
 		border-block-start: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
 	}
 	.theme-editor__mode {
-		--ui-form-control-width: 108px;
+		--ui-form-control-width: var(--_theme-bar-control-width);
+		--ui-select-height: var(--_theme-bar-control-height);
+		--ui-select-font-size: var(--_theme-bar-control-font-size);
+	}
+	@media (pointer: coarse) {
+		.theme-editor__bar {
+			--_theme-bar-control-height: 34px;
+		}
 	}
 	.theme-editor__range {
 		display: grid;

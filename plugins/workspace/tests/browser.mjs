@@ -9,7 +9,11 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium, expect } from '@playwright/test';
-import { applicationButton } from '../../../scripts/browser-fixtures.mjs';
+import {
+	applicationButton,
+	expectRaisedEmptyState,
+	expectWindowBackground,
+} from '../../../scripts/browser-fixtures.mjs';
 import { verifyConnectionActions, verifyProxyPicker } from '../../connections/tests/browser.mjs';
 import { GoHost } from '../../../../host/tests/fixtures/go-host.ts';
 
@@ -94,6 +98,20 @@ try {
 				{ timeout: 60_000 },
 			)
 			.toBe('succeeded');
+	}
+
+	for (const title of ['Credentials', 'Connections', 'Remote Terminal', 'File Manager']) {
+		await page.goto('/');
+		await applicationButton(page, title).click();
+		const empty = page.locator('[data-window-id] [data-ui="empty-state"]');
+		await expect(empty).toBeVisible();
+		await expect(empty.getByRole('button')).toHaveCount(title === 'Connections' ? 2 : 1);
+		for (const width of [320, 1440]) {
+			await page.setViewportSize({ width, height: 900 });
+			await expectWindowBackground(empty);
+			await expectRaisedEmptyState(empty);
+			await expect.poll(() => empty.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+		}
 	}
 
 	const credential = await request(plugin('credentials') + '/credentials', {
@@ -669,6 +687,11 @@ try {
 					await view.getByRole('button', { name: 'Clear search', exact: true }).click();
 					await expect(search).toBeFocused();
 					await expect(search).toHaveValue('');
+					await expect(target).toBeEnabled();
+					await search.fill('no-such-connection');
+					await expect(view.locator('[data-ui="empty-state"]')).toContainText('No matching connections');
+					await select(view.getByRole('button', { name: 'Clear search', exact: true }));
+					await expect(search).toBeFocused();
 					await expect(target).toBeEnabled();
 					assert.equal(attempts, before + 1);
 				}

@@ -46,6 +46,7 @@ export const messages = {
 		switchToTouchpad: 'Switch to touchpad mode',
 		switchToDirectTouch: 'Switch to direct touch',
 		empty: 'No saved RDP or VNC connections',
+		emptyHint: 'Remote desktops saved in Connections also appear here.',
 		addConnection: 'Add connection',
 		create: {
 			type: 'Connection type',
@@ -172,6 +173,7 @@ export const messages = {
 		switchToTouchpad: '切换为触控板',
 		switchToDirectTouch: '切换为直接触控',
 		empty: '还没有保存的 RDP 或 VNC 连接',
+		emptyHint: '在连接管理中保存的远程桌面也会显示在这里。',
 		addConnection: '添加连接',
 		create: {
 			type: '连接类型',

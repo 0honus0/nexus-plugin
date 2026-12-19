@@ -1,4 +1,5 @@
 import { chromium, expect } from '@playwright/test';
+import { expectRaisedEmptyState } from '../../../scripts/browser-fixtures.mjs';
 
 const origin = process.argv[2];
 if (!/^http:\/\/localhost:\d+$/.test(origin)) throw new Error('Expected a localhost fixture');
@@ -53,18 +54,19 @@ try {
 			const maximize = manager.getByRole('button', { name: 'Maximize', exact: true });
 			if (await maximize.isVisible()) await maximize.click();
 		}
+		const hint = empty.getByText(/Add device biometrics/);
+		await expect(hint).toBeVisible();
 		await expect
 			.poll(() =>
-				empty.evaluate((el) => {
-					const rect = el.getBoundingClientRect();
-					const viewport = el
-						.closest('[data-window-id]')
-						.querySelector('.application-window__body')
-						.getBoundingClientRect();
-					return Math.abs((rect.top + rect.bottom - viewport.top - viewport.bottom) / 2);
+				hint.evaluate((el) => {
+					const lines = Math.round(
+						el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight),
+					);
+					return { singleLine: lines === 1, overflow: el.scrollWidth > el.clientWidth };
 				}),
 			)
-			.toBeLessThanOrEqual(1);
+			.toEqual({ singleLine: width === 1440, overflow: false });
+		await expectRaisedEmptyState(empty);
 	}
 	await manager.getByRole('button', { name: 'Add passkey', exact: true }).click();
 	await manager.getByRole('button', { name: /^Rename / }).click();

@@ -2,7 +2,7 @@
 	import './connection-catalog.css';
 	import { computed, ref } from 'vue';
 	import { CircleAlert, FolderOpen, LoaderCircle, Plus, Search, Server, X, Zap } from '@lucide/vue';
-	import { UiButton, UiCard, UiInput, UiLoadingTiles } from 'nexus-terminal/browser/ui';
+	import { UiButton, UiCard, UiEmptyState, UiInput, UiLoadingTiles } from 'nexus-terminal/browser/ui';
 	import type { Connection } from '@nexus-terminal/connections/connections-client-api';
 	import type { ConnectionViewText } from './connection-view-types.js';
 	import ConnectionEndpoint from './ConnectionEndpoint.vue';
@@ -83,7 +83,11 @@
 	});
 </script>
 <template>
-	<div class="workspace-home" :data-loading="(loadingConnections && !connections.length) || undefined">
+	<div
+		class="workspace-home"
+		:data-empty="(connectionsLoaded && !groups.size) || undefined"
+		:data-loading="(loadingConnections && !connections.length) || undefined"
+	>
 		<div class="workspace-home-content">
 			<header v-if="connections.length" class="connection-directory-toolbar">
 				<div class="connection-directory-search">
@@ -179,24 +183,27 @@
 						</UiCard>
 					</div>
 				</ConnectionGroups>
-				<div v-if="connectionsLoaded && !connections.length" class="workspace-home-empty-card">
-					<span class="workspace-home-empty-card__icon" aria-hidden="true"><Server :size="24" /></span>
-					<h3>{{ t('emptyConnections') }}</h3>
-					<p>{{ t(filesOnly ? 'fileManagerEmptyHint' : 'emptyHint') }}</p>
+				<UiEmptyState
+					v-if="connectionsLoaded && !connections.length"
+					raised
+					:icon="filesOnly ? FolderOpen : Server"
+					:title="t('emptyConnections')"
+					:description="t(filesOnly ? 'fileManagerEmptyHint' : 'emptyHint')"
+				>
 					<UiButton
-						class="workspace-home-add"
 						tone="primary"
-						appearance="solid"
 						:disabled="offline || !connectionsAvailable"
 						:title="createLabel"
 						@click="emit('create')"
 					>
 						<template #leading><Plus :size="16" /></template>{{ createLabel }}
 					</UiButton>
-				</div>
-				<p v-else-if="connectionsLoaded && !groups.size" class="workspace-home-empty">
-					{{ t('noConnectionsMatch') }}
-				</p>
+				</UiEmptyState>
+				<UiEmptyState
+					v-else-if="connectionsLoaded && !groups.size"
+					:icon="Search"
+					:title="t('noConnectionsMatch')"
+				/>
 			</div>
 		</div>
 	</div>

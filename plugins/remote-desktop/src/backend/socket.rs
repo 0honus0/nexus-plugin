@@ -148,7 +148,7 @@ impl Service {
         let gateway = grant.gateway.is_some();
         let login = grant.revalidate(host, gateway).map_err(|_| 1011u16)?;
         // Profile and gateway lookups may outlive the WebSocket open.
-        if host.cancelled() || grant.expires <= Instant::now() {
+        if host.request().cancelled() || grant.expires <= Instant::now() {
             return Err(1008);
         }
         let (input, rx) = mpsc::channel(128);

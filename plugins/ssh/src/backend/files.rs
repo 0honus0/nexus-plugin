@@ -116,7 +116,7 @@ impl Files {
             self.listings.remove(id);
             return Ok((200, json!({})));
         }
-        if host.cancelled() {
+        if host.request().cancelled() {
             return Err(Problem(409, "SSH_OPERATION_CANCELLED"));
         }
 
@@ -155,7 +155,7 @@ async fn cancelled(host: &dyn Host) {
     let mut timer = interval(Duration::from_millis(40));
     loop {
         timer.tick().await;
-        if host.cancelled() {
+        if host.request().cancelled() {
             break;
         }
     }

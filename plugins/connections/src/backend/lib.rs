@@ -37,16 +37,9 @@ const CREDENTIALS: &str = "@nexus-terminal/credentials";
 const SSH: &str = "@nexus-terminal/ssh";
 
 fn call(host: &dyn Host, plugin: &str, method: &str, input: Value) -> (u16, Value) {
-    let Ok(mut result) = host.invoke(
-        c"plugin.call",
-        json!({"pluginId":plugin,"method":method,"input":input}),
-    ) else {
-        return (503, Value::Null);
-    };
-    let Some(status @ 200..=599) = result["status"].as_u64() else {
-        return (503, Value::Null);
-    };
-    (status as u16, result["body"].take())
+    host.rpc()
+        .call(plugin, method, input)
+        .unwrap_or((503, Value::Null))
 }
 
 #[derive(Deserialize)]

@@ -118,10 +118,9 @@ impl Database {
     }
 
     pub fn publish(&self, host: &dyn Host) {
-        let _ = host.invoke(
-            c"state.publish",
-            json!({"name":"connections","state":{"revision":self.catalog.revision}}),
-        );
+        let _ = host
+            .state()
+            .publish("connections", json!({"revision":self.catalog.revision}));
     }
 
     fn in_use(&self, id: &str) -> bool {
@@ -327,7 +326,7 @@ impl Database {
             }
             return Err(error);
         }
-        if staged && host.cancelled() {
+        if staged && host.request().cancelled() {
             Self::load(host)?.reconcile(host);
             return Err(FAILED);
         }

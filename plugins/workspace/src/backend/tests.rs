@@ -31,12 +31,6 @@ struct Local {
 }
 
 impl Host for Local {
-    fn get(&self, _: &str) -> Reply {
-        panic!("unexpected storage read")
-    }
-    fn set(&self, _: &str, _: &Value) -> Result<(), Problem> {
-        panic!("unexpected storage write")
-    }
     fn uuid(&self) -> Result<String, Problem> {
         static ID: AtomicU64 = AtomicU64::new(1);
         Ok(format!(

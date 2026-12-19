@@ -18,7 +18,7 @@ struct Storage {
     deletes: RefCell<Vec<String>>,
 }
 
-impl Host for Storage {
+impl Storage {
     fn get(&self, key: &str) -> Result<Value, Problem> {
         if self.fail_read.get() == Some(key) {
             return Err(FAILED);
@@ -36,8 +36,17 @@ impl Host for Storage {
         }
         Ok(())
     }
+}
 
+impl Host for Storage {
     fn invoke(&self, method: &CStr, input: Value) -> Result<Value, Problem> {
+        if method == c"storage.get" {
+            return Ok(json!({"value": self.get(input["key"].as_str().unwrap())?}));
+        }
+        if method == c"storage.set" {
+            self.set(input["key"].as_str().unwrap(), &input["value"])?;
+            return Ok(json!({}));
+        }
         assert_eq!(method, c"storage.delete");
         let key = input["key"].as_str().unwrap();
         self.deletes.borrow_mut().push(key.to_owned());
@@ -49,10 +58,6 @@ impl Host for Storage {
             return Err(FAILED);
         }
         Ok(json!({}))
-    }
-
-    fn uuid(&self) -> Result<String, Problem> {
-        unreachable!()
     }
 }
 

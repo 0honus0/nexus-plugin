@@ -75,7 +75,7 @@ impl Vault {
         if item.receipt.is_some() {
             self.retired_before = Some(self.revision.checked_add(1).ok_or(FAILED)?);
         }
-        self.secret = Some(nexus_document::SecretChange {
+        self.secret = Some(nexus_plugin::SecretChange {
             id: item.metadata.id,
             value: None,
         });

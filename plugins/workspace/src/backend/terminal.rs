@@ -26,8 +26,8 @@ pub(super) fn resize(host: &dyn Host, handle: &str, shell: &str, cols: u32, rows
         SSH,
         "shell.resize",
         json!({"handle":handle,"shell":shell,"cols":cols,"rows":rows}),
-    )["status"]
-        == 200
+    )
+    .0 == 200
 }
 
 #[derive(Deserialize)]
@@ -167,11 +167,10 @@ impl Registry {
                     Message::Latency { probe } => {
                         let mut latency = Value::Null;
                         if !s.handle.is_empty() {
-                            let state = call(host, SSH, "ssh.state", json!({"handle":s.handle}));
-                            if state["body"]["state"] == "connected" {
-                                if let Some(n) =
-                                    state["body"]["latencyMs"].as_f64().filter(|n| *n >= 0.)
-                                {
+                            let (_, state) =
+                                call(host, SSH, "ssh.state", json!({"handle":s.handle}));
+                            if state["state"] == "connected" {
+                                if let Some(n) = state["latencyMs"].as_f64().filter(|n| *n >= 0.) {
                                     latency = json!(n.round() as u64);
                                 }
                             }
@@ -239,8 +238,8 @@ impl Session {
             SSH,
             "shell.input",
             json!({"handle":self.handle,"shell":self.shell,"data":STANDARD.encode(text)}),
-        )["status"]
-            == 200
+        )
+        .0 == 200
     }
 
     // Never publish a partial UTF-8 character. An invalid completed run is
@@ -265,19 +264,18 @@ impl Session {
     }
 
     pub fn poll(&mut self, host: &dyn Host, dirty: &mut bool) -> Value {
-        let response = call(
+        let (status, body) = call(
             host,
             SSH,
             "shell.poll",
             json!({"handle":self.handle,"shell":self.shell}),
         );
         // A paused tick may lose its reply while the SSH handle remains valid.
-        if response["status"] != 200 && host.cancelled() {
+        if status != 200 && host.request().cancelled() {
             return json!({});
         }
-        let body = &response["body"];
         let mut frames = Vec::new();
-        let Some(data) = body["data"].as_str().filter(|_| response["status"] == 200) else {
+        let Some(data) = body["data"].as_str().filter(|_| status == 200) else {
             return self.lost(host, dirty, frames);
         };
         let Some(bytes) = STANDARD
@@ -301,9 +299,9 @@ impl Session {
             }
         }
         if done {
-            let state = call(host, SSH, "ssh.state", json!({"handle":self.handle}));
-            if state["status"] != 200
-                || state["body"]["state"] != "connected"
+            let (status, state) = call(host, SSH, "ssh.state", json!({"handle":self.handle}));
+            if status != 200
+                || state["state"] != "connected"
                 || body["code"] == -1
                 || self.info.marked_for_suspend
             {
@@ -319,7 +317,7 @@ impl Session {
     fn write_failed(&mut self, host: &dyn Host, dirty: &mut bool) -> Value {
         // A socket pause can cancel the RPC before SSH sees it. Keep the
         // session for reattachment without replaying input or changing size.
-        if host.cancelled() {
+        if host.request().cancelled() {
             return json!({});
         }
         self.lost(host, dirty, Vec::new())
@@ -346,7 +344,7 @@ impl Session {
         self.status_socket.clear();
         self.next_status = None;
         self.cleanup_unconfirmed |=
-            call(host, TOOLS, "status.close", json!({"handle":self.handle}))["status"] != 200;
+            call(host, TOOLS, "status.close", json!({"handle":self.handle})).0 != 200;
     }
 
     fn status(&mut self, host: &dyn Host, req: &Value) -> Value {
@@ -370,15 +368,15 @@ impl Session {
                     let ms = (next - now).as_nanos().div_ceil(1_000_000).min(1000);
                     return json!({"pollAfterMs":ms});
                 }
-                let mut response = call(host, TOOLS, "status.poll", json!({"handle":self.handle}));
-                if response["status"] == 202 {
+                let (status, mut sample) =
+                    call(host, TOOLS, "status.poll", json!({"handle":self.handle}));
+                if status == 202 {
                     const RETRY: Duration = Duration::from_millis(100);
                     self.next_status = Some(Instant::now() + RETRY);
                     return json!({"pollAfterMs":RETRY.as_millis()});
                 }
                 self.next_status = Some(Instant::now() + Duration::from_secs(3));
-                let mut sample = response["body"].take();
-                if response["status"] != 200 || !sample["timestamp"].is_number() {
+                if status != 200 || !sample["timestamp"].is_number() {
                     return frame(
                         json!({"type":"error","error":{"source":"remote-tools","operation":"status","code":"WORKSPACE_STATUS_UNAVAILABLE"}}),
                     );

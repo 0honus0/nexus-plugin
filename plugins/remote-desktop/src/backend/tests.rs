@@ -48,8 +48,26 @@ impl Fixture {
     }
 }
 
+impl Fixture {
+    fn get(&self, key: &str) -> Result<Value, Problem> {
+        Ok(self.pins.borrow().get(key).cloned().unwrap_or_default())
+    }
+
+    fn set(&self, key: &str, value: &Value) -> Result<(), Problem> {
+        self.pins.borrow_mut().insert(key.to_owned(), value.clone());
+        Ok(())
+    }
+}
+
 impl Host for Fixture {
     fn invoke(&self, method: &CStr, input: Value) -> Result<Value, Problem> {
+        if method == c"storage.get" {
+            return Ok(json!({"value": self.get(input["key"].as_str().unwrap())?}));
+        }
+        if method == c"storage.set" {
+            self.set(input["key"].as_str().unwrap(), &input["value"])?;
+            return Ok(json!({}));
+        }
         if method == c"request.cancelled" {
             let left = self.cancelled.get();
             self.cancelled.set(left.map(|n| n.saturating_sub(1)));
@@ -69,19 +87,6 @@ impl Host for Fixture {
         } else {
             Err(NOT_FOUND)
         }
-    }
-
-    fn get(&self, key: &str) -> Result<Value, Problem> {
-        Ok(self.pins.borrow().get(key).cloned().unwrap_or_default())
-    }
-
-    fn set(&self, key: &str, value: &Value) -> Result<(), Problem> {
-        self.pins.borrow_mut().insert(key.to_owned(), value.clone());
-        Ok(())
-    }
-
-    fn uuid(&self) -> Result<String, Problem> {
-        unreachable!()
     }
 }
 

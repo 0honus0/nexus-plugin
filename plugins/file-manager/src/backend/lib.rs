@@ -53,7 +53,7 @@ fn parse_input(body: Value) -> Result<Input, Problem> {
 }
 
 fn favorites(host: &dyn Host) -> Result<Vec<Favorite>, Problem> {
-    match host.get("favorites")? {
+    match host.storage().get("favorites")? {
         Value::Null => Ok(Vec::new()),
         value => serde_json::from_value(value).map_err(|_| INTERNAL),
     }
@@ -98,7 +98,7 @@ fn handle(host: &dyn Host, req: Request) -> Response {
 
     match route {
         ("GET", ["", "preferences"]) if empty => {
-            let prefs = match host.get("preferences")? {
+            let prefs = match host.storage().get("preferences")? {
                 Value::Null => Preferences {
                     confirm_deletion: true,
                 },
@@ -112,7 +112,7 @@ fn handle(host: &dyn Host, req: Request) -> Response {
             }
             let prefs: Preferences = serde_json::from_value(body).map_err(|_| INVALID)?;
             let value = json!(prefs);
-            host.set("preferences", &value)?;
+            host.storage().set("preferences", &value)?;
             return Ok((200, value));
         }
         ("GET", ["", "favorites"]) if empty => {
@@ -176,7 +176,7 @@ fn handle(host: &dyn Host, req: Request) -> Response {
         _ => return Err(NOT_FOUND),
     }
     let value = serde_json::to_value(items).map_err(|_| INTERNAL)?;
-    host.set("favorites", &value)?;
+    host.storage().set("favorites", &value)?;
     Ok((200, json!({"items":value})))
 }
 
@@ -291,7 +291,7 @@ fn trim_history(items: &mut Vec<String>) {
 }
 
 fn history(host: &dyn Host, req: &Request) -> ResultValue {
-    let mut items: Vec<String> = match host.get("path-history")? {
+    let mut items: Vec<String> = match host.storage().get("path-history")? {
         Value::Null => vec![],
         value => serde_json::from_value(value).map_err(|_| INTERNAL)?,
     };
@@ -308,7 +308,7 @@ fn history(host: &dyn Host, req: &Request) -> ResultValue {
                 items.insert(0, path.into());
                 trim_history(&mut items);
             }
-            host.set("path-history", &json!(items))?;
+            host.storage().set("path-history", &json!(items))?;
         }
         _ => return Err(NOT_FOUND),
     }

@@ -198,7 +198,9 @@ impl State {
         // Coalesce cheap local steps without polling an in-flight transfer
         // repeatedly. Slow remote operations naturally yield after one step.
         let start = std::time::Instant::now();
-        while !host.cancelled() && self.advance(host) && start.elapsed().as_millis() < 12 {}
+        while !host.request().cancelled() && self.advance(host) && start.elapsed().as_millis() < 12
+        {
+        }
     }
     pub fn session(&self, id: &str, owner: &str) -> Result<&Session, Problem> {
         self.sessions
@@ -423,7 +425,7 @@ impl State {
         })?;
         let page = session.browser_directory(host, dir, next)?;
         if let Some(id) = page["cursor"].as_str() {
-            if host.cancelled() {
+            if host.request().cancelled() {
                 session.close_listing(host, id);
                 return Err(FAILED);
             }

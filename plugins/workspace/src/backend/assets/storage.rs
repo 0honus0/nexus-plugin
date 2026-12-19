@@ -26,7 +26,7 @@ pub(super) struct Document {
 
 impl Document {
     pub(super) fn load(host: &dyn Host, name: &'static str) -> Result<Self, Problem> {
-        let raw = host.get(name).map_err(|_| STORAGE)?;
+        let raw = host.storage().get(name).map_err(|_| STORAGE)?;
         if raw.is_null() {
             let value = if name == "catalog" {
                 catalog::initial()

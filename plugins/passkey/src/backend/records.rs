@@ -73,7 +73,7 @@ struct Flags {
 }
 
 pub fn load(host: &dyn Host) -> Result<Vec<Record>, Problem> {
-    let value = host.get("passkeys").map_err(|_| FAILED)?;
+    let value = host.storage().get("passkeys").map_err(|_| FAILED)?;
     if value.is_null() {
         return Ok(vec![]);
     }
@@ -93,7 +93,7 @@ pub fn load(host: &dyn Host) -> Result<Vec<Record>, Problem> {
 
 pub fn save(host: &dyn Host, records: &[Record]) -> Result<(), Problem> {
     let value = serde_json::to_value(records).map_err(|_| FAILED)?;
-    host.set("passkeys", &value).map_err(|_| FAILED)
+    host.storage().set("passkeys", &value).map_err(|_| FAILED)
 }
 
 fn name(aaguid: [u8; 16]) -> String {

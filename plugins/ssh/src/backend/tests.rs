@@ -21,15 +21,6 @@ impl Host for Local {
         assert_eq!(method, c"request.cancelled");
         Ok(json!({"cancelled":false}))
     }
-    fn get(&self, _: &str) -> Result<Value, Problem> {
-        unreachable!()
-    }
-    fn set(&self, _: &str, _: &Value) -> Result<(), Problem> {
-        unreachable!()
-    }
-    fn uuid(&self) -> Result<String, Problem> {
-        unreachable!()
-    }
 }
 
 fn new_key() -> PrivateKey {

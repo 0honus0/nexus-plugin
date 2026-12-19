@@ -240,7 +240,8 @@ impl State {
     // An aborted body can arrive before the owner's cancel request takes the
     // native slot. A dropped connection by itself must still report a failure.
     pub(super) fn fail_upload(&mut self, host: &dyn Host, id: &str, error: &Problem) {
-        let issue = if matches!(*error, SIZE_MISMATCH | INVALID_FILE) && host.cancelled() {
+        let issue = if matches!(*error, SIZE_MISMATCH | INVALID_FILE) && host.request().cancelled()
+        {
             &UPLOAD_INTERRUPTED
         } else {
             error

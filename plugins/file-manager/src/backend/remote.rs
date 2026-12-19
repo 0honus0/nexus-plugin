@@ -5,16 +5,11 @@ const CONNECTIONS: &str = "@nexus-terminal/connections";
 const REMOTE: &str = "@nexus-terminal/remote-tools";
 const CONNECTION: Problem = Problem(409, "WORKSPACE_CONNECTION_REQUIRED");
 
-fn rpc(host: &dyn Host, id: &str, method: &str, input: Value) -> Result<(u16, Value), Problem> {
-    let mut res = host.invoke(
-        c"plugin.call",
-        json!({"pluginId":id,"method":method,"input":input}),
-    )?;
-    let status = res["status"]
-        .as_u64()
-        .filter(|v| (200..600).contains(v))
-        .ok_or(FAILED)?;
-    Ok((status as u16, res["body"].take()))
+fn rpc(host: &dyn Host, id: &str, method: &str, input: Value) -> Response {
+    host.rpc().call(id, method, input).map_err(|err| match err {
+        nexus_plugin::INVALID_RESPONSE => FAILED,
+        other => other,
+    })
 }
 
 // Expose only stable error identifiers and public metadata.
@@ -200,7 +195,7 @@ pub fn dial(
         validated_origin(&res["origin"]),
         res["allowDirectTransfer"].as_bool(),
         res["connectionId"] == connection,
-        host.cancelled(),
+        host.request().cancelled(),
     ) else {
         *cleanup_unconfirmed |= !close_handle(host, handle);
         return Err(FAILED);

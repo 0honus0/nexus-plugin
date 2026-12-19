@@ -262,7 +262,7 @@ impl Provider {
             }
             _ => {}
         }
-        if !method.ends_with(".close") && host.cancelled() {
+        if !method.ends_with(".close") && host.request().cancelled() {
             return Err(CANCELLED);
         }
         if method.starts_with("transfer.") {

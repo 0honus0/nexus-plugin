@@ -232,7 +232,7 @@ impl Jobs {
 impl Provider {
     pub(super) fn connect(&mut self, host: &dyn Host, method: &str, input: Value) -> Response {
         if method == "ssh.connect" {
-            if host.cancelled() {
+            if host.request().cancelled() {
                 return Err(CANCELLED);
             }
             return self.start_connect(input);
@@ -242,7 +242,7 @@ impl Provider {
             return Err(INVALID);
         }
         let close = method == "ssh.connect.close";
-        if close || host.cancelled() {
+        if close || host.request().cancelled() {
             self.connecting.0.lock().map_err(|_| INTERNAL)?.remove(&job);
             return if close {
                 Ok((200, json!({})))

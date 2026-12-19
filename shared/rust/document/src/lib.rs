@@ -5,7 +5,7 @@ pub mod streams;
 mod tests;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use nexus_plugin::INTERNAL as FAILED;
-use nexus_plugin::{Host, Problem};
+use nexus_plugin::{Host, Problem, SecretChange};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::ops::Range;
@@ -17,14 +17,6 @@ const BLOCK: usize = 512 * 1024;
 pub struct Document {
     slot: bool,
     size: usize,
-}
-
-/// A single private record published atomically with a document index.
-/// None deletes the record. The document must not serialize the secret.
-#[derive(Serialize)]
-pub struct SecretChange {
-    pub id: String,
-    pub value: Option<String>,
 }
 
 /// Publish a staged index. Return false only if its previous value (null on
@@ -46,18 +38,13 @@ fn publish(
     secret: Option<SecretChange>,
 ) -> Result<bool, Problem> {
     let stored = match secret {
-        None => host.set(name, next),
-        Some(change) => host
-            .invoke(
-                c"storage.commit",
-                json!({"key":name,"value":next,"secret":change}),
-            )
-            .map(|_| ()),
+        None => host.storage().set(name, next),
+        Some(change) => host.storage().commit(name, next, change),
     };
     if stored.is_ok() {
         return Ok(true);
     }
-    let current = host.get(name).map_err(|_| FAILED)?;
+    let current = host.storage().get(name).map_err(|_| FAILED)?;
     if current == *next {
         Ok(true)
     } else if current == *previous {
@@ -80,7 +67,8 @@ impl Document {
         // Even if a delete succeeded but its reply was lost, stopping at the
         // first error leaves a contiguous prefix discoverable on the next save.
         for i in blocks.rev() {
-            host.invoke(c"storage.delete", json!({"key":self.key(name,i)}))
+            host.storage()
+                .delete(&self.key(name, i))
                 .map_err(|_| FAILED)?;
         }
         Ok(())
@@ -91,7 +79,11 @@ impl Document {
         // cannot establish the end of a generation.
         let mut end = keep;
         loop {
-            match host.get(&self.key(name, end)).map_err(|_| FAILED)? {
+            match host
+                .storage()
+                .get(&self.key(name, end))
+                .map_err(|_| FAILED)?
+            {
                 Value::Null => return self.delete(host, name, keep..end),
                 Value::String(_) => end = end.checked_add(1).ok_or(FAILED)?,
                 _ => return Err(FAILED),
@@ -103,7 +95,7 @@ impl Document {
         host: &dyn Host,
         name: &str,
     ) -> Result<(T, Self), Problem> {
-        let mut value = host.get(name).map_err(|_| FAILED)?;
+        let mut value = host.storage().get(name).map_err(|_| FAILED)?;
         if value.is_null() {
             return Ok((T::default(), Self::default()));
         }
@@ -156,7 +148,7 @@ impl Document {
     pub fn read_bytes(self, host: &dyn Host, name: &str) -> Result<Vec<u8>, Problem> {
         let mut bytes = Vec::new();
         for i in 0..self.size.div_ceil(BLOCK) {
-            let value = host.get(&self.key(name, i)).map_err(|_| FAILED)?;
+            let value = host.storage().get(&self.key(name, i)).map_err(|_| FAILED)?;
             let chunk = value.as_str().ok_or(FAILED)?;
             let size = (self.size - bytes.len()).min(BLOCK);
             if chunk.len() != size.div_ceil(3) * 4 {
@@ -183,6 +175,7 @@ impl Document {
         next.truncate_inactive(host, name, count)?;
         for (i, chunk) in bytes.chunks(BLOCK).enumerate() {
             if host
+                .storage()
                 .set(&next.key(name, i), &Value::String(STANDARD.encode(chunk)))
                 .is_err()
             {

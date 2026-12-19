@@ -174,13 +174,8 @@ struct Identity {
 }
 
 fn lookup(host: &dyn Host, plugin: &str, method: &str, id: &str) -> Option<Value> {
-    let mut response = host
-        .invoke(
-            c"plugin.call",
-            json!({"pluginId":plugin,"method":method,"input":{"id":id}}),
-        )
-        .ok()?;
-    (response["status"] == 200).then(|| response["body"].take())
+    let (status, body) = host.rpc().call(plugin, method, json!({"id":id})).ok()?;
+    (status == 200).then_some(body)
 }
 
 const MISSING: Problem = Problem(404, "DESKTOP_CONNECTION_NOT_FOUND");
@@ -417,7 +412,7 @@ impl Service {
             if self.probes.len() >= MAX_PEERS {
                 return Err(Problem(429, "DESKTOP_BUSY"));
             }
-            if host.cancelled() {
+            if host.request().cancelled() {
                 return Err(UNAVAILABLE);
             }
             // Only the endpoint crosses the ABI invocation boundary into Tokio.
@@ -452,7 +447,7 @@ impl Service {
             .filter(|p| p.grant.session == req.session && p.grant.origin == req.origin)
             .ok_or(NOT_FOUND)?;
         let cancel = req.path == "/sessions/cancel";
-        if cancel || probe.grant.expires <= Instant::now() || host.cancelled() {
+        if cancel || probe.grant.expires <= Instant::now() || host.request().cancelled() {
             self.probes.remove(id).ok_or(NOT_FOUND)?.stop(&self.runtime);
             return if cancel {
                 Ok(json!({"status":204}))
@@ -475,7 +470,7 @@ impl Service {
             .map_err(|_| UNAVAILABLE)?
             .map_err(|_| UNAVAILABLE)?;
         let login = grant.revalidate(host, true)?;
-        if host.cancelled() || grant.expires <= Instant::now() {
+        if host.request().cancelled() || grant.expires <= Instant::now() {
             return Err(UNAVAILABLE);
         }
         if let Some(prompt) = rdp::confirm(host, &grant.profile, &cert, trust)? {
@@ -492,7 +487,7 @@ impl Service {
         login: Identity,
     ) -> Result<Value, Problem> {
         // VNC lookup and RDP confirmation both call out before publication.
-        if host.cancelled() || grant.expires <= Instant::now() {
+        if host.request().cancelled() || grant.expires <= Instant::now() {
             return Err(UNAVAILABLE);
         }
         let p = &grant.profile;

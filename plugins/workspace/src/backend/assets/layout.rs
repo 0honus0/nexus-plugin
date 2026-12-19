@@ -21,7 +21,7 @@ pub(super) fn http(host: &dyn Host, mut req: Request) -> Reply {
         if !empty(&req.body) {
             return Err(INVALID);
         }
-        let mut layout = host.get(&key).map_err(|_| crate::FAILED)?;
+        let mut layout = host.storage().get(&key).map_err(|_| crate::FAILED)?;
         if !layout.is_null() && !valid_layout(&mut layout) {
             return Err(crate::FAILED);
         }
@@ -30,7 +30,9 @@ pub(super) fn http(host: &dyn Host, mut req: Request) -> Reply {
     if !valid_layout(&mut req.body) {
         return Err(INVALID);
     }
-    host.set(&key, &req.body).map_err(|_| crate::FAILED)?;
+    host.storage()
+        .set(&key, &req.body)
+        .map_err(|_| crate::FAILED)?;
     Ok(json!({"status":204}))
 }
 

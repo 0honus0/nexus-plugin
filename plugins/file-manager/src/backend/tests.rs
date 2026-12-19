@@ -6,17 +6,29 @@ const ID: &str = "ae2f56ec-bf91-44f5-9aa6-3ef3538f3864";
 #[derive(Default)]
 struct TestHost(RefCell<BTreeMap<String, Value>>);
 
-impl Host for TestHost {
-    fn invoke(&self, _: &std::ffi::CStr, _: Value) -> Result<Value, Problem> {
-        Err(INTERNAL)
-    }
+impl TestHost {
     fn get(&self, key: &str) -> Result<Value, Problem> {
         Ok(self.0.borrow().get(key).cloned().unwrap_or_default())
     }
+
     fn set(&self, key: &str, value: &Value) -> Result<(), Problem> {
         self.0.borrow_mut().insert(key.into(), value.clone());
         Ok(())
     }
+}
+
+impl Host for TestHost {
+    fn invoke(&self, method: &std::ffi::CStr, input: Value) -> Result<Value, Problem> {
+        if method == c"storage.get" {
+            return Ok(json!({"value": self.get(input["key"].as_str().unwrap())?}));
+        }
+        if method == c"storage.set" {
+            self.set(input["key"].as_str().unwrap(), &input["value"])?;
+            return Ok(json!({}));
+        }
+        Err(INTERNAL)
+    }
+
     fn uuid(&self) -> Result<String, Problem> {
         Ok(ID.into())
     }

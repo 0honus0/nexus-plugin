@@ -62,12 +62,6 @@ impl Fixture {
 // RPC metadata only. Archive tests fail if any file content is transferred,
 // a command is replayed or a password is passed to an unrelated operation.
 impl Host for Fixture {
-    fn get(&self, _: &str) -> Result<Value, Problem> {
-        panic!("unexpected storage access")
-    }
-    fn set(&self, _: &str, _: &Value) -> Result<(), Problem> {
-        panic!("unexpected storage access")
-    }
     fn uuid(&self) -> Result<String, Problem> {
         Ok("local".into())
     }

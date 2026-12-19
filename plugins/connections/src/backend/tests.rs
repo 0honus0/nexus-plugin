@@ -68,13 +68,14 @@ struct Fixture {
     omit_shell: Cell<bool>,
 }
 
-impl Host for Fixture {
+impl Fixture {
     fn get(&self, key: &str) -> Result<Value, Problem> {
         if key == "catalog" {
             self.catalog_reads.set(self.catalog_reads.get() + 1);
         }
         Ok(self.data.borrow().get(key).cloned().unwrap_or_default())
     }
+
     fn set(&self, key: &str, value: &Value) -> Result<(), Problem> {
         assert!(
             serde_json::to_vec(&json!({"key":key,"value":value}))
@@ -93,11 +94,21 @@ impl Host for Fixture {
         }
         Ok(())
     }
+}
+
+impl Host for Fixture {
     fn uuid(&self) -> Result<String, Problem> {
         self.next.set(self.next.get() + 1);
         Ok(format!("cccccccc-1111-4444-8888-{:012}", self.next.get()))
     }
     fn invoke(&self, method: &CStr, request: Value) -> Result<Value, Problem> {
+        if method == c"storage.get" {
+            return Ok(json!({"value": self.get(request["key"].as_str().unwrap())?}));
+        }
+        if method == c"storage.set" {
+            self.set(request["key"].as_str().unwrap(), &request["value"])?;
+            return Ok(json!({}));
+        }
         match method.to_bytes() {
             b"request.cancelled" => {
                 if let Some(remaining) = self.cancel_after_checks.get() {

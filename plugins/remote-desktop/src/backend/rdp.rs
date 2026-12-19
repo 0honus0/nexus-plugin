@@ -70,7 +70,7 @@ pub fn confirm(
     };
     let key = format!("rdp.{:x}", Sha256::digest(address));
     const FAILED: Problem = Problem(500, "DESKTOP_FAILED");
-    let previous = host.get(&key).map_err(|_| FAILED)?;
+    let previous = host.storage().get(&key).map_err(|_| FAILED)?;
     let saved = previous.as_str();
     if !previous.is_null() && !saved.is_some_and(valid_fingerprint) {
         return Err(FAILED);
@@ -82,7 +82,8 @@ pub fn confirm(
             }
             // A stale confirmation cannot overwrite a newer permanent approval.
             if saved == t.previous_fingerprint.as_deref() {
-                host.set(&key, &json!(cert.fingerprint))
+                host.storage()
+                    .set(&key, &json!(cert.fingerprint))
                     .map_err(|_| FAILED)?;
                 return Ok(None);
             }

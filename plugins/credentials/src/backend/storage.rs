@@ -1,6 +1,6 @@
 use crate::{valid_id, Object, BAD, FAILED, MISSING};
-use nexus_document::{Document, SecretChange};
-use nexus_plugin::{Host, Problem, Response};
+use nexus_document::Document;
+use nexus_plugin::{Host, Problem, Response, SecretChange};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -91,10 +91,7 @@ impl References {
     }
 
     fn current(host: &dyn Host) -> Result<Self, Problem> {
-        let mut result = host
-            .invoke(c"references.get", json!({}))
-            .map_err(|_| FAILED)?;
-        let value = result.get_mut("value").ok_or(FAILED)?.take();
+        let value = host.references().get().map_err(|_| FAILED)?;
         if value.is_null() {
             return Ok(Self::default());
         }
@@ -102,16 +99,10 @@ impl References {
     }
 
     pub fn read(host: &dyn Host) -> Result<Self, Problem> {
-        let mut result = host
-            .invoke(c"references.list", json!({}))
-            .map_err(|_| FAILED)?;
-        let values = result
-            .get_mut("values")
-            .and_then(Value::as_array_mut)
-            .ok_or(FAILED)?;
+        let values = host.references().list().map_err(|_| FAILED)?;
         let mut all = Self::default();
         for value in values {
-            all.merge(serde_json::from_value(value.take()).map_err(|_| FAILED)?);
+            all.merge(serde_json::from_value(value).map_err(|_| FAILED)?);
         }
         Ok(all)
     }
@@ -139,10 +130,9 @@ impl Vault {
     }
 
     pub fn publish(&self, host: &dyn Host) {
-        let _ = host.invoke(
-            c"state.publish",
-            json!({"name":"credentials","state":{"revision":self.revision}}),
-        );
+        let _ = host
+            .state()
+            .publish("credentials", json!({"revision":self.revision}));
     }
 
     pub fn commit(&mut self, host: &dyn Host) -> Result<(), Problem> {
@@ -286,7 +276,8 @@ impl Vault {
         }
         refs.any.retain(|id| !refs.password.contains(id));
         let value = (!refs.any.is_empty() || !refs.password.is_empty()).then_some(refs);
-        host.invoke(c"references.set", json!({"value":value}))
+        host.references()
+            .set(serde_json::to_value(value).map_err(|_| FAILED)?)
             .map_err(|_| FAILED)?;
         // A failed or uncertain references.set never makes a provisional item
         // public and never drops it. A later sync repeats from the same catalog.

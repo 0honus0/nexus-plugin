@@ -13,20 +13,16 @@ fn text(input: &Object, field: &str) -> Result<String, Problem> {
 }
 
 fn validate_key(host: &dyn Host, input: &Object) -> Result<(), Problem> {
-    let reply = host
-        .invoke(
-            c"plugin.call",
-            json!({
-                "pluginId":"@nexus-terminal/ssh", "method":"key.validate", "input":input
-            }),
-        )
+    let (status, body) = host
+        .rpc()
+        .call("@nexus-terminal/ssh", "key.validate", json!(input))
         .map_err(|_| FAILED)?;
-    match reply["status"].as_u64() {
-        Some(200) => Ok(()),
-        Some(201..=499) if reply["body"]["code"] == "SSH_PRIVATE_KEY_REQUIRED" => {
+    match status {
+        200 => Ok(()),
+        201..=499 if body["code"] == "SSH_PRIVATE_KEY_REQUIRED" => {
             Err(Problem(400, "CREDENTIALS_PRIVATE_KEY_REQUIRED"))
         }
-        Some(201..=499) => Err(Problem(400, "CREDENTIALS_KEY_INVALID")),
+        201..=499 => Err(Problem(400, "CREDENTIALS_KEY_INVALID")),
         _ => Err(FAILED),
     }
 }
@@ -34,10 +30,11 @@ fn validate_key(host: &dyn Host, input: &Object) -> Result<(), Problem> {
 impl Stored {
     pub fn open(&self, host: &dyn Host) -> Result<Object, Problem> {
         let decoded = host
-            .invoke(c"secret.get", json!({"id":self.metadata.id}))
-            .map_err(|_| FAILED)?;
-        let mut secret: Object =
-            serde_json::from_str(decoded["value"].as_str().ok_or(FAILED)?).map_err(|_| FAILED)?;
+            .secret()
+            .get(&self.metadata.id)
+            .map_err(|_| FAILED)?
+            .ok_or(FAILED)?;
+        let mut secret: Object = serde_json::from_str(&decoded).map_err(|_| FAILED)?;
         let m = &self.metadata;
         if secret.remove("id").as_ref().and_then(Value::as_str) != Some(&m.id)
             || secret.get("type").and_then(Value::as_str) != Some(&m.kind)
@@ -70,7 +67,7 @@ impl Stored {
         &mut self,
         host: &dyn Host,
         input: &Object,
-    ) -> Result<nexus_document::SecretChange, Problem> {
+    ) -> Result<nexus_plugin::SecretChange, Problem> {
         let mut secret = Object::new();
         match self.metadata.kind.as_str() {
             "password" => {
@@ -105,7 +102,7 @@ impl Stored {
         }
         secret.insert("id".into(), json!(self.metadata.id));
         secret.insert("type".into(), json!(self.metadata.kind));
-        Ok(nexus_document::SecretChange {
+        Ok(nexus_plugin::SecretChange {
             id: self.metadata.id.clone(),
             value: Some(Value::Object(secret).to_string()),
         })

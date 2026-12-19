@@ -352,7 +352,7 @@ impl Database {
         if !self.valid_jumps(&target) {
             return fail("CONNECTIONS_JUMP_INVALID", "route");
         }
-        if host.cancelled() {
+        if host.request().cancelled() {
             return fail("SSH_OPERATION_CANCELLED", "target");
         }
         let route = route_identity(self, &target)?;
@@ -590,7 +590,7 @@ impl Dial {
     }
 
     fn park(self, mut transport: Transport<'_>) -> Step {
-        if transport.host.cancelled() {
+        if transport.host.request().cancelled() {
             return self.failure("SSH_OPERATION_CANCELLED");
         }
         let mut jobs = pending()?;
@@ -607,7 +607,7 @@ impl Dial {
 
     fn start(mut self, mut transport: Transport<'_>, proxy: Option<Value>) -> Step {
         let host = transport.host;
-        if host.cancelled() {
+        if host.request().cancelled() {
             return self.failure("SSH_OPERATION_CANCELLED");
         }
         let hop = &self.hops[self.index];
@@ -654,7 +654,7 @@ impl Dial {
         if let Some(proxy) = proxy {
             args["proxy"] = proxy;
         }
-        if host.cancelled() {
+        if host.request().cancelled() {
             return self.failure("SSH_OPERATION_CANCELLED");
         }
         let (status, started) = call(host, SSH, "ssh.connect", args);
@@ -673,7 +673,7 @@ impl Dial {
     // in the dial path and merge trust into the latest committed document.
     fn poll(mut self, mut transport: Transport<'_>) -> Step {
         let host = transport.host;
-        if host.cancelled() {
+        if host.request().cancelled() {
             return self.failure("SSH_OPERATION_CANCELLED");
         }
         let (status, current) = call(
@@ -692,7 +692,7 @@ impl Dial {
             transport.owned.handle = handle.to_owned();
         }
         transport.close_job();
-        if host.cancelled() {
+        if host.request().cancelled() {
             return self.failure("SSH_OPERATION_CANCELLED");
         }
         let mut db = Database::load(host)?;
@@ -719,7 +719,7 @@ impl Dial {
             let (name, stamp) = self.identity.as_ref().ok_or(FAILED)?;
             let id = p.credential_id.as_ref().ok_or(FAILED)?;
             let (status, metadata) = call(host, CREDENTIALS, "get", json!({"id":id}));
-            if host.cancelled() {
+            if host.request().cancelled() {
                 return self.failure("SSH_OPERATION_CANCELLED");
             }
             if status != 200
@@ -738,7 +738,7 @@ impl Dial {
                 output["shell"] = json!(shell);
             }
         }
-        if host.cancelled() {
+        if host.request().cancelled() {
             return self.failure("SSH_OPERATION_CANCELLED");
         }
         if self.hops.iter().any(|h| h.remember) {
@@ -753,7 +753,7 @@ impl Dial {
             db.store(host)?;
         }
         if self.test.is_none() {
-            if host.cancelled() {
+            if host.request().cancelled() {
                 return self.failure("SSH_OPERATION_CANCELLED");
             }
             output["handle"] = json!(std::mem::take(&mut transport.owned.handle));
@@ -786,12 +786,12 @@ fn test_desktop(host: &dyn Host, c: &Connection) -> (u16, Value) {
     let p = &c.profile;
     let failure = |code: &str| (409, issue(code, "target", &c.id, &p.host, p.port));
     let cancelled = || failure("CONNECTIONS_OPERATION_CANCELLED");
-    if host.cancelled() {
+    if host.request().cancelled() {
         return cancelled();
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     let addresses = (p.host.as_str(), p.port).to_socket_addrs();
-    if host.cancelled() {
+    if host.request().cancelled() {
         return cancelled();
     }
     let Ok(addresses) = addresses else {
@@ -803,7 +803,7 @@ fn test_desktop(host: &dyn Host, c: &Connection) -> (u16, Value) {
             return failure("CONNECTIONS_PORT_TIMEOUT");
         };
         let attempt = TcpStream::connect_timeout(&address, timeout);
-        if host.cancelled() {
+        if host.request().cancelled() {
             return cancelled();
         }
         match attempt {

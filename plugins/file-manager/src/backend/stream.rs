@@ -522,7 +522,7 @@ impl Stage {
         let mut encoded = Vec::new();
         let mut received = 0u64;
         loop {
-            if host.cancelled() {
+            if host.request().cancelled() {
                 return Err(FAILED);
             }
             let count = reader.read(&mut buf).map_err(|_| SIZE_MISMATCH)?;
@@ -552,7 +552,7 @@ impl Stage {
         if let Some(save) = edit {
             save.verify(host, s, p, &self.path, &staged)?;
         }
-        if host.cancelled() {
+        if host.request().cancelled() {
             return Err(FAILED);
         }
         s.rename(host, &self.path, p, self.overwrite)?;
@@ -560,7 +560,7 @@ impl Stage {
     }
 
     fn write(&mut self, host: &dyn Host, s: &Session, data: &[u8]) -> Result<(), Problem> {
-        if host.cancelled() {
+        if host.request().cancelled() {
             return Err(FAILED);
         }
         let next = self
@@ -604,18 +604,13 @@ impl Read for Upload<'_> {
             && !self.done
             && !buf.is_empty()
         {
-            let value = self
+            let chunk = self
                 .host
-                .invoke(c"upload.read", json!({"id":self.id}))
+                .upload()
+                .read(self.id)
                 .map_err(|_| io::Error::other("UPLOAD_READ"))?;
-            self.done = value["done"].as_bool().ok_or(io::ErrorKind::InvalidData)?;
-            let bytes = STANDARD
-                .decode(value["data"].as_str().ok_or(io::ErrorKind::InvalidData)?)
-                .map_err(io::Error::other)?;
-            if bytes.is_empty() && !self.done {
-                return Err(io::Error::other("UPLOAD_EMPTY"));
-            }
-            self.buffer = Cursor::new(bytes);
+            self.done = chunk.done;
+            self.buffer = Cursor::new(chunk.data);
         }
         self.buffer.read(buf)
     }

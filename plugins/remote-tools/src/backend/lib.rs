@@ -129,16 +129,7 @@ fn nonempty(value: &Value) -> Option<&str> {
 }
 
 fn ssh(host: &dyn Host, method: &str, input: Value) -> Response {
-    let mut request = json!({"pluginId":SSH,"method":method});
-    request["input"] = input;
-    let mut reply = host
-        .invoke(c"plugin.call", request)
-        .map_err(|_| UNAVAILABLE)?;
-    let status = reply["status"]
-        .as_u64()
-        .filter(|v| (200..600).contains(v))
-        .ok_or(UNAVAILABLE)?;
-    Ok((status as u16, reply["body"].take()))
+    host.rpc().call(SSH, method, input).map_err(|_| UNAVAILABLE)
 }
 
 #[cfg(test)]

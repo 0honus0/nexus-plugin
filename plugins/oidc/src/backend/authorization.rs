@@ -188,9 +188,7 @@ impl<C: SyncHttpClient> Service<C> {
         let client_secret = match config.auth_method {
             AuthMethod::None => None,
             _ => Some(ClientSecret::new(secret(
-                host,
-                c"crypto.open",
-                &config.encrypted_secret,
+                host.crypto().open(&config.encrypted_secret),
             )?)),
         };
         let auth = match config.auth_method {

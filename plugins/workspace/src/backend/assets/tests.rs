@@ -21,27 +21,7 @@ struct Store {
     ids: RefCell<Vec<String>>,
 }
 
-impl Host for Store {
-    fn invoke(&self, method: &CStr, input: Value) -> Reply {
-        match method.to_bytes() {
-            b"storage.delete" => {
-                let key = input["key"].as_str().unwrap();
-                if self.fail_delete == key {
-                    return Err(STORAGE);
-                }
-                self.entries.borrow_mut().remove(key);
-                Ok(json!({}))
-            }
-            b"upload.read" if input["id"] == "image-upload" => {
-                let mut upload = self.upload.borrow_mut();
-                let n = upload.len().min(256 << 10);
-                let data: Vec<_> = upload.drain(..n).collect();
-                Ok(json!({"data":STANDARD.encode(data),"done":upload.is_empty()}))
-            }
-            _ => panic!("unexpected method {method:?}"),
-        }
-    }
-
+impl Store {
     fn get(&self, key: &str) -> Reply {
         if self.unreadable.replace(false) {
             return Err(STORAGE);
@@ -64,6 +44,35 @@ impl Host for Store {
             return Err(STORAGE);
         }
         Ok(())
+    }
+}
+
+impl Host for Store {
+    fn invoke(&self, method: &CStr, input: Value) -> Reply {
+        if method == c"storage.get" {
+            return Ok(json!({"value": self.get(input["key"].as_str().unwrap())?}));
+        }
+        if method == c"storage.set" {
+            self.set(input["key"].as_str().unwrap(), &input["value"])?;
+            return Ok(json!({}));
+        }
+        match method.to_bytes() {
+            b"storage.delete" => {
+                let key = input["key"].as_str().unwrap();
+                if self.fail_delete == key {
+                    return Err(STORAGE);
+                }
+                self.entries.borrow_mut().remove(key);
+                Ok(json!({}))
+            }
+            b"upload.read" if input["id"] == "image-upload" => {
+                let mut upload = self.upload.borrow_mut();
+                let n = upload.len().min(256 << 10);
+                let data: Vec<_> = upload.drain(..n).collect();
+                Ok(json!({"data":STANDARD.encode(data),"done":upload.is_empty()}))
+            }
+            _ => panic!("unexpected method {method:?}"),
+        }
     }
 
     fn uuid(&self) -> Result<String, Problem> {

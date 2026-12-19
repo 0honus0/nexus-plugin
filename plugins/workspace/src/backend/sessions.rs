@@ -110,12 +110,10 @@ impl Default for Registry {
     }
 }
 
-pub fn call(host: &dyn Host, plugin: &str, method: &str, input: Value) -> Value {
-    host.invoke(
-        c"plugin.call",
-        json!({"pluginId":plugin,"method":method,"input":input}),
-    )
-    .unwrap_or_else(|_| json!({"status":503}))
+pub fn call(host: &dyn Host, plugin: &str, method: &str, input: Value) -> (u16, Value) {
+    host.rpc()
+        .call(plugin, method, input)
+        .unwrap_or((503, Value::Null))
 }
 
 pub fn string(v: &Value) -> &str {
@@ -222,7 +220,7 @@ impl Drop for PendingHandle<'_> {
     fn drop(&mut self) {
         if !self.handle.is_empty() {
             *self.cleanup_unconfirmed |=
-                call(self.host, SSH, "ssh.close", json!({"handle":self.handle}))["status"] != 200;
+                call(self.host, SSH, "ssh.close", json!({"handle":self.handle})).0 != 200;
         }
     }
 }
@@ -363,7 +361,7 @@ impl Session {
         {
             return Err(DISCONNECTED);
         }
-        if pending.host.cancelled() {
+        if pending.host.request().cancelled() {
             return Err(DISCONNECTED);
         }
         self.handle = std::mem::take(&mut pending.handle);
@@ -392,7 +390,7 @@ impl Session {
         self.close_status(host);
         if !self.handle.is_empty() {
             self.cleanup_unconfirmed |=
-                call(host, SSH, "ssh.close", json!({"handle":self.handle}))["status"] != 200;
+                call(host, SSH, "ssh.close", json!({"handle":self.handle})).0 != 200;
             self.handle.clear();
             self.shell.clear();
         }
@@ -426,14 +424,7 @@ impl Registry {
     }
 
     pub fn flush(&mut self, host: &dyn Host) {
-        if self.dirty
-            && host
-                .invoke(
-                    c"state.publish",
-                    json!({"name":"sessions","state":self.list()}),
-                )
-                .is_ok()
-        {
+        if self.dirty && host.state().publish("sessions", self.list()).is_ok() {
             self.dirty = false;
         }
     }
@@ -521,7 +512,7 @@ impl Registry {
                 String::new()
             },
         };
-        if host.cancelled() {
+        if host.request().cancelled() {
             return Err(DISCONNECTED);
         }
         let state: Dial = serde_json::from_value(input.get_mut("state").ok_or(INVALID)?.take())

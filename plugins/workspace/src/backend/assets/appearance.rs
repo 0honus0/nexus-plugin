@@ -94,21 +94,12 @@ fn read_image(host: &dyn Host, req: &Request) -> Result<Vec<u8>, Problem> {
     }
     if !req.upload.is_empty() {
         loop {
-            let chunk = host
-                .invoke(c"upload.read", json!({"id":req.upload}))
-                .map_err(|_| BAD)?;
-            let done = chunk["done"].as_bool().ok_or(BAD)?;
-            let part = STANDARD
-                .decode(chunk["data"].as_str().ok_or(BAD)?)
-                .map_err(|_| BAD)?;
-            if part.is_empty() && !done {
-                return Err(BAD);
-            }
-            if part.len() > IMAGE_LIMIT - data.len() {
+            let chunk = host.upload().read(&req.upload).map_err(|_| BAD)?;
+            if chunk.data.len() > IMAGE_LIMIT - data.len() {
                 return Err(Problem(413, IMAGE_INVALID));
             }
-            data.extend_from_slice(&part);
-            if done {
+            data.extend_from_slice(&chunk.data);
+            if chunk.done {
                 break;
             }
         }

@@ -111,10 +111,7 @@ impl Ceremonies {
                 .insert(req.session.clone(), Pending::new(req, state));
             return Ok(json!({"status":200,"body":{"options":options}}));
         }
-        let account = host
-            .invoke(c"auth.account", json!({}))
-            .map_err(|_| FAILED)?;
-        let name = account["username"].as_str().ok_or(FAILED)?;
+        let name = host.auth().account().map_err(|_| FAILED)?;
         if name.is_empty() {
             return Err(Problem(409, "AUTH_ACCOUNT_UNINITIALIZED"));
         }
@@ -130,7 +127,7 @@ impl Ceremonies {
         };
         let credentials: Vec<_> = keys.iter().map(|r| r.key()).collect::<Result<_, _>>()?;
         let ids: Vec<_> = credentials.iter().map(|key| key.id.clone()).collect();
-        let (mut options, state) = rp.start_registration(&handle, name, name, &ids);
+        let (mut options, state) = rp.start_registration(&handle, &name, &name, &ids);
         options.timeout = LIFETIME.as_millis() as u32;
         options.authenticator_selection.resident_key = Some("required");
         options.pub_key_cred_params.sort_by_key(|p| {

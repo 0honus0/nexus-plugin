@@ -21,20 +21,12 @@ struct Fixture {
     next: Cell<u64>,
 }
 
-impl Host for Fixture {
-    fn invoke(&self, method: &CStr, _input: Value) -> ResultValue {
-        assert_eq!(method, c"auth.account");
-        let name = if self.uninitialized.get() {
-            ""
-        } else {
-            "测试账号"
-        };
-        Ok(json!({"username":name}))
-    }
+impl Fixture {
     fn get(&self, key: &str) -> ResultValue {
         assert_eq!(key, "passkeys");
         Ok(self.data.borrow().clone())
     }
+
     fn set(&self, key: &str, value: &Value) -> Result<(), Problem> {
         assert_eq!(key, "passkeys");
         if self.fail.get() {
@@ -43,6 +35,26 @@ impl Host for Fixture {
         self.data.replace(value.clone());
         Ok(())
     }
+}
+
+impl Host for Fixture {
+    fn invoke(&self, method: &CStr, input: Value) -> ResultValue {
+        if method == c"storage.get" {
+            return Ok(json!({"value": self.get(input["key"].as_str().unwrap())?}));
+        }
+        if method == c"storage.set" {
+            self.set(input["key"].as_str().unwrap(), &input["value"])?;
+            return Ok(json!({}));
+        }
+        assert_eq!(method, c"auth.account");
+        let name = if self.uninitialized.get() {
+            ""
+        } else {
+            "测试账号"
+        };
+        Ok(json!({"username":name}))
+    }
+
     fn uuid(&self) -> Result<String, Problem> {
         self.next.set(self.next.get() + 1);
         Ok(format!("12345678-0000-4444-8888-{:012}", self.next.get()))

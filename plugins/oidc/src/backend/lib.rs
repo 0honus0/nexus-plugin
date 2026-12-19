@@ -6,10 +6,7 @@ use nexus_plugin::{export_plugin, Host, Problem, Request, INTERNAL, INVALID, NOT
 use openidconnect::{url::Url, SyncHttpClient};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{
-    ffi::CStr,
-    sync::{Mutex, TryLockError},
-};
+use std::sync::{Mutex, TryLockError};
 use transport::Transport;
 
 const CALLBACK: &str = "/login/oidc/callback";
@@ -147,7 +144,7 @@ struct Snapshot {
 }
 
 fn read(host: &dyn Host) -> Result<Snapshot, Problem> {
-    let mut raw = host.get(CONFIG).map_err(|_| FAILED)?;
+    let mut raw = host.storage().get(CONFIG).map_err(|_| FAILED)?;
     if raw.is_null() {
         return Ok(Snapshot::default());
     }
@@ -183,7 +180,7 @@ impl Snapshot {
             .as_ref()
             .map_or_else(|| json!({}), |item| json!(item));
         record["revision"] = json!(revision);
-        host.set(CONFIG, &record).map_err(|_| FAILED)?;
+        host.storage().set(CONFIG, &record).map_err(|_| FAILED)?;
         Ok(Self { config, revision })
     }
 
@@ -215,13 +212,8 @@ impl Snapshot {
     }
 }
 
-fn secret(host: &dyn Host, method: &CStr, value: &str) -> Result<String, Problem> {
-    host.invoke(method, json!({"value":value}))
-        .map_err(|_| SECRET)?["value"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .ok_or(SECRET)
+fn secret(result: Result<String, Problem>) -> Result<String, Problem> {
+    result.ok().filter(|s| !s.is_empty()).ok_or(SECRET)
 }
 
 fn binding(
@@ -248,7 +240,7 @@ fn binding(
     }
     if config.auth_method != AuthMethod::None {
         config.encrypted_secret = if !input.client_secret.is_empty() {
-            secret(host, c"crypto.seal", &input.client_secret)?
+            secret(host.crypto().seal(&input.client_secret))?
         } else {
             previous
                 .filter(|c| {

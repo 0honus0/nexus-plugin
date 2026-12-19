@@ -105,7 +105,7 @@ impl State {
         let mut buffer = Vec::with_capacity(sample as usize);
         let mut offset = 0;
         while offset < sample {
-            if host.cancelled() {
+            if host.request().cancelled() {
                 return Err(FAILED);
             }
             let bytes = s.read(host, path, offset, sample - offset)?;
@@ -152,7 +152,7 @@ impl State {
 
 impl TextStream {
     pub fn next(&mut self, host: &dyn Host, s: &Session) -> Result<(Vec<u8>, bool), Problem> {
-        if host.cancelled() {
+        if host.request().cancelled() {
             return Err(FAILED);
         }
         let (frame, done) = match self.step(host, s) {
@@ -306,7 +306,7 @@ impl Save {
         let mut hash = Sha256::new();
         let mut pos = 0;
         while pos < size {
-            if host.cancelled() {
+            if host.request().cancelled() {
                 return Err(FAILED);
             }
             let bytes = s.read(host, path, pos, CHUNK.min(size - pos))?;

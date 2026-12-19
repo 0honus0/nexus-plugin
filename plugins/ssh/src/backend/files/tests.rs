@@ -318,15 +318,6 @@ impl Host for Cancellation {
         assert_eq!(method, c"request.cancelled");
         Ok(json!({"cancelled":self.0.load(Ordering::Acquire)}))
     }
-    fn get(&self, _: &str) -> FileResult<Value> {
-        unreachable!()
-    }
-    fn set(&self, _: &str, _: &Value) -> FileResult<()> {
-        unreachable!()
-    }
-    fn uuid(&self) -> FileResult<String> {
-        unreachable!()
-    }
 }
 
 #[tokio::test]

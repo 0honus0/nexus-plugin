@@ -12,6 +12,7 @@ use ring::{
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    ffi::CStr,
     io,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -22,8 +23,29 @@ const SITE: &str = "https://localhost:4431";
 #[derive(Default)]
 struct Store(RefCell<Value>);
 
+impl Store {
+    fn get(&self, key: &str) -> Reply {
+        assert_eq!(key, CONFIG);
+        Ok(self.0.borrow().clone())
+    }
+
+    fn set(&self, key: &str, value: &Value) -> Result<(), Problem> {
+        assert_eq!(key, CONFIG);
+        assert!(!value.to_string().contains("fixture-only"));
+        self.0.replace(value.clone());
+        Ok(())
+    }
+}
+
 impl Host for Store {
     fn invoke(&self, method: &CStr, input: Value) -> Reply {
+        if method == c"storage.get" {
+            return Ok(json!({"value": self.get(input["key"].as_str().unwrap())?}));
+        }
+        if method == c"storage.set" {
+            self.set(input["key"].as_str().unwrap(), &input["value"])?;
+            return Ok(json!({}));
+        }
         match (method, input["value"].as_str()) {
             (m, Some("fixture-only")) if m == c"crypto.seal" => Ok(json!({"value":"sealed"})),
             (m, Some("sealed")) if m == c"crypto.open" => Ok(json!({"value":"fixture-only"})),
@@ -31,16 +53,6 @@ impl Host for Store {
         }
     }
 
-    fn get(&self, key: &str) -> Reply {
-        assert_eq!(key, CONFIG);
-        Ok(self.0.borrow().clone())
-    }
-    fn set(&self, key: &str, value: &Value) -> Result<(), Problem> {
-        assert_eq!(key, CONFIG);
-        assert!(!value.to_string().contains("fixture-only"));
-        self.0.replace(value.clone());
-        Ok(())
-    }
     fn uuid(&self) -> Result<String, Problem> {
         Ok("transaction".into())
     }

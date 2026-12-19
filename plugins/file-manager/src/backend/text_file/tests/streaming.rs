@@ -11,12 +11,6 @@ struct Source {
 }
 
 impl Host for Source {
-    fn get(&self, _: &str) -> ResultValue {
-        unreachable!()
-    }
-    fn set(&self, _: &str, _: &Value) -> Result<(), Problem> {
-        unreachable!()
-    }
     fn uuid(&self) -> Result<String, Problem> {
         self.session.uuid()
     }

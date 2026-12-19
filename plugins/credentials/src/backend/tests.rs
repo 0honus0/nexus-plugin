@@ -19,7 +19,7 @@ struct Fixture {
     fail_refs: Cell<bool>,
 }
 
-impl Host for Fixture {
+impl Fixture {
     fn get(&self, key: &str) -> Result<Value, Problem> {
         Ok(self.data.borrow().get(key).cloned().unwrap_or_default())
     }
@@ -45,13 +45,22 @@ impl Host for Fixture {
         }
         Ok(())
     }
+}
 
+impl Host for Fixture {
     fn uuid(&self) -> Result<String, Problem> {
         self.next.set(self.next.get() + 1);
         Ok(format!("aaaaaaaa-1111-4444-8888-{:012}", self.next.get()))
     }
 
     fn invoke(&self, method: &CStr, input: Value) -> Result<Value, Problem> {
+        if method == c"storage.get" {
+            return Ok(json!({"value": self.get(input["key"].as_str().unwrap())?}));
+        }
+        if method == c"storage.set" {
+            self.set(input["key"].as_str().unwrap(), &input["value"])?;
+            return Ok(json!({}));
+        }
         match method.to_bytes() {
             b"storage.delete" => {
                 self.data

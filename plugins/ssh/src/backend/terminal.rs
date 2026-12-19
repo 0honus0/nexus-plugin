@@ -171,7 +171,7 @@ impl Terminals {
             };
             pty.validate()?;
             let id = self.open(client, &pty).await?;
-            if host.cancelled() {
+            if host.request().cancelled() {
                 if let Some(shell) = self.shells.remove(&id) {
                     shell.close().await;
                 }

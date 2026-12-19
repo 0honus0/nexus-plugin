@@ -48,18 +48,14 @@ pub(crate) struct Fixture {
     lose_listing: Cell<bool>,
 }
 impl Host for Fixture {
-    fn get(&self, _: &str) -> ResultValue {
-        Ok(Value::Null)
-    }
-    fn set(&self, _: &str, _: &Value) -> Result<(), Problem> {
-        Ok(())
-    }
     fn uuid(&self) -> Result<String, Problem> {
         self.seq.set(self.seq.get() + 1);
         Ok(format!("c08b50d8-0896-443d-bad3-{:012}", self.seq.get()))
     }
     fn invoke(&self, m: &std::ffi::CStr, v: Value) -> ResultValue {
         match m.to_bytes() {
+            b"storage.get" => return Ok(json!({"value":null})),
+            b"storage.set" => return Ok(json!({})),
             b"upload.read" => {
                 let mut list = self.chunks.borrow_mut();
                 let Some(chunk) = list.pop_front() else {

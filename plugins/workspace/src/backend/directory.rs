@@ -222,16 +222,16 @@ impl Session {
         if !self.directory.prompt || self.info.state != State::Attached {
             return Err(Problem(409, "WORKSPACE_DIRECTORY_PROMPT_TIMEOUT"));
         }
-        let check = call(
+        let (status, body) = call(
             host,
             TOOLS,
             "sftp.stat",
             json!({"handle":self.handle,"path":path,"follow":true}),
         );
-        if check["status"] != 200 || check["body"]["kind"] != "directory" {
+        if status != 200 || body["kind"] != "directory" {
             return Err(Problem(409, "WORKSPACE_NOT_A_DIRECTORY"));
         }
-        if host.cancelled() {
+        if host.request().cancelled() {
             return Err(Problem(409, "WORKSPACE_DIRECTORY_CANCELED"));
         }
         self.directory.input();

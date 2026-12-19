@@ -226,7 +226,6 @@
 	display: none;
 }
 .workspace-dock-theme {
-	--dv-background-color: var(--ui-surface);
 	--dv-paneview-header-border-color: var(--ui-border);
 	--dv-tabs-and-actions-container-background-color: var(--ui-window-header);
 	--dv-activegroup-visiblepanel-tab-background-color: var(--ui-surface);
@@ -517,12 +516,6 @@
 	overflow: auto;
 	container-type: inline-size;
 }
-.workspace-library {
-	display: flex;
-	flex-direction: column;
-	gap: 16px;
-	min-height: 200px;
-}
 .workspace-library-toolbar {
 	display: flex;
 	gap: 6px;
@@ -552,53 +545,6 @@
 	width: 26px;
 	min-width: 26px;
 	padding: 3px;
-}
-.workspace-library-list {
-	min-height: 0;
-	overflow: auto;
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
-}
-.workspace-library-row {
-	display: flex;
-	align-items: center;
-	gap: 4px;
-	border-radius: 12px;
-	padding: 7px;
-	background: color-mix(in srgb, var(--ui-background) 80%, var(--ui-surface));
-}
-.workspace-library-main {
-	display: flex;
-	align-items: center;
-	gap: 10px;
-	min-width: 0;
-	flex: 1;
-	padding: 4px;
-	border: 0;
-	background: none;
-	color: inherit;
-	cursor: pointer;
-	text-align: left;
-}
-.workspace-library-main > span:last-child {
-	min-width: 0;
-}
-.workspace-library-main strong,
-.workspace-library-main code {
-	display: block;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.workspace-library-main strong {
-	font-size: 13px;
-	font-weight: 600;
-}
-.workspace-library-main code {
-	margin-top: 4px;
-	font-size: 11px;
-	color: var(--ui-muted);
 }
 .workspace-editor-form {
 	display: flex;

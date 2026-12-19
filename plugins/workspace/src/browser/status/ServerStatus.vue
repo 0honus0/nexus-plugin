@@ -203,15 +203,11 @@
 </script>
 
 <template>
-	<section
-		ref="scaleRoot"
-		:data-status-scale="localScale.toFixed(2)"
-		class="status-monitor workspace-status-viewport"
-	>
+	<section ref="scaleRoot" :data-status-scale="localScale.toFixed(2)" class="status-monitor">
 		<div
 			:style="scaleStyle"
 			:data-status-scale="localScale.toFixed(2)"
-			class="status-surface workspace-status-panel"
+			class="status-surface"
 			:class="{ 'has-history': Boolean(selectedMetric), 'status-has-data': hasVisibleData }"
 		>
 			<section class="monitor-panel">
@@ -235,7 +231,7 @@
 						</button>
 						<span v-else-if="monitor.available.value" class="live-state"
 							><i class="status-dot is-live" aria-hidden="true"></i
-							><span class="live-label">{{ t('monitor.live') }}</span></span
+							><span>{{ t('monitor.live') }}</span></span
 						>
 					</Teleport>
 				</header>

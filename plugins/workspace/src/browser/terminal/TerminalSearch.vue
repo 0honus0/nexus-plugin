@@ -122,7 +122,6 @@
 			<UiButton
 				v-show="active && (!visible || !!triggerTarget)"
 				ref="trigger"
-				class="workspace-search-trigger"
 				:appearance="triggerTarget ? 'ghost' : 'soft'"
 				density="compact"
 				icon-only

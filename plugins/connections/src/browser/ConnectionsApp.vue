@@ -40,7 +40,7 @@
 	const loading = computed(() => requests.value > 0);
 	const { signal } = props.view;
 	const { log } = props.context.app;
-	const { catalogRoot, retry, rememberOpener, onDialogCloseFocus, afterDelete } = useCatalogFocus(signal);
+	const { retry, rememberOpener, onDialogCloseFocus, afterDelete } = useCatalogFocus(signal);
 
 	function refresh() {
 		return readWithRetry(log, signal, 'CONNECTIONS_CATALOG_UNAVAILABLE', () => client.refresh(signal));

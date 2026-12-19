@@ -18,7 +18,7 @@
 	const labels = computed(() => credentialLabels(items.value));
 	const deleteDetailsId = useId();
 	const deleteHintId = useId();
-	const { catalogRoot, retry, rememberOpener, onDialogCloseFocus } = useCatalogFocus(props.view.signal);
+	const { retry, rememberOpener, onDialogCloseFocus } = useCatalogFocus(props.view.signal);
 	const loading = computed(() => requests.value > 0);
 	const dateFormatter = computed(
 		() => new Intl.DateTimeFormat(locale.value, { year: 'numeric', month: '2-digit', day: '2-digit' }),

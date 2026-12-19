@@ -100,12 +100,8 @@
 		font-size: 12.5px;
 		cursor: pointer;
 	}
-	.workspace-directory-option[data-parent],
 	.workspace-directory-option[data-disabled] {
 		color: var(--ui-muted);
-	}
-	.workspace-directory-option[data-parent] {
-		letter-spacing: 0.06em;
 	}
 	.workspace-directory-option[data-disabled] {
 		cursor: default;

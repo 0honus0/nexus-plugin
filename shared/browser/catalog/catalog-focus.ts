@@ -80,5 +80,5 @@ export function useCatalogFocus(signal: AbortSignal) {
 		return afterRead(opener, read, ['search', 'add']);
 	}
 
-	return { catalogRoot, retry, rememberOpener, onDialogCloseFocus, afterDelete };
+	return { retry, rememberOpener, onDialogCloseFocus, afterDelete };
 }

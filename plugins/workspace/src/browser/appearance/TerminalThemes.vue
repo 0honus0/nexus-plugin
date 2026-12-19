@@ -128,7 +128,7 @@
 	}
 </script>
 <template>
-	<section class="workspace-tool-panel workspace-theme-panel">
+	<section class="workspace-tool-panel">
 		<div class="workspace-library-toolbar">
 			<UiInput v-model="search" density="compact" :aria-label="t('tools.searchThemes')">
 				<template #leading><Search :size="15" aria-hidden="true" /></template>
@@ -187,7 +187,7 @@
 					:disabled="!catalog.loaded.value"
 					@click="catalog.theme(theme.id)"
 				>
-					<span class="workspace-theme-prompt">nexus ~/workspace</span
+					<span>nexus ~/workspace</span
 					><span
 						>$ printf 'ANSI'
 						<span

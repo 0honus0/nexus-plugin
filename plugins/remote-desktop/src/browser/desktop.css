@@ -9,7 +9,6 @@
 }
 
 .remote-desktop-app:fullscreen {
-	background: var(--ui-page-background, var(--ui-surface));
 	--desktop-top: env(safe-area-inset-top);
 	--desktop-bottom: max(env(safe-area-inset-bottom), var(--desktop-inset, 0px));
 	padding: var(--desktop-top) env(safe-area-inset-right) var(--desktop-bottom) env(safe-area-inset-left);

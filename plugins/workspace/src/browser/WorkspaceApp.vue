@@ -3,7 +3,7 @@
 	import { useEventListener } from '@vueuse/core';
 	import { Pause, Play, ArrowDownUp, History } from '@lucide/vue';
 	import { UiButton, UiDialog, UiField, UiInput } from 'nexus-terminal/browser/ui';
-	import type { PluginContextApi } from 'nexus-terminal/browser';
+	import { PluginStatus, type PluginContextApi } from 'nexus-terminal/browser';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
 	import type { WorkspaceI18n } from './workspace-i18n';
 	import type { FileManagerWindowApi } from '@nexus-terminal/file-manager/file-manager-api';
@@ -355,7 +355,7 @@
 			:connections-available="!!connections"
 			:connections-loaded="connectionsLoaded"
 			:connections-read-failed="connectionsReadFailed"
-			:connections-starting="!ctx.signal.aborted && ctx.self.backend?.runtime === 'starting'"
+			:connections-starting="!ctx.signal.aborted && ctx.self.status === PluginStatus.Starting"
 			:offline="!ctx.app.lifecycle.state.value.online"
 			:selected="editing?.target ?? selected"
 			:connecting="!!editing || connecting"

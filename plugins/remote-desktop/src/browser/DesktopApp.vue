@@ -713,7 +713,7 @@
 	onScopeDispose(() => component.abort());
 </script>
 <template>
-	<section ref="app" class="remote-desktop-app">
+	<section ref="app" class="remote-desktop-app" data-ui-page-background="fullscreen">
 		<div
 			v-if="state === 'connected' && hasTouch && !keyboardOpen"
 			class="remote-desktop-touch"

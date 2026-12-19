@@ -2,7 +2,7 @@
 	import { computed, defineAsyncComponent, onScopeDispose, provide, ref, shallowRef, watch } from 'vue';
 	import { ArrowDownUp } from '@lucide/vue';
 	import { UiButton, UiDialog, UiTransition } from 'nexus-terminal/browser/ui';
-	import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
+	import { PluginStatus, type PluginContextApi, type PluginWindowApi } from 'nexus-terminal/browser';
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
@@ -243,7 +243,7 @@
 					:connections-available="!!connections"
 					:connections-loaded="connections?.loaded.value ?? false"
 					:connections-read-failed="failed"
-					:connections-starting="!context.signal.aborted && context.self.backend?.runtime === 'starting'"
+					:connections-starting="!context.signal.aborted && context.self.status === PluginStatus.Starting"
 					:offline="!context.app.lifecycle.state.value.online"
 					:connecting="!!editing || opening?.state === 'opening'"
 					:selected="editing?.target ?? pending?.connectionId ?? ''"

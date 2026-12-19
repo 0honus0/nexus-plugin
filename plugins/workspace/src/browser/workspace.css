@@ -76,12 +76,6 @@
 	--ui-button-padding-inline: 9px;
 	flex: none;
 }
-.workspace-panel-bar .workspace-panel-primary[data-appearance='soft']:not(:disabled) {
-	--ui-button-text: color-mix(in srgb, var(--ui-primary) 76%, var(--ui-text));
-	--ui-button-background: color-mix(in srgb, var(--ui-primary) 10%, var(--ui-surface));
-	--ui-button-hover-background: color-mix(in srgb, var(--ui-primary) 17%, var(--ui-surface));
-	--ui-button-border: color-mix(in srgb, var(--ui-primary) 22%, var(--ui-border));
-}
 .workspace-tool-group {
 	display: inline-flex;
 	flex: none;

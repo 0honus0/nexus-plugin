@@ -359,7 +359,7 @@
 			</div>
 			<UiButton
 				class="workspace-panel-primary"
-				appearance="soft"
+				appearance="tinted"
 				tone="primary"
 				icon-only
 				:aria-label="t('tools.newCommand')"

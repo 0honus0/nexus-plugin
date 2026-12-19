@@ -111,7 +111,7 @@
 				<UiButton
 					class="connection-directory-add"
 					tone="primary"
-					appearance="soft"
+					appearance="tinted"
 					icon-only
 					:disabled="offline || !connectionsAvailable || connecting"
 					:aria-label="createLabel"
@@ -220,11 +220,5 @@
 	}
 	.connection-directory-add {
 		--ui-button-radius: 10px;
-		--ui-button-background: color-mix(in srgb, var(--ui-primary) 10%, var(--ui-surface));
-		--ui-button-background-image: none;
-		--ui-button-border: color-mix(in srgb, var(--ui-primary) 22%, var(--ui-border-subtle, var(--ui-border)));
-		--ui-button-hover-background: color-mix(in srgb, var(--ui-primary) 17%, var(--ui-surface));
-		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 37%, var(--ui-border));
-		color: var(--ui-primary);
 	}
 </style>

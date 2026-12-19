@@ -113,22 +113,21 @@
 				</UiInput>
 			</div>
 			<div class="credentials-options" role="group" :aria-label="t('type')">
-				<button
+				<UiButton
 					v-for="option in typeOptions"
 					:key="option.value"
-					class="credentials-option"
-					type="button"
-					:data-ui-tooltip="option.label"
+					appearance="segment"
+					density="compact"
+					:title="option.label"
 					:aria-pressed="type === option.value"
 					@click="type = option.value"
 				>
 					{{ option.label }}
-				</button>
+				</UiButton>
 			</div>
 			<UiButton
-				class="plugin-catalog__add"
+				appearance="tinted"
 				tone="primary"
-				appearance="soft"
 				icon-only
 				:aria-label="t('add')"
 				:title="t('add')"
@@ -157,7 +156,7 @@
 			>
 				<template #actions>
 					<UiButton
-						appearance="soft"
+						appearance="subtle"
 						density="compact"
 						icon-only
 						:title="t('editShort')"
@@ -167,7 +166,7 @@
 						<Pencil :size="15" aria-hidden="true" />
 					</UiButton>
 					<UiButton
-						appearance="soft"
+						appearance="subtle"
 						density="compact"
 						tone="danger"
 						icon-only

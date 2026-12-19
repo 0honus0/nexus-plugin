@@ -5,11 +5,11 @@
 	min-height: 0;
 	display: flex;
 	flex-direction: column;
-	background: var(--ui-surface);
 	container: remote-desktop / inline-size;
 }
 
 .remote-desktop-app:fullscreen {
+	background: var(--ui-page-background, var(--ui-surface));
 	--desktop-top: env(safe-area-inset-top);
 	--desktop-bottom: max(env(safe-area-inset-bottom), var(--desktop-inset, 0px));
 	padding: var(--desktop-top) env(safe-area-inset-right) var(--desktop-bottom) env(safe-area-inset-left);
@@ -201,7 +201,11 @@
 }
 
 .remote-desktop-viewport[data-setup] {
-	background: var(--ui-background);
+	background: transparent;
+}
+
+.remote-desktop-viewport[data-setup] .remote-desktop-screen {
+	visibility: hidden;
 }
 
 .remote-desktop-setup-frame {
@@ -212,7 +216,6 @@
 	overscroll-behavior: contain;
 	scrollbar-gutter: stable;
 	padding: clamp(12px, 3.4cqi, 28px);
-	background: color-mix(in srgb, var(--ui-text) 3%, var(--ui-surface));
 }
 
 .remote-desktop-setup {
@@ -231,20 +234,7 @@
 	border: 1px solid var(--ui-border);
 	border-radius: 9px;
 	background: var(--ui-surface-input, var(--ui-surface));
-}
-
-.remote-desktop-mode > button {
-	--ui-button-height: 28px;
-	--ui-button-radius: 6px;
 	--ui-button-padding-inline: 8px;
-	--ui-button-shadow: none;
-	--ui-button-border: transparent;
-	--ui-button-backdrop-filter: none;
-}
-
-.remote-desktop-mode > button[aria-pressed='true'] {
-	--ui-button-text: var(--ui-text);
-	--ui-button-background: color-mix(in srgb, var(--ui-primary) 14%, var(--ui-surface));
 }
 
 .remote-desktop-setup__toolbar {

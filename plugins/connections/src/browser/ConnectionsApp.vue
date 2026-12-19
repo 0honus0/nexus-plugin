@@ -192,9 +192,8 @@
 					<ListChecks :size="18" aria-hidden="true" />
 				</UiButton>
 				<UiButton
-					class="plugin-catalog__add"
+					appearance="tinted"
 					tone="primary"
-					appearance="soft"
 					icon-only
 					:aria-label="t('add')"
 					:title="t('add')"
@@ -233,7 +232,7 @@
 						<template #actions>
 							<UiButton
 								class="connections-card__test"
-								appearance="soft"
+								appearance="subtle"
 								density="compact"
 								icon-only
 								:loading="testing.has(item.id)"
@@ -246,7 +245,7 @@
 								<Activity :size="15" aria-hidden="true" />
 							</UiButton>
 							<UiButton
-								appearance="soft"
+								appearance="subtle"
 								density="compact"
 								icon-only
 								:title="t('duplicate')"
@@ -256,7 +255,7 @@
 								<Copy :size="15" aria-hidden="true" />
 							</UiButton>
 							<UiButton
-								appearance="soft"
+								appearance="subtle"
 								density="compact"
 								tone="danger"
 								icon-only

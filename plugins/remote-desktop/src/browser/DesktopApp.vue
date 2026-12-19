@@ -888,8 +888,7 @@
 							<div class="remote-desktop-mode" role="group" :aria-label="t('mode')">
 								<UiButton
 									density="compact"
-									:appearance="mode === 'guacamole' ? 'soft' : 'ghost'"
-									:tone="mode === 'guacamole' ? 'primary' : 'neutral'"
+									appearance="segment"
 									:aria-pressed="mode === 'guacamole'"
 									:disabled="!guacamole || blocked"
 									:title="guacamole === false ? t('errors.DESKTOP_GATEWAY_UNAVAILABLE') : undefined"
@@ -902,8 +901,7 @@
 								>
 								<UiButton
 									density="compact"
-									:appearance="mode === 'native' ? 'soft' : 'ghost'"
-									:tone="mode === 'native' ? 'primary' : 'neutral'"
+									appearance="segment"
 									:aria-pressed="mode === 'native'"
 									:disabled="blocked"
 									@click="mode = 'native'"

@@ -28,6 +28,10 @@ def select(releases, branch, requirements):
 def main():
     branch = os.environ['BRANCH']
     ref = os.environ.get('HOST_REF')
+    # Development builds can share a version while changing the SDK. The
+    # source job resolves this branch once and pins all consumers to its SHA.
+    if not ref and branch == 'dev' and os.environ.get('GITHUB_EVENT_NAME') in ('push', 'pull_request'):
+        ref = branch
     name = digest = ''
     if not ref:
         # Only a missing compatible release permits a source build. API errors are fatal.

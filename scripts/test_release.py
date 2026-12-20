@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -522,6 +523,16 @@ class Release(unittest.TestCase):
         asset['digest'] = None
         with self.assertRaises(ValueError):
             ci_host.select([dev], 'dev', ['~0.1.0'])
+
+    def test_dev_push_and_pr_pin_the_current_host_source(self):
+        for event, override in [('push', ''), ('pull_request', ''), ('workflow_dispatch', 'joint')]:
+            output = self.root / 'ci-output'
+            output.write_text('')
+            env = {'BRANCH': 'dev', 'GITHUB_EVENT_NAME': event, 'HOST_REF': override, 'GITHUB_OUTPUT': str(output)}
+            with patch.dict(os.environ, env), patch.object(ci_host.subprocess, 'check_output') as api:
+                ci_host.main()
+                api.assert_not_called()
+            self.assertEqual(output.read_text(), f"ref={override or 'dev'}\nsdk=\ndigest=\n")
 
     def test_dev_release_is_isolated(self):
         selected = {self.provider: self.packages[self.provider]}

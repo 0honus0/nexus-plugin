@@ -234,6 +234,7 @@ mod stream;
 mod text_file;
 mod transfer;
 mod tree;
+mod uploads;
 
 use runtime::{dispatch, reset};
 
@@ -242,7 +243,8 @@ export_plugin!(
     &[
         "http.handle",
         "ws.handle",
-        "stream.handle",
+        "request.resume",
+        nexus_plugin::http::RESPONSE_BODY,
         "plugin.tick",
         "plugin.stop"
     ],

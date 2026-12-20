@@ -14,16 +14,22 @@ impl Host for Source {
     fn uuid(&self) -> Result<String, Problem> {
         self.session.uuid()
     }
-    fn invoke(&self, method: &CStr, v: Value) -> ResultValue {
-        if method == c"upload.read" {
+    fn binary(&self, method: &CStr, input: &[u8]) -> Result<Vec<u8>, Problem> {
+        if method == c"plugin.stream" {
+            return self.session.binary_rpc(self, input);
+        }
+        if method == c"stream.pull" {
             let length = (self.bytes * 3 / 2 - self.received.get()).min(CHUNK as usize);
             let offset = self.received.get() % 3;
             let content = "文".repeat((offset + length).div_ceil(3));
             self.received.set(self.received.get() + length);
-            return Ok(
-                json!({"data":STANDARD.encode(&content.as_bytes()[offset..offset+length]),"done":self.received.get()==self.bytes*3/2}),
-            );
+            let mut out = vec![u8::from(self.received.get() == self.bytes * 3 / 2)];
+            out.extend_from_slice(&content.as_bytes()[offset..offset + length]);
+            return Ok(out);
         }
+        self.session.binary(method, input)
+    }
+    fn invoke(&self, method: &CStr, v: Value) -> ResultValue {
         let req = &v["input"];
         let response = match v["method"].as_str() {
             Some("file.stat") => {
@@ -38,10 +44,11 @@ impl Host for Source {
                 assert_eq!(req["path"], "/file");
                 let n = req["length"].as_u64().unwrap() as usize;
                 assert!(n <= CHUNK as usize && n.is_multiple_of(2));
-                json!({"data":STANDARD.encode(b"\xd6\xd0".repeat(n/2))})
+                self.session.output.replace(b"\xd6\xd0".repeat(n / 2));
+                json!({"length":n})
             }
             Some("file.write") => {
-                let data = STANDARD.decode(req["data"].as_str().unwrap()).unwrap();
+                let data = self.session.input.take();
                 assert_eq!(req["offset"], self.written.get());
                 assert!(data.len() <= CHUNK as usize);
                 assert_eq!(data, b"\xce\xc4".repeat(data.len() / 2));
@@ -74,7 +81,7 @@ fn stream_gb18030(bytes: usize) {
         let part = state
             .stream(&h, json!({"event":"read","id":stream["stream"]}))
             .unwrap();
-        let data = STANDARD.decode(text(&part["data"]).unwrap()).unwrap();
+        let data = h.session.output.take();
         assert!(data.len() <= CHUNK as usize);
         let frame: Value = serde_json::from_slice(&data).unwrap();
         if part["done"] == true {
@@ -86,7 +93,13 @@ fn stream_gb18030(bytes: usize) {
     };
     assert_eq!(decoded, bytes * 3 / 2);
     assert_eq!(original["size"], bytes);
-    let mut put = save_request(&id, "gb18030", original["hash"].as_str().unwrap(), &[]);
+    let mut put = save_request(
+        &h.session,
+        &id,
+        "gb18030",
+        original["hash"].as_str().unwrap(),
+        &[],
+    );
     put.query.insert("size".into(), decoded.to_string());
     put.query.insert("maxBytes".into(), bytes.to_string());
     put.upload = "stream".into();

@@ -1,5 +1,5 @@
 use super::*;
-use base64::{engine::general_purpose::STANDARD, Engine};
+use nexus_plugin::Input;
 
 const REMOTE: &str = "@nexus-terminal/ssh-tools";
 const CONNECTION: Problem = Problem(409, "WORKSPACE_CONNECTION_REQUIRED");
@@ -72,7 +72,7 @@ pub enum Open {
 
 const TARGET_CHANGED: Problem = Problem(409, "WORKSPACE_RECONNECT_TARGET_CHANGED");
 
-fn digest(value: &Value) -> Option<&str> {
+pub(super) fn digest(value: &Value) -> Option<&str> {
     value.as_str().filter(|v| {
         v.len() == 64
             && v.bytes()
@@ -309,6 +309,22 @@ impl Session {
                 .into(),
         )
     }
+    pub fn stream(
+        &self,
+        host: &dyn Host,
+        method: &str,
+        mut args: Value,
+        input: Input<'_>,
+        forward: bool,
+    ) -> Result<(Value, Vec<u8>), Problem> {
+        args["sessionId"] = json!(self.handle);
+        let (status, reply, bytes) = host.rpc().stream(REMOTE, method, args, input, forward)?;
+        if !(200..300).contains(&status) {
+            return Err(issue(status, &reply));
+        }
+        Ok((reply, bytes))
+    }
+
     pub fn read(
         &self,
         host: &dyn Host,
@@ -316,14 +332,16 @@ impl Session {
         offset: u64,
         size: u64,
     ) -> Result<Vec<u8>, Problem> {
-        let data = self.call(
+        let (reply, chunk) = self.stream(
             host,
             "file.read",
             json!({"path":p,"offset":offset,"length":size}),
+            Input::Bytes(&[]),
+            false,
         )?;
-        let chunk = STANDARD
-            .decode(data["data"].as_str().ok_or(FAILED)?)
-            .map_err(|_| FAILED)?;
+        if reply["length"] != chunk.len() {
+            return Err(SIZE_MISMATCH);
+        }
         if chunk.len() as u64 > size || chunk.is_empty() && size > 0 {
             return Err(SIZE_MISMATCH);
         }
@@ -337,10 +355,12 @@ impl Session {
         data: &[u8],
         stage: bool,
     ) -> Result<(), Problem> {
-        let out = self.call(
+        let (out, _) = self.stream(
             host,
             "file.write",
-            json!({"path":p,"offset":offset,"data":STANDARD.encode(data),"exclusive":offset==0,"stage":stage && offset==0}),
+            json!({"path":p,"offset":offset,"exclusive":offset==0,"stage":stage && offset==0}),
+            Input::Bytes(data),
+            false,
         )?;
         if out["written"] != data.len() {
             return Err(SIZE_MISMATCH);

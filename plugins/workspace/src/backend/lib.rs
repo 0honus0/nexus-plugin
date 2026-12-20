@@ -20,7 +20,7 @@ export_plugin!(
         "http.handle",
         "http.resume",
         "ws.handle",
-        "stream.handle",
+        nexus_plugin::http::RESPONSE_BODY,
         "plugin.tick",
         "plugin.stop"
     ],
@@ -63,8 +63,8 @@ fn now_ms() -> u64 {
 }
 
 fn dispatch(host: &dyn Host, event: &str, input: Value) -> Reply {
-    if event == "stream.handle" {
-        return streams::event(input);
+    if event == nexus_plugin::http::RESPONSE_BODY {
+        return streams::event(host, input);
     }
     let mut sessions = SESSIONS.lock().map_err(|_| FAILED)?;
     let registry = sessions.get_or_insert_with(Registry::default);

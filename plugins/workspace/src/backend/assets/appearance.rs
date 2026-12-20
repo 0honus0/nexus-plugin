@@ -2,7 +2,6 @@ use super::{
     bump, check_version, delete_version, empty, only, parse_version, payload, range, text,
     valid_id, version, Document, Reply, BAD, MISSING, STORAGE,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
 use nexus_plugin::{Host, Problem, Request, NOT_FOUND};
 use serde_json::{json, Value};
 
@@ -85,26 +84,16 @@ pub(super) fn image_type(data: &[u8]) -> Option<&'static str> {
 }
 
 fn read_image(host: &dyn Host, req: &Request) -> Result<Vec<u8>, Problem> {
-    if !empty(&req.body) || (!req.data.is_empty() && !req.upload.is_empty()) {
+    if !empty(&req.body) {
         return Err(BAD);
     }
-    let mut data = STANDARD.decode(&req.data).map_err(|_| BAD)?;
-    if data.len() > IMAGE_LIMIT {
-        return Err(Problem(413, IMAGE_INVALID));
-    }
-    if !req.upload.is_empty() {
-        loop {
-            let chunk = host.upload().read(&req.upload).map_err(|_| BAD)?;
-            if chunk.data.len() > IMAGE_LIMIT - data.len() {
-                return Err(Problem(413, IMAGE_INVALID));
-            }
-            data.extend_from_slice(&chunk.data);
-            if chunk.done {
-                break;
-            }
+    req.bytes(host, IMAGE_LIMIT).map_err(|e| {
+        if e.0 == 413 {
+            Problem(413, IMAGE_INVALID)
+        } else {
+            BAD
         }
-    }
-    Ok(data)
+    })
 }
 
 impl Document {

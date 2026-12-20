@@ -104,9 +104,7 @@ impl Document {
         };
         if save {
             if let Err(error) = self.commit(host, &bytes, image) {
-                if let Some(id) = response["stream"].as_str() {
-                    streams::cancel(id);
-                }
+                streams::cancel(&response);
                 return Err(error);
             }
         }

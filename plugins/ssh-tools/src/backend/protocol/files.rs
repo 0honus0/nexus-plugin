@@ -1,5 +1,5 @@
 use crate::protocol::Client;
-use base64::{engine::general_purpose::STANDARD, Engine};
+use nexus_plugin::http::AsyncInput;
 use nexus_plugin::{Host, Problem, Response};
 use russh_sftp::{
     client::{error::Error, fs::ReadDir, Config, SftpSession},
@@ -20,6 +20,8 @@ use tokio::{
 
 mod channel;
 mod listing;
+mod reads;
+mod writes;
 pub(in crate::protocol) use channel::open;
 #[cfg(test)]
 mod tests;
@@ -86,7 +88,9 @@ pub(in crate::protocol) struct Files {
     // can confer ownership. The value permits a recursive directory cleanup.
     stages: RefCell<HashMap<String, bool>>,
     listings: HashMap<String, listing::Listing>,
-    session: Option<channel::Session>,
+    session: Option<std::sync::Arc<channel::Session>>,
+    writes: writes::Writes,
+    reads: reads::Reads,
 }
 
 impl Files {
@@ -105,7 +109,7 @@ impl Files {
             self.close().await;
             return Ok((200, json!({})));
         }
-        if method == "sftp.list.close" {
+        if matches!(method, "sftp.list.close" | "sftp.read.close") {
             if input.as_object().is_none_or(|args| args.len() != 2) {
                 return Err(INVALID);
             }
@@ -113,7 +117,11 @@ impl Files {
                 .as_str()
                 .filter(|id| !id.is_empty())
                 .ok_or(INVALID)?;
-            self.listings.remove(id);
+            if method == "sftp.read.close" {
+                self.reads.close(id).await;
+            } else {
+                self.listings.remove(id);
+            }
             return Ok((200, json!({})));
         }
         if host.request().cancelled() {
@@ -124,18 +132,86 @@ impl Files {
             let path = stage_path(&input, &host.uuid()?)?;
             return Ok((200, json!({"path":path})));
         }
-        let request = Request::parse_operation(method, input)?;
+        if matches!(
+            method,
+            "sftp.stage.write" | "sftp.stage.poll" | "sftp.stage.cancel"
+        ) {
+            let expected = if method == "sftp.stage.write" { 5 } else { 3 };
+            if input.as_object().is_none_or(|m| m.len() != expected)
+                || input["offset"].as_u64().is_none()
+            {
+                return Err(INVALID);
+            }
+        }
+        let mut input = input;
+        // Upload size is independent from the maximum size of an inline RPC block.
+        let (length, sha256) = if method == "sftp.stage.write" {
+            let args = input.as_object_mut().ok_or(INVALID)?;
+            let length = args
+                .remove("length")
+                .and_then(|v| v.as_u64())
+                .ok_or(INVALID)?;
+            let sha256 = args
+                .remove("sha256")
+                .and_then(|v| v.as_bool())
+                .ok_or(INVALID)?;
+            (length, sha256)
+        } else {
+            (0, false)
+        };
+        let mut request = Request::parse_operation(method, input)?;
+        if method == "sftp.write" {
+            use std::io::Read;
+            host.input()
+                .take(CHUNK as u64 + 1)
+                .read_to_end(&mut request.data)
+                .map_err(|_| INVALID)?;
+        }
+        let path = &request.path;
+        match method {
+            "sftp.stage.cancel" | "sftp.stage.poll" | "sftp.stage.write" => {
+                if !stage_name(path, UPLOAD_PREFIX)
+                    || self.stages.borrow().get(path) != Some(&false)
+                {
+                    return Err(INVALID);
+                }
+                if method == "sftp.stage.poll" {
+                    return self.writes.poll(path, request.offset).await;
+                }
+                if method == "sftp.stage.cancel" {
+                    self.writes.cancel(path, request.offset).await;
+                    return Ok((200, json!({"state":"closed"})));
+                }
+                if length == 0 || length > ((1 << 53) - 1) - request.offset {
+                    return Err(INVALID);
+                }
+            }
+            "sftp.stage.close" => self.writes.close(path).await,
+            "sftp.rename" | "sftp.write" | "sftp.remove"
+                if self.writes.busy(path) || self.writes.busy(&request.destination) =>
+            {
+                return Err(INVALID)
+            }
+            _ => {}
+        }
         // A canceled call must never leave a partially consumed reply in the
         // cached file channel. The other channels on this SSH client stay live.
         let fs = match self.session.take() {
             Some(session) => session,
             None => tokio::select! {
-                result = open(client) => result?,
+                result = open(client) => std::sync::Arc::new(result?),
                 _ = cancelled(host) => return Err(Problem(409,"SSH_OPERATION_CANCELLED")),
             },
         };
+        if method == "sftp.stage.write" {
+            self.session = Some(fs.clone());
+            return self
+                .writes
+                .start(fs, request, length, sha256, AsyncInput::open(host, "")?);
+        }
         let result = dispatch(&fs, method, request, host, self).await;
         if matches!(result, Err(UNKNOWN | DISCONNECTED)) {
+            self.reads.clear();
             let _ = fs.close().await;
         } else {
             self.session = Some(fs);
@@ -144,7 +220,9 @@ impl Files {
     }
 
     pub(in crate::protocol) async fn close(&mut self) {
+        self.writes.stop().await;
         self.listings.clear();
+        self.reads.clear();
         if let Some(fs) = self.session.take() {
             let _ = fs.close().await;
         }
@@ -171,6 +249,13 @@ async fn dispatch(
     let call = async {
         if method == "sftp.list" {
             return listing::page(fs, request, &mut files.listings).await;
+        }
+        if method == "sftp.read" {
+            let bytes = files.reads.block(fs, &request).await?;
+            if !bytes.is_empty() {
+                host.output(&bytes)?;
+            }
+            return Ok(json!({"length":bytes.len(),"eof":bytes.len()<request.block_size()}));
         }
         request.execute(fs, method, files.stages.get_mut()).await
     };
@@ -279,7 +364,8 @@ struct Request {
     mode: Option<u32>,
     uid: Option<u32>,
     gid: Option<u32>,
-    data: Option<String>,
+    #[serde(skip)]
+    data: Vec<u8>,
     follow: bool,
     parents: bool,
     overwrite: bool,
@@ -298,7 +384,7 @@ impl Request {
             return Err(INVALID);
         }
         let request = Self::parse(input)?;
-        if request.cursor.is_some() != (method == "sftp.list") {
+        if method != "sftp.read" && request.cursor.is_some() != (method == "sftp.list") {
             return Err(INVALID);
         }
         if request.stage || method == "sftp.stage.close" {
@@ -386,7 +472,6 @@ impl Request {
                     stages.insert(path.into(), true);
                 }
             }
-            "sftp.read" => return self.read(fs).await,
             "sftp.write" => return self.write(fs, stages).await,
             "sftp.chmod" => chmod(fs, path, self.mode.ok_or(INVALID)?).await?,
             "sftp.chown" => {
@@ -429,24 +514,12 @@ impl Request {
         Ok(json!({}))
     }
 
-    async fn read(&self, fs: &SftpSession) -> FileResult<Value> {
-        let length = if self.length == 0 { CHUNK } else { self.length };
-        let mut file = fs.open(self.path.as_str()).await.map_err(file_error)?;
-        let mut bytes = Vec::with_capacity(length);
-        let result = async {
-            if self.offset != 0 {
-                file.seek(io::SeekFrom::Start(self.offset)).await?;
-            }
-            (&mut file)
-                .take(length as u64)
-                .read_to_end(&mut bytes)
-                .await
+    fn block_size(&self) -> usize {
+        if self.length == 0 {
+            CHUNK
+        } else {
+            self.length
         }
-        .await;
-        let closed = file.close().await;
-        result.map_err(read_error)?;
-        closed.map_err(read_error)?;
-        Ok(json!({"data":STANDARD.encode(&bytes),"eof":bytes.len()<length}))
     }
 
     async fn write(
@@ -454,9 +527,7 @@ impl Request {
         fs: &SftpSession,
         stages: &mut HashMap<String, bool>,
     ) -> FileResult<Value> {
-        let data = STANDARD
-            .decode(self.data.as_deref().ok_or(INVALID)?)
-            .map_err(|_| INVALID)?;
+        let data = &self.data;
         let first = self.offset == 0;
         if data.len() > CHUNK || !first && (self.exclusive || self.truncate) {
             return Err(INVALID);
@@ -479,7 +550,7 @@ impl Request {
             if !first && file.seek(io::SeekFrom::End(0)).await.map_err(read_error)? != self.offset {
                 return Err(SIZE_MISMATCH);
             }
-            file.write_all(&data).await.map_err(|_| UNKNOWN)
+            file.write_all(data).await.map_err(|_| UNKNOWN)
         }
         .await;
         file.close().await.map_err(|_| UNKNOWN)?;

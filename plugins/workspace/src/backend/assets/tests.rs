@@ -1,6 +1,6 @@
 use super::*;
 use crate::streams;
-use base64::{engine::general_purpose::STANDARD, Engine};
+
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
@@ -10,6 +10,7 @@ use std::{
 
 #[derive(Default)]
 struct Store {
+    output: std::cell::RefCell<Vec<u8>>,
     entries: RefCell<HashMap<String, Value>>,
     upload: RefCell<VecDeque<u8>>,
     fail: &'static str,
@@ -48,6 +49,23 @@ impl Store {
 }
 
 impl Host for Store {
+    fn binary(
+        &self,
+        method: &std::ffi::CStr,
+        input: &[u8],
+    ) -> Result<Vec<u8>, nexus_plugin::Problem> {
+        if method == c"stream.pull" {
+            assert_eq!(input, b"image-upload");
+            let mut upload = self.upload.borrow_mut();
+            let n = upload.len().min(256 << 10);
+            let mut out = vec![u8::from(n == upload.len())];
+            out.extend(upload.drain(..n));
+            return Ok(out);
+        }
+        assert_eq!(method, c"stream.push");
+        self.output.replace(input.to_vec());
+        Ok(vec![])
+    }
     fn invoke(&self, method: &CStr, input: Value) -> Reply {
         if method == c"plugin.call" && input["pluginId"] == "@nexus-terminal/document" {
             return nexus_document_client::test_rpc(input);
@@ -67,12 +85,6 @@ impl Host for Store {
                 }
                 self.entries.borrow_mut().remove(key);
                 Ok(json!({}))
-            }
-            b"upload.read" if input["id"] == "image-upload" => {
-                let mut upload = self.upload.borrow_mut();
-                let n = upload.len().min(256 << 10);
-                let data: Vec<_> = upload.drain(..n).collect();
-                Ok(json!({"data":STANDARD.encode(data),"done":upload.is_empty()}))
             }
             _ => panic!("unexpected method {method:?}"),
         }
@@ -132,10 +144,11 @@ impl Store {
 }
 
 fn download(response: &Value) -> Vec<u8> {
+    let h = Store::default();
     let mut bytes = vec![];
     loop {
-        let chunk = streams::event(json!({"event":"read","id":response["stream"]})).unwrap();
-        let data = STANDARD.decode(chunk["data"].as_str().unwrap()).unwrap();
+        let chunk = streams::event(&h, json!({"event":"read","id":response["stream"]})).unwrap();
+        let data = h.output.take();
         assert!(data.len() <= (256 << 10));
         bytes.extend_from_slice(&data);
         if chunk["done"] == true {
@@ -174,6 +187,7 @@ fn layouts_strip_ephemeral_fields_and_keep_width_profiles_separate() {
     );
     let persisted = store.get_json(path);
     assert_eq!(persisted["layout"], store.get("layouts.wide").unwrap());
+    assert_eq!(persisted["layout"]["fileOrder"], json!(["second", "first"]));
     assert_eq!(store.get_json("/layouts/compact")["layout"], Value::Null);
     for key in [
         "sessionId",
@@ -187,7 +201,6 @@ fn layouts_strip_ephemeral_fields_and_keep_width_profiles_separate() {
     assert_eq!(
         store.send("PUT", "/layouts/full", layout_input()),
         Err(nexus_plugin::INVALID)
-    assert_eq!(persisted["layout"]["fileOrder"], json!(["second", "first"]));
     );
     assert_eq!(
         store.send("GET", path, json!({"x":1})),
@@ -207,6 +220,10 @@ fn layout_tree_validates_identity_active_views_and_depth() {
     for (pointer, invalid) in [
         ("/version", json!(3)),
         ("/locked", Value::Null),
+        ("/fileOrder", json!(["a", "a"])),
+        ("/fileOrder", json!(["a/b"])),
+        ("/fileOrder", json!(["a".repeat(65)])),
+        ("/fileOrder", json!([false])),
         ("/tools", json!({"other":false})),
         ("/scales/terminal", json!(7)),
         ("/scales/status", json!(1.61)),
@@ -220,10 +237,6 @@ fn layout_tree_validates_identity_active_views_and_depth() {
         (
             "/dock/grid/root/data/0/data/views",
             json!(["files", "files", "terminal"]),
-        ("/fileOrder", json!(["a", "a"])),
-        ("/fileOrder", json!(["a/b"])),
-        ("/fileOrder", json!(["a".repeat(65)])),
-        ("/fileOrder", json!([false])),
         ),
         ("/dock/grid/root/data/0/data/views", json!(["files"])),
         ("/dock/grid/root/data/0/data/activeView", json!("commands")),
@@ -377,7 +390,7 @@ fn large_snapshot_reservation_staging_and_corrupt_storage() {
     assert_eq!(post(&store), Err(STORAGE));
     assert!(store.entries.borrow().is_empty());
     let unused_id = store.ids.borrow().last().unwrap().clone();
-    assert!(streams::event(json!({"event":"read","id":unused_id})).is_err());
+    assert!(streams::event(&Store::default(), json!({"event":"read","id":unused_id})).is_err());
     store.fail = "";
     let res = post(&store).unwrap();
     assert_eq!(res["status"], 201);
@@ -405,9 +418,7 @@ fn image_upload_and_download_preserve_existing_streams_across_replacement() {
     let upload = |s: &Store, version: &str| {
         s.call(json!({"method":"PUT","path":"/appearance/image","upload":"image-upload","headers":{"if-match":version}}))
     };
-    let inline = |s: &Store| {
-        s.call(json!({"method":"PUT","path":"/appearance/image","data":STANDARD.encode("GIF89a1234"),"headers":{"if-match":"1"}}))
-    };
+    let replace_image = |s: &Store| s.put_image(1, b"GIF89a1234");
     *store.upload.borrow_mut() = VecDeque::from(b"not an image".to_vec());
     assert_eq!(
         upload(&store, "0"),
@@ -428,14 +439,14 @@ fn image_upload_and_download_preserve_existing_streams_across_replacement() {
     assert_eq!(first["headers"]["content-length"], raw.len().to_string());
     for key in ["background.false.0", "appearance"] {
         store.fail = key;
-        assert_eq!(inline(&store), Err(STORAGE));
+        assert_eq!(replace_image(&store), Err(STORAGE));
         assert_eq!(
             download(&store.send("GET", &path, Value::Null).unwrap()),
             raw
         );
     }
     store.fail = "";
-    let replacement = inline(&store).unwrap();
+    let replacement = replace_image(&store).unwrap();
     assert_eq!(download(&first), raw);
     assert_eq!(store.send("GET", &path, Value::Null), Err(MISSING));
     let path = format!(
@@ -443,8 +454,16 @@ fn image_upload_and_download_preserve_existing_streams_across_replacement() {
         replacement["body"]["image"]["id"].as_str().unwrap()
     );
     let stream = store.send("GET", &path, Value::Null).unwrap();
-    streams::event(json!({"event":"close","id":stream["stream"]})).unwrap();
-    assert!(streams::event(json!({"event":"read","id":stream["stream"]})).is_err());
+    streams::event(
+        &Store::default(),
+        json!({"event":"close","id":stream["stream"]}),
+    )
+    .unwrap();
+    assert!(streams::event(
+        &Store::default(),
+        json!({"event":"read","id":stream["stream"]})
+    )
+    .is_err());
     assert_eq!(
         store.delete("/appearance/image", "2").unwrap()["body"]["image"],
         Value::Null
@@ -586,7 +605,7 @@ fn short_settings_rewrite_reclaims_unused_document_tail_and_keeps_image() {
     );
     assert!(store.get("appearance.false.3").unwrap().is_string());
     let id = store.ids.borrow().last().unwrap().clone();
-    assert!(streams::event(json!({"event":"read","id":id})).is_err());
+    assert!(streams::event(&Store::default(), json!({"event":"read","id":id})).is_err());
     store.fail = "";
     let response = store
         .send(

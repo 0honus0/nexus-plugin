@@ -40,6 +40,8 @@
 - 跨模块只依赖公开契约，不读取对方的内部实现或样式。复审时核对功能和状态的归属，发现重复按「修改前确认」处理。
 - 分派子任务和复审时明确这些边界。逐模块记录审查范围、失败和回收路径、成熟库取舍，以及新增同类插件需改动哪些已有模块。修复后复核调用方和回归测试。
 
+- HTTP 收发使用公开 SDK。并发额度、分片与提交策略归调用方，异步任务禁止保存当前 SDK 回调，见 [P15](docs/decisions/15-http-streams.md)。
+
 ### 插件独立性
 
 - 插件通过清单和公开 SDK 接入。业务字段、协议、校验、私有样式和提示留在所属插件。内部插件互信，普通 API 不附加调用方白名单。私有存储与密钥只能由所属插件直接读写，见 [P06](docs/decisions/06-remote-access.md)。新增同类普通插件应无需修改本体或其他插件的实现。
@@ -76,9 +78,9 @@ Vue 组合函数可组合响应式状态、侦听和作用域清理。生成普�
 
 - 在 `activate` 期间登记贡献，通过 `ctx.self.readiness.set` 明确报告就绪或待配置。无窗口的扩展也遵守同一约定。多个应用提供配置时标明目标 `applicationId`。
 - 通过 `ctx.self.status` 读取自身综合状态，使用 `nexus-terminal/browser` 导出的 `PluginStatus` 枚举。禁止复制枚举、单独缓存或从后端进程状态、窗口和入口反推综合状态。业务任务进度由所属插件维护。
+- 大型卡片列表使用公共界面的 [UiVirtualGrid](plugins/ui/README.md#虚拟网格)，业务数据、筛选和操作由调用方管理，见 [P14](docs/decisions/14-virtual-grid.md)。
 - 普通单选使用本体 `UiSelect`。需要可输入选择、多选或自定义选项操作时，优先使用公共界面插件的 [UiCombobox](plugins/ui/README.md#组合框)。业务数据、校验和持久化由调用方管理，见 [P02](docs/decisions/02-ui.md)。
 - 从浏览器 SDK 获取宿主能力。通过 `ctx.provide` 和 `ctx.use` 交付跨插件服务，测试提供方缺席、撤销、重连和迟到回调。
-- 大型卡片列表使用公共界面的 [UiVirtualGrid](plugins/ui/README.md#虚拟网格)，业务数据、筛选和操作由调用方管理，见 [P14](docs/decisions/14-virtual-grid.md)。
 - 窗口默认跟随主题和壁纸，通过公开的 `pageBackground` 按需覆盖。磁贴的专用配色和风格映射在插件内维护。复用本体按钮及其变体，通用能力缺失时按修改前确认规则评估。
 
 ## 界面规范

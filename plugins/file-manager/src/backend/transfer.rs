@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
 };
 
-const UPLOAD_INTERRUPTED: Problem = Problem(400, "WORKSPACE_UPLOAD_INTERRUPTED");
+pub(super) const UPLOAD_INTERRUPTED: Problem = Problem(400, "WORKSPACE_UPLOAD_INTERRUPTED");
 const SAME: Problem = Problem(409, "WORKSPACE_TRANSFER_SAME_PATH");
 const NO_TASK: Problem = Problem(404, "WORKSPACE_TRANSFER_NOT_FOUND");
 const UNSUPPORTED: Problem = Problem(400, "WORKSPACE_FILE_KIND_UNSUPPORTED");
@@ -292,11 +292,15 @@ impl State {
             }
             None => Ok(()),
         };
-        self.downloads.retain(|_, d| {
+        self.discard_upload(host, id);
+        self.bodies.retain(|body| {
+            let crate::stream::Body::Download(d) = body else {
+                return true;
+            };
             if d.task.as_deref() != Some(id) {
                 return true;
             }
-            d.close_listings(host);
+            d.close_sources(host);
             false
         });
         match result {

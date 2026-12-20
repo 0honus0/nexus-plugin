@@ -12,7 +12,12 @@ use uuid::Uuid;
 
 export_plugin!(
     "@nexus-terminal/credentials",
-    &["http.handle", "rpc.handle", "stream.handle", "plugin.stop"],
+    &[
+        "http.handle",
+        "rpc.handle",
+        nexus_plugin::http::RESPONSE_BODY,
+        "plugin.stop"
+    ],
     dispatch,
     reset = reset
 );
@@ -44,7 +49,9 @@ struct Rpc {
 
 fn dispatch(host: &dyn Host, event: &str, input: Value) -> Result<Value, Problem> {
     match event {
-        "stream.handle" => nexus_document_client::streams::event(input).map_err(|_| FAILED),
+        nexus_plugin::http::RESPONSE_BODY => {
+            nexus_document_client::streams::event(host, input).map_err(|_| FAILED)
+        }
         "plugin.stop" => reset().then(|| json!({})).ok_or(FAILED),
         "http.handle" => http(host, serde_json::from_value(input).map_err(|_| INVALID)?),
         "rpc.handle" => {
@@ -77,7 +84,7 @@ fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
     {
         return Err(INVALID);
     }
-    if !req.data.is_empty() || !req.upload.is_empty() {
+    if !req.upload.is_empty() {
         return Err(Problem(415, "HTTP_UNSUPPORTED_MEDIA_TYPE"));
     }
     if matches!(req.method.as_str(), "GET" | "DELETE")

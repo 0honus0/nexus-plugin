@@ -15,7 +15,7 @@ export_plugin!(
     &[
         "http.handle",
         "rpc.handle",
-        "stream.handle",
+        nexus_plugin::http::RESPONSE_BODY,
         "plugin.tick",
         "plugin.stop"
     ],
@@ -50,7 +50,7 @@ struct Rpc {
 
 fn dispatch(host: &dyn Host, event: &str, input: Value) -> Result<Value, Problem> {
     match event {
-        "stream.handle" => streams::event(input).map_err(|_| FAILED),
+        nexus_plugin::http::RESPONSE_BODY => streams::event(host, input).map_err(|_| FAILED),
         "plugin.tick" => {
             storage::tick(host)?;
             Ok(json!({}))
@@ -77,7 +77,7 @@ fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
     {
         return Err(INVALID);
     }
-    if !req.data.is_empty() || !req.upload.is_empty() {
+    if !req.upload.is_empty() {
         return Err(Problem(415, "HTTP_UNSUPPORTED_MEDIA_TYPE"));
     }
     if !req.query.is_empty()

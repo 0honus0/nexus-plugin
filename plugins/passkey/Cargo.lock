@@ -16,12 +16,6 @@ checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
 
 [[package]]
 name = "base64"
-version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
-
-[[package]]
-name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
@@ -518,7 +512,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 name = "nexus-passkey"
 version = "0.0.1"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "ciborium",
  "getrandom",
  "nexus-plugin",
@@ -535,7 +529,6 @@ dependencies = [
 name = "nexus-plugin"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
  "serde",
  "serde_json",
 ]
@@ -602,7 +595,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c67338828ab6a95717cb36320dc3b0ed69165ba09c2e466308aefd40bce13b26"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "const-oid",
  "ed25519-dalek",
  "p256",

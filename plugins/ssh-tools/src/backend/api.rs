@@ -13,6 +13,7 @@ pub(super) struct Operation {
     target: Option<String>,
     kind: &'static str,
     job: String,
+    write_offset: Option<u64>,
 }
 
 pub(super) fn capabilities() -> Value {
@@ -90,6 +91,37 @@ impl Service {
         };
         args.insert("handle".into(), json!(session.handle));
         match method {
+            "file.stage.write" => {
+                let id = host.sdk().uuid()?;
+                let path = nonempty(&input["path"]).ok_or(BAD)?.to_owned();
+                let offset = input["offset"].as_u64().ok_or(BAD)?;
+                let result = self.run(host, "sftp.stage.write", input)?;
+                if result.0 != 202 {
+                    return Ok(result);
+                }
+                self.operations.insert(
+                    id.clone(),
+                    Operation {
+                        owner: sid.into(),
+                        kind: "write",
+                        target: None,
+                        job: path,
+                        write_offset: Some(offset),
+                    },
+                );
+                Ok((202, json!({"kind":"pending","operationId":id})))
+            }
+            "file.stage.close" => {
+                let path = nonempty(&input["path"]).ok_or(BAD)?.to_owned();
+                let result = self.run(host, "sftp.stage.close", input)?;
+                if matches!(result.0, 200 | 404) {
+                    self.operations.retain(|_, op| {
+                        !(op.owner == sid && op.write_offset.is_some() && op.job == path)
+                    });
+                }
+                Ok(result)
+            }
+            "file.stage.poll" | "file.stage.cancel" => Err(BAD),
             "session.state" => {
                 let (status, mut body) = self.run(host, "ssh.state", input)?;
                 if status == 200 {
@@ -187,6 +219,7 @@ impl Service {
                     owner: sid.into(),
                     kind: "status",
                     job: String::new(),
+                    write_offset: None,
                     target: None,
                 });
             return Ok((202, json!({"kind":"pending","operationId":id})));
@@ -236,6 +269,7 @@ impl Service {
                 target,
                 kind,
                 job,
+                write_offset: None,
             },
         );
         body.as_object_mut().ok_or(INTERNAL)?.remove("id");
@@ -268,6 +302,27 @@ impl Service {
         let session = self.dials.sessions.get(&op.owner).ok_or(INTERNAL)?;
         args.insert("handle".into(), json!(session.handle));
         let close = method == "operation.close";
+        if let Some(offset) = op.write_offset {
+            if args.len() != 1 || sid.is_none() {
+                return Err(BAD);
+            }
+            args.insert("path".into(), json!(op.job));
+            args.insert("offset".into(), json!(offset));
+            let method = if close {
+                "sftp.stage.cancel"
+            } else {
+                "sftp.stage.poll"
+            };
+            let result = self.run(host, method, input)?;
+            if result.0 == 202 {
+                return Ok((
+                    202,
+                    json!({"kind":"pending","operationId":id,"written":result.1["written"]}),
+                ));
+            }
+            self.operations.remove(id);
+            return Ok(result);
+        }
         if op.kind == "status" {
             let owner = op.owner.clone();
             return self.sample(host, &owner, close, input);

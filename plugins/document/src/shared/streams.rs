@@ -1,11 +1,11 @@
 //! Keep only public metadata snapshots. The host closes each HTTP download
 //! on cancellation and enforces its own idle timeout.
-use base64::{engine::general_purpose::STANDARD, Engine};
+use nexus_plugin::http::{Bodies, BodyEvent, Part};
 use nexus_plugin::INTERNAL as FAILED;
 use nexus_plugin::{Host, Problem};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+
 use std::sync::{LazyLock, Mutex, TryLockError};
 
 #[derive(serde::Deserialize)]
@@ -20,7 +20,7 @@ struct Stream {
     chunk: usize,
 }
 
-static STREAMS: LazyLock<Mutex<HashMap<String, Stream>>> = LazyLock::new(Default::default);
+static STREAMS: LazyLock<Mutex<Bodies<Stream>>> = LazyLock::new(Default::default);
 
 pub fn reply(host: &dyn Host, list: &impl Serialize) -> Result<Value, Problem> {
     let bytes = serde_json::to_vec(list).map_err(|_| FAILED)?;
@@ -38,7 +38,7 @@ pub fn reply(host: &dyn Host, list: &impl Serialize) -> Result<Value, Problem> {
     if !(1..=1 << 20).contains(&chunk) {
         return Err(FAILED);
     }
-    // The SDK serializes dispatch. Do not hold the registry across host calls.
+    // The SDK serializes dispatch. Release the registry before the budget RPC.
     let retained = STREAMS
         .lock()
         .map_err(|_| FAILED)?
@@ -48,45 +48,32 @@ pub fn reply(host: &dyn Host, list: &impl Serialize) -> Result<Value, Problem> {
     if retained > 0 {
         plan(retained)?;
     }
-    let id = host.uuid().map_err(|_| FAILED)?;
     let mut streams = STREAMS.lock().map_err(|_| FAILED)?;
-    if id.is_empty() || streams.contains_key(&id) {
-        return Err(FAILED);
-    }
-    streams.insert(
-        id.clone(),
+    streams.stream(
+        host,
+        200,
+        json!({"content-type":"application/json","cache-control":"no-store"}),
         Stream {
             data: bytes.into_boxed_slice(),
             offset: 0,
             chunk,
         },
-    );
-    Ok(
-        json!({"status":200,"headers":{"content-type":"application/json","cache-control":"no-store"},"stream":id}),
     )
 }
 
-pub fn event(input: Value) -> Result<Value, Problem> {
-    let id = input["id"].as_str().ok_or(FAILED)?;
-    let mut streams = STREAMS.lock().map_err(|_| FAILED)?;
-    match input["event"].as_str() {
-        Some("close") => {
-            streams.remove(id);
-            Ok(json!({"done":true}))
-        }
-        Some("read") => {
-            let s = streams.get_mut(id).ok_or(FAILED)?;
-            let end = (s.offset + s.chunk).min(s.data.len());
-            let data = STANDARD.encode(&s.data[s.offset..end]);
-            s.offset = end;
-            let done = end == s.data.len();
-            if done {
-                streams.remove(id);
+pub fn event(host: &dyn Host, input: Value) -> Result<Value, Problem> {
+    STREAMS
+        .lock()
+        .map_err(|_| FAILED)?
+        .handle(host, input, |s, event| {
+            if event == BodyEvent::Close {
+                return Ok(Part::new(&[], true));
             }
-            Ok(json!({"data":data,"done":done}))
-        }
-        _ => Err(FAILED),
-    }
+            let end = (s.offset + s.chunk).min(s.data.len());
+            let part = Part::new(&s.data[s.offset..end], end == s.data.len());
+            s.offset = end;
+            Ok(part)
+        })
 }
 
 /// Called after dispatch has drained. A busy or poisoned registry cannot
@@ -97,37 +84,61 @@ pub fn reset() -> bool {
         Err(TryLockError::Poisoned(err)) => err.into_inner(),
         Err(TryLockError::WouldBlock) => return false,
     };
-    *streams = HashMap::new();
+    *streams = Bodies::default();
     !STREAMS.is_poisoned()
 }
 
 #[test]
 fn reset_requires_exclusive_access_and_releases_the_registry() {
     let mut streams = STREAMS.lock().unwrap();
-    streams.insert(
-        "old".into(),
-        Stream {
-            data: Box::new([1, 2]),
-            offset: 1,
-            chunk: 1,
-        },
-    );
+    struct TestHost;
+    impl Host for TestHost {
+        fn invoke(&self, _: &std::ffi::CStr, _: Value) -> Result<Value, Problem> {
+            Ok(json!({"id":"old"}))
+        }
+    }
+    let pending = streams.reserve(&TestHost).unwrap();
+    streams
+        .respond(
+            pending,
+            json!({"status":200}),
+            Stream {
+                data: Box::new([1, 2]),
+                offset: 1,
+                chunk: 1,
+            },
+        )
+        .unwrap();
     assert!(!reset());
     drop(streams);
 
     assert!(reset());
     assert!(reset());
-    assert_eq!(event(json!({"id":"old","event":"read"})), Err(FAILED));
-    assert_eq!(STREAMS.lock().unwrap().capacity(), 0);
+    assert_eq!(
+        event(&TestHost, json!({"id":"old","event":"read"})),
+        Err(FAILED)
+    );
+    assert_eq!(STREAMS.lock().unwrap().values().len(), 0);
 
     // Even when a callback panics, the retired library must release its snapshots.
     let _ = std::panic::catch_unwind(|| {
         let mut streams = STREAMS.lock().unwrap();
-        streams.reserve(16);
+        let pending = streams.reserve(&TestHost).unwrap();
+        streams
+            .respond(
+                pending,
+                json!({"status":200}),
+                Stream {
+                    data: Box::new([1]),
+                    offset: 0,
+                    chunk: 1,
+                },
+            )
+            .unwrap();
         panic!("stream callback failed");
     });
     assert!(!reset());
     assert!(STREAMS.is_poisoned());
     STREAMS.clear_poison();
-    assert_eq!(STREAMS.lock().unwrap().capacity(), 0);
+    assert_eq!(STREAMS.lock().unwrap().values().len(), 0);
 }

@@ -10,7 +10,7 @@ path = "src/backend/lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-nexus-plugin = { path = "../../../host/sdk/rust" }
+nexus-plugin = { path = "../../../host/sdk/rust", features = ["tokio"] }
 base64 = "0.22"
 russh = { version = "0.66.1", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-encryption", "key-rsa"] }
 russh-sftp = "4.0.0"
@@ -26,7 +26,8 @@ uuid = { version = "1", default-features = false }
 tokio-socks = "0.5"
 
 [profile.release]
-opt-level = "z"
+# The SFTP hot path benefits from vectorized buffer initialization.
+opt-level = 3
 lto = true
 strip = "symbols"
 codegen-units = 1

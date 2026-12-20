@@ -263,7 +263,7 @@ impl<C: SyncHttpClient> Service<C> {
         if req.session.is_empty() {
             return Err(Problem(401, "AUTH_REQUIRED"));
         }
-        if !req.data.is_empty() || !req.upload.is_empty() {
+        if !req.upload.is_empty() {
             return Err(INVALID);
         }
         let current = read(host)?;

@@ -57,7 +57,6 @@ fn dispatch(host: &dyn Host, method: &str, input: Value) -> ResultValue {
 impl Ceremonies {
     fn http(&mut self, host: &dyn Host, mut req: Request) -> ResultValue {
         if !req.query.is_empty()
-            || !req.data.is_empty()
             || !req.upload.is_empty()
             || req.method.is_empty()
             || req.path.is_empty()

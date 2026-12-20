@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { HttpProblemSchema, PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
+import type { PluginContextApi } from 'nexus-terminal/browser';
 import { terminalErrorCode } from './workspace-error.js';
 
 function isHttpRequestCanceled(cause: unknown): boolean {
@@ -43,13 +43,7 @@ export class WorkspaceClient {
 
 	async binary(path: string, options: RequestInit): Promise<Response> {
 		const signal = options.signal ? AbortSignal.any([this.signal, options.signal]) : this.signal;
-		const response = await this.ctx.app.http.request(path, { ...options, signal });
-		if (!response.ok) {
-			const problem = HttpProblemSchema.safeParse(await response.json().catch(() => undefined));
-			signal.throwIfAborted();
-			throw new PluginHttpError(response.status, problem.data?.code ?? 'WORKSPACE_OPERATION_FAILED');
-		}
-		return response;
+		return this.ctx.app.http.stream(path, { ...options, signal });
 	}
 
 	readonly report = (cause: unknown) => {

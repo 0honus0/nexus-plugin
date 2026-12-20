@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     remote::{dial, Cursor, Open, Session},
-    stream::Download,
+    stream::Body,
     transfer::Task,
     tree::Ticket,
 };
@@ -78,8 +78,9 @@ pub struct State {
     pub sessions: HashMap<String, Session>,
     // HTTP clients can disappear before receiving or closing a page.
     pub listings: HashMap<String, (String, u64)>,
-    pub downloads: HashMap<String, Download>,
-    pub json_streams: HashMap<String, stream::ChunkStream>,
+    pub bodies: nexus_plugin::http::Bodies<Body>,
+    pub(super) uploads: HashMap<String, uploads::Upload>,
+    pub(super) writes: HashMap<String, uploads::Write>,
     pub tickets: HashMap<String, Ticket>,
     pub tasks: VecDeque<Task>,
     pub(super) job_search_end: usize,
@@ -95,8 +96,9 @@ pub fn dispatch(host: &dyn Host, method: &str, input: Value) -> ResultValue {
     let state = slot.get_or_insert_with(State::default);
     match method {
         "http.handle" => state.http(host, serde_json::from_value(input).map_err(|_| INVALID)?),
+        "request.resume" => state.resume_upload(host, input),
         "ws.handle" => state.ws(host, input),
-        "stream.handle" => state.stream(host, input),
+        nexus_plugin::http::RESPONSE_BODY => state.stream(host, input),
         "plugin.tick" => {
             state.tick(host);
             Ok(json!({}))
@@ -134,6 +136,7 @@ impl State {
 
     pub fn tick(&mut self, host: &dyn Host) {
         let time = now();
+        self.expire_uploads(host, time);
         self.tickets.retain(|_, t| t.expires > time);
         self.listings.retain(|cursor, (sid, expires)| {
             if *expires > time {
@@ -144,20 +147,24 @@ impl State {
             }
             false
         });
-        self.json_streams.retain(|_, s| s.expires > time);
+
         for (sid, path) in std::mem::take(&mut self.deferred) {
             if let Some(s) = self.sessions.get(&sid) {
                 self.cleanup_unconfirmed |= s.close_stage(host, &path).is_err();
             }
         }
-        let expired = self
-            .downloads
-            .iter()
-            .filter(|(_, d)| d.expires <= time)
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
+        let mut expired = Vec::new();
+        self.bodies.retain(|body| match body {
+            Body::Json(s) => s.expires > time,
+            Body::Download(d) if d.expires <= time => {
+                d.close_sources(host);
+                expired.extend(d.task.take());
+                false
+            }
+            _ => true,
+        });
         for id in expired {
-            let _ = self.stream(host, json!({"event":"close","id":id}));
+            self.finish(&id, "canceled", None);
         }
         let check = time >= self.check_at;
         if check {
@@ -269,7 +276,8 @@ impl State {
             }
             self.tickets.retain(|_, t| t.session_id != id);
             self.listings.retain(|_, (sid, _)| sid != id);
-            self.downloads.retain(|_, d| d.session.id != id);
+            self.bodies
+                .retain(|body| !matches!(body,Body::Download(d) if d.session.id==id));
             self.cleanup_unconfirmed |= !session.close(host);
         }
     }
@@ -340,6 +348,13 @@ impl State {
                 match (method, tail) {
                     ("GET" | "DELETE", ["directory"]) => self.directory(host, &session, &req),
                     ("GET" | "HEAD", ["file"]) => self.download(host, &session, &req),
+                    ("POST", ["uploads"]) => self.upload(host, &session, &req, None),
+                    ("PUT", ["uploads", task, "parts", index]) => {
+                        self.upload_part(host, &session, task, index, &req)
+                    }
+                    ("POST", ["uploads", task, "complete"]) => {
+                        self.complete_upload(host, &session, task)
+                    }
                     ("PUT", ["file"]) => self.upload(host, &session, &req, None),
                     ("GET", ["text"]) => self.read_text(host, &session, &req),
                     ("PUT", ["text"]) => {
@@ -614,7 +629,18 @@ mod tests {
         .unwrap();
         ready.recv().unwrap();
         let mut state = State::default();
-        state.json_streams.insert("blocked".into(), worker);
+        let pending = state
+            .bodies
+            .reserve(&crate::integration::Fixture::default())
+            .unwrap();
+        state
+            .bodies
+            .respond(
+                pending,
+                json!({"status":200}),
+                crate::stream::Body::Json(worker),
+            )
+            .unwrap();
         let slot = Mutex::new(Some(state));
         assert!(std::panic::catch_unwind(|| {
             let _guard = slot.lock().unwrap();

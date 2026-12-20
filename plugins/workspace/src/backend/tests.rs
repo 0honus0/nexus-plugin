@@ -14,6 +14,7 @@ const HANDLE: &str = "fixture-private";
 
 #[derive(Default)]
 struct Local {
+    pushed: std::cell::RefCell<Vec<u8>>,
     output: RefCell<Vec<u8>>,
     input: RefCell<String>,
     closed: Cell<usize>,
@@ -31,6 +32,15 @@ struct Local {
 }
 
 impl Host for Local {
+    fn binary(
+        &self,
+        method: &std::ffi::CStr,
+        input: &[u8],
+    ) -> Result<Vec<u8>, nexus_plugin::Problem> {
+        assert_eq!(method, c"stream.push");
+        self.pushed.replace(input.to_vec());
+        Ok(vec![])
+    }
     fn uuid(&self) -> Result<String, Problem> {
         static ID: AtomicU64 = AtomicU64::new(1);
         Ok(format!(
@@ -245,9 +255,10 @@ fn poll(r: &mut Registry, h: &Local, ws: &str) -> Value {
 }
 
 fn capture(reply: Value) -> Vec<u8> {
-    let response = streams::event(json!({"id":reply["stream"],"event":"read"})).unwrap();
+    let h = Local::default();
+    let response = streams::event(&h, json!({"id":reply["stream"],"event":"read"})).unwrap();
     assert_eq!(response["done"], true);
-    STANDARD.decode(string(&response["data"])).unwrap()
+    h.pushed.take()
 }
 
 #[test]
@@ -589,8 +600,8 @@ fn large_export_holds_immutable_chunks_while_live_output_rolls() {
     assert!(history.replay().ends_with("late"));
     let mut total = 0;
     loop {
-        let part = streams::event(json!({"event":"read","id":id})).unwrap();
-        let data = STANDARD.decode(string(&part["data"])).unwrap();
+        let part = streams::event(&h, json!({"event":"read","id":id})).unwrap();
+        let data = h.pushed.take();
         assert_eq!(data, &block.as_bytes()[..data.len()]);
         total += data.len();
         if part["done"] == true {
@@ -598,7 +609,7 @@ fn large_export_holds_immutable_chunks_while_live_output_rolls() {
         }
     }
     assert_eq!(total, 100 << 20);
-    assert!(streams::event(json!({"event":"read","id":id})).is_err());
+    assert!(streams::event(&h, json!({"event":"read","id":id})).is_err());
 }
 
 #[test]

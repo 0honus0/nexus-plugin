@@ -9,11 +9,7 @@ pub(super) fn http(host: &dyn Host, mut req: Request) -> Reply {
     {
         return Err(NOT_FOUND);
     }
-    if !matches!(profile, "compact" | "wide")
-        || !req.query.is_empty()
-        || !req.upload.is_empty()
-        || !req.data.is_empty()
-    {
+    if !matches!(profile, "compact" | "wide") || !req.query.is_empty() || !req.upload.is_empty() {
         return Err(INVALID);
     }
     let key = format!("layouts.{profile}");

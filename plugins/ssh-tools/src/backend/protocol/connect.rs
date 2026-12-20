@@ -294,6 +294,39 @@ impl Provider {
     }
 }
 
+fn hardware_gcm() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("aes") && std::is_x86_feature_detected!("pclmulqdq")
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        std::arch::is_aarch64_feature_detected!("aes")
+            && std::arch::is_aarch64_feature_detected!("pmull")
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        false
+    }
+}
+
+fn client_config(accelerated: bool) -> client::Config {
+    // Allow a large SFTP response to overlap the next window update.
+    let mut config = client::Config {
+        window_size: 4 << 20,
+        ..client::Config::default()
+    };
+    let ciphers = &mut config.preferred.cipher;
+    // Only reorder the library's leading AEAD pair. Preserve its allowed set
+    // and defer to any future change in its default policy.
+    if accelerated
+        && ciphers.starts_with(&[russh::cipher::CHACHA20_POLY1305, russh::cipher::AES_256_GCM])
+    {
+        ciphers.to_mut().swap(0, 1);
+    }
+    config
+}
+
 async fn establish(o: Options, jump: Option<Arc<Client>>) -> Result<Outcome, Problem> {
     let (o, key) = if o.private_key.is_empty() {
         (o, None)
@@ -318,7 +351,7 @@ async fn establish(o: Options, jump: Option<Arc<Client>>) -> Result<Outcome, Pro
         let wire = transport::dial(jump.as_deref(), name, o.port, o.proxy.as_ref(), abort).await?;
         let latency_ms = start.elapsed().as_millis() as u64;
         let mut client =
-            client::connect_stream(Arc::new(client::Config::default()), wire, verifier)
+            client::connect_stream(Arc::new(client_config(hardware_gcm())), wire, verifier)
                 .await
                 .map_err(failure)?;
         let auth = if let Some(key) = key {
@@ -403,4 +436,14 @@ fn encrypted_pem_verification_and_single_block() {
             parse(json!({"privateKey":format!("{pem}\n{pem}"),"passphrase":"fixture"})).is_err()
         );
     }
+}
+
+#[test]
+fn accelerated_ssh_keeps_the_default_cipher_set() {
+    let defaults = client::Config::default().preferred.cipher;
+    assert_eq!(client_config(false).preferred.cipher, defaults);
+    let mut accelerated = client_config(true).preferred.cipher;
+    assert_eq!(accelerated[0], russh::cipher::AES_256_GCM);
+    accelerated.to_mut().swap(0, 1);
+    assert_eq!(accelerated, defaults);
 }

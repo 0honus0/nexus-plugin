@@ -43,14 +43,15 @@
 
 ## 能力分组
 
-| 提供者   | 公开方法                                                                                | 语义                                                                                        |
-| -------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| SSH 工具 | `connection.test`                                                                       | 与建连共用拨号及信任流程。结束即释放连接，无须打开终端窗口。                                |
-| SSH 工具 | `status.read`                                                                           | 按会话取得结构化状态。终端周期采样和 Agent 单次读取使用同一接口。                           |
-| SSH 工具 | `shell.open`、`shell.input`、`shell.poll`、`shell.resize`、`shell.close`                | 有状态 PTY。输出含终端控制序列，不能用提示符推断命令退出码。                                |
-| SSH 工具 | `file.list`、`file.stat`、`file.read`、`file.write`、`file.rename`、`file.remove`       | 面向文件操作，内部使用 SFTP。列表分页，内容分块。写入指定覆盖条件，保留暂存和原子提交语义。 |
-| SSH 工具 | `transfer.start`、`archive.start`                                                       | 传输和归档共用任务查询与关闭。直传资格由工具层依据实际路由判断。                            |
-| 桌面工具 | `capabilities.get`、`session.open`、`session.confirm`、`session.state`、`session.close` | 共用控制接口。每种协议按实际支持情况报告证书、剪贴板、缩放等能力。                          |
+| 提供者   | 公开方法                                                                                             | 语义                                                                                                                       |
+| -------- | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| SSH 工具 | `connection.test`                                                                                    | 与建连共用拨号及信任流程。结束即释放连接，无须打开终端窗口。                                                               |
+| SSH 工具 | `status.read`                                                                                        | 按会话取得结构化状态。终端周期采样和 Agent 单次读取使用同一接口。                                                          |
+| SSH 工具 | `shell.open`、`shell.input`、`shell.poll`、`shell.resize`、`shell.close`                             | 有状态 PTY。输出含终端控制序列，不能用提示符推断命令退出码。                                                               |
+| SSH 工具 | `file.list`、`file.stat`、`file.read`、`file.read.close`、`file.write`、`file.rename`、`file.remove` | 面向文件操作，内部使用 SFTP。列表分页，内容走二进制 RPC，读取游标归会话。写入指定覆盖条件，保留暂存和原子提交语义。        |
+| SSH 工具 | `file.stage.write`                                                                                   | 移交正文流，按 offset 和 length 并行写入所属暂存，使用同一会话的 `operation.poll` 和 `operation.close`。最终结果自动释放。 |
+| SSH 工具 | `transfer.start`、`archive.start`                                                                    | 传输和归档共用任务查询与关闭。直传资格由工具层依据实际路由判断。                                                           |
+| 桌面工具 | `capabilities.get`、`session.open`、`session.confirm`、`session.state`、`session.close`              | 共用控制接口。每种协议按实际支持情况报告证书、剪贴板、缩放等能力。                                                         |
 
 未来若需要 Agent 独立执行非交互任务，再设计有退出码、输出上限和取消语义的执行接口。当前 SSH RPC 只有交互终端和专用任务。桌面画面目前由 IronRDP 或 noVNC 在浏览器中解码。无浏览器时要支持截图或输入，需要有实际执行这些操作的客户端或网关适配器。能力不可用时不向 Agent 宣告。
 

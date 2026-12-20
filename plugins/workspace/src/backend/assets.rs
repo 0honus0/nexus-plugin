@@ -111,8 +111,7 @@ pub(crate) fn http(host: &dyn Host, mut req: Request) -> Reply {
         Some("layouts") => return layout::http(host, req),
         _ => return Err(NOT_FOUND),
     };
-    if ((req.method != "PUT" || req.path != "/appearance/image")
-        && (!req.upload.is_empty() || !req.data.is_empty()))
+    if ((req.method != "PUT" || req.path != "/appearance/image") && !req.upload.is_empty())
         || (req.method != "DELETE" && !req.query.is_empty())
         || (matches!(req.method.as_str(), "DELETE" | "GET") && !empty(&req.body))
     {

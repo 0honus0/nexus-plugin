@@ -1,16 +1,18 @@
 use super::*;
 use crate::text_file::{Save, TextStream};
 use crate::{remote::Session, runtime::State, transfer::Task, tree::Archive};
-use base64::{engine::general_purpose::STANDARD, Engine};
+
+use nexus_plugin::http::{BodyEvent, Part};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     fmt::Write as _,
-    io::{self, BufReader, Cursor, Read, Write},
+    io::{self, Read, Write},
     sync::atomic::{AtomicBool, Ordering},
     sync::mpsc::{sync_channel, Receiver, SyncSender},
     thread::{self, JoinHandle},
 };
 
+const MAX_UPLOAD_PART: u64 = 32 << 20;
 pub const CHUNK: u64 = 256 * 1024;
 
 // A panicked producer permanently disqualifies this image for reuse.
@@ -127,8 +129,7 @@ pub fn json_input(host: &dyn Host, req: &mut Request) -> Result<(), Problem> {
     if !req.body.is_null() {
         return Err(INVALID_FILE);
     }
-    let reader = BufReader::new(Upload::new(host, req)?);
-    req.body = serde_json::from_reader(reader).map_err(|_| INVALID_FILE)?;
+    req.body = req.json(host).map_err(|_| INVALID_FILE)?;
     if !req.body.is_object() {
         return Err(INVALID_FILE);
     }
@@ -165,19 +166,23 @@ impl State {
             .as_object_mut()
             .and_then(|obj| obj.remove("body"))
             .ok_or(FAILED)?;
-        let id = host.uuid()?;
+        let pending = self.bodies.reserve(host)?;
         let stream = ChunkStream::spawn(move |sender| {
             let mut output = Chunks::default();
             output.pipe(sender)?;
             serde_json::to_writer(&mut output, &body).map_err(|_| FAILED)?;
             Ok(output.finish())
         })?;
-        self.json_streams.insert(id.clone(), stream);
-        response["stream"] = json!(id);
+
         response["headers"]["content-type"] = json!("application/json");
         response["headers"]["cache-control"] = json!("no-store");
-        Ok(response)
+        self.bodies.respond(pending, response, Body::Json(stream))
     }
+}
+
+pub enum Body {
+    Json(ChunkStream),
+    Download(Box<Download>),
 }
 
 pub struct Download {
@@ -188,7 +193,12 @@ pub struct Download {
     pub expires: u64,
 }
 impl Download {
-    pub fn close_listings(&self, host: &dyn Host) {
+    pub fn close_sources(&self, host: &dyn Host) {
+        if let Source::File { cursor, .. } = &self.source {
+            let _ = self
+                .session
+                .call(host, "file.read.close", json!({"cursor":cursor}));
+        }
         if let Source::Archive(archive) = &self.source {
             archive.close_listings(host, &self.session);
         }
@@ -197,6 +207,7 @@ impl Download {
 
 pub enum Source {
     File {
+        cursor: String,
         path: String,
         start: u64,
         length: u64,
@@ -265,7 +276,7 @@ impl State {
         if req.method == "HEAD" {
             return Ok(json!({"status":status,"headers":headers}));
         }
-        let id = host.uuid()?;
+        let pending = self.bodies.reserve(host)?;
         let task = if req.query.get("download").is_some_and(|v| v == "true") {
             let mut task = Task::new(host, session, "download", &[p.to_owned()], "")?;
             task.view["totalBytes"] = json!(length);
@@ -276,82 +287,102 @@ impl State {
         } else {
             None
         };
-        self.downloads.insert(
-            id.clone(),
-            Download {
+        self.bodies.respond(
+            pending,
+            json!({"status":status,"headers":headers}),
+            Body::Download(Box::new(Download {
                 session: session.clone(),
                 task,
                 bytes: 0,
                 expires: now() + 120000,
                 source: Source::File {
+                    cursor: host.uuid()?,
                     path: p.into(),
                     start,
                     length,
                 },
-            },
-        );
-        Ok(json!({"status":status,"headers":headers,"stream":id}))
+            })),
+        )
     }
 
     pub fn stream(&mut self, host: &dyn Host, req: Value) -> ResultValue {
-        let id = text(&req["id"])?;
-        if let Some(mut stream) = self.json_streams.remove(id) {
-            if req["event"] == "close" {
-                return Ok(json!({"done":true}));
-            }
-            let (data, done) = stream.next()?;
-            if !done {
+        let mut bodies = std::mem::take(&mut self.bodies);
+        let result = bodies.handle(host, req, |body, event| match body {
+            Body::Json(stream) => {
+                if event == BodyEvent::Close {
+                    return Ok(Part::new(&[], true));
+                }
+                let (data, done) = stream.next()?;
                 stream.expires = now() + 120000;
-                self.json_streams.insert(id.to_owned(), stream);
+                Ok(Part::owned(data, done))
             }
-            return Ok(json!({"data":STANDARD.encode(data),"done":done}));
-        }
-        let Some(mut d) = self.downloads.remove(id) else {
-            return Ok(json!({"done":true,"error":"WORKSPACE_TRANSFER_NOT_FOUND"}));
-        };
-        if req["event"] == "close" {
-            d.close_listings(host);
-            if let Some(task) = d.task {
-                self.finish(&task, "canceled", None);
+            Body::Download(d) => self.download_part(host, d, event),
+        });
+        self.bodies = bodies;
+        result
+    }
+
+    fn download_part(
+        &mut self,
+        host: &dyn Host,
+        d: &mut Download,
+        event: BodyEvent,
+    ) -> Result<Part, Problem> {
+        if event == BodyEvent::Close {
+            d.close_sources(host);
+            if let Some(task) = &d.task {
+                self.finish(task, "canceled", None);
             }
-            return Ok(json!({"done":true}));
+            return Ok(Part::new(&[], true));
         }
+        let local =
+            |(data, done): (Vec<u8>, bool)| (data.len() as u64, done, Part::owned(data, done));
         let result = match &mut d.source {
             Source::File {
                 path,
                 start,
                 length,
+                cursor,
             } => {
                 let remaining = *length - d.bytes;
-                if remaining == 0 {
-                    Ok((Vec::new(), true))
+                let n = remaining.min(CHUNK);
+                if n == 0 {
+                    Ok((0, true, Part::new(&[], true)))
                 } else {
                     d.session
-                        .read(host, path, *start + d.bytes, remaining.min(CHUNK))
-                        .map(|buf| {
-                            let done = buf.len() as u64 == remaining;
-                            (buf, done)
+                        .stream(
+                            host,
+                            "file.read",
+                            json!({"path":path,"offset":*start+d.bytes,"length":n,"cursor":cursor}),
+                            nexus_plugin::Input::Bytes(&[]),
+                            true,
+                        )
+                        .and_then(|(reply, _)| {
+                            if reply["length"] != n {
+                                return Err(SIZE_MISMATCH);
+                            }
+                            Ok((n, n == remaining, Part::forwarded(n == remaining)))
                         })
                 }
             }
-            Source::Archive(archive) => archive.next(host, &d.session),
-            Source::Text(stream) => stream.next(host, &d.session),
+            Source::Archive(archive) => archive.next(host, &d.session).map(local),
+            Source::Text(stream) => stream.next(host, &d.session).map(local),
         };
-        match result.and_then(|(data, done)| {
-            d.bytes = d
-                .bytes
-                .checked_add(data.len() as u64)
-                .ok_or(SIZE_MISMATCH)?;
-            Ok((data, done))
+        match result.and_then(|(n, done, part)| {
+            d.bytes = d.bytes.checked_add(n).ok_or(SIZE_MISMATCH)?;
+            Ok((part, done))
         }) {
             Err(err) => {
-                d.close_listings(host);
-                if let Some(task) = d.task {
-                    self.finish(&task, "failed", Some(&err));
+                d.close_sources(host);
+                if let Some(task) = &d.task {
+                    self.finish(task, "failed", Some(&err));
                 }
                 Err(err)
             }
-            Ok((data, done)) => {
+            Ok((part, done)) => {
+                if done {
+                    d.close_sources(host);
+                }
                 d.expires = now() + 120000;
                 if let Some(id) = &d.task {
                     if let Some(t) = self.tasks.iter_mut().find(|t| t.id() == id) {
@@ -363,10 +394,7 @@ impl State {
                         self.notify(id);
                     }
                 }
-                if !done {
-                    self.downloads.insert(id.into(), d);
-                }
-                Ok(json!({"data":STANDARD.encode(data),"done":done}))
+                Ok(part)
             }
         }
     }
@@ -376,7 +404,7 @@ impl State {
         host: &dyn Host,
         s: &Session,
         req: &Request,
-        mut edit: Option<Save>,
+        edit: Option<Save>,
     ) -> ResultValue {
         let q = &req.query;
         let p = path(q.get("path").ok_or(INVALID_FILE)?)?;
@@ -388,12 +416,35 @@ impl State {
         };
         let declared = req.headers.get("content-length").map(size).transpose()?;
         let requested = q.get("size").map(size).transpose()?;
-        if declared.is_some() && requested.is_some() && declared != requested {
+        let parallel = req.method == "POST";
+        let parts = if parallel {
+            let total = requested.ok_or(INVALID_FILE)?;
+            let part = match q.get("partSize").map(size).transpose()? {
+                None => total.max(1),
+                Some(n @ 65_536..=MAX_UPLOAD_PART) => n,
+                _ => return Err(INVALID_FILE),
+            };
+            if q.get("conflict").is_none_or(|v| v != "prompt")
+                || declared.is_some_and(|n| n != if total <= part { total } else { 0 })
+            {
+                return Err(INVALID_FILE);
+            }
+            Some((total, part))
+        } else if edit.is_none() {
+            let total = requested.or(declared).ok_or(INVALID_FILE)?;
+            Some((total, total.max(1)))
+        } else {
+            None
+        };
+        if !parallel && declared.is_some() && requested.is_some() && declared != requested {
             return Err(SIZE_MISMATCH);
         }
-        let total = declared.or(requested);
+        let total = requested.or(declared);
         if edit.is_none()
             && q.keys().any(|k| {
+                if parallel && k == "partSize" {
+                    return false;
+                }
                 !matches!(
                     k.as_str(),
                     "path" | "size" | "overwrite" | "conflict" | "taskId" | "batchId"
@@ -448,34 +499,32 @@ impl State {
         } else {
             self.enqueue(task)?;
         }
-        let mut stage = Stage {
+        if let Some((total, part)) = parts {
+            let upload = uploads::Upload::new(s, destination, p, overwrite, total, part);
+            return self.start_upload(host, &id, upload, req);
+        }
+        let mut save = edit.ok_or(INVALID_FILE)?;
+        let mut stage = TextStage {
             path: destination,
             attempted: false,
             bytes: 0,
-            overwrite,
         };
-        let result = stage.upload(host, s, p, req, total, edit.as_mut());
+        let result = stage.upload(host, s, p, req, total, &mut save);
         if stage.attempted && result.is_err() {
             self.cleanup_upload(host, s, stage.path);
         }
         match result {
             Ok(bytes) => {
                 if let Some(task) = self.tasks.iter_mut().find(|t| t.id() == id) {
-                    if edit.is_some() {
-                        task.view["totalBytes"] = json!(bytes);
-                    }
+                    task.view["totalBytes"] = json!(bytes);
                     task.progress(bytes, filename(p));
                 }
                 self.finish(&id, "completed", None);
                 self.changed(s);
-                Ok(edit.map_or_else(empty_reply, |save| save.response(bytes)))
+                Ok(save.response(bytes))
             }
             Err(e) => {
-                if prompt && !overwrite && e == EXISTS {
-                    self.finish(&id, "conflict", Some(&e));
-                } else {
-                    self.fail_upload(host, &id, &e);
-                }
+                self.fail_upload(host, &id, &e);
                 Err(e)
             }
         }
@@ -490,14 +539,13 @@ pub fn check_staged(host: &dyn Host, s: &Session, path: &str, expected: u64) -> 
     Ok(attrs)
 }
 
-struct Stage {
+struct TextStage {
     path: String,
     attempted: bool,
     bytes: u64,
-    overwrite: bool,
 }
 
-impl Stage {
+impl TextStage {
     fn upload(
         &mut self,
         host: &dyn Host,
@@ -505,20 +553,10 @@ impl Stage {
         p: &str,
         req: &Request,
         total: Option<u64>,
-        mut edit: Option<&mut Save>,
+        save: &mut Save,
     ) -> Result<u64, Problem> {
-        if !self.overwrite && s.optional(host, p)?.is_some() {
-            return Err(EXISTS);
-        }
-        let mut reader = Upload::new(host, req)?;
-        let mut buf = vec![
-            0;
-            if edit.is_some() {
-                64 * 1024
-            } else {
-                CHUNK as usize
-            }
-        ];
+        let mut reader = req.reader(host).map_err(|_| INVALID_FILE)?;
+        let mut buf = vec![0; 64 * 1024];
         let mut encoded = Vec::new();
         let mut received = 0u64;
         loop {
@@ -530,12 +568,8 @@ impl Stage {
             if total.is_some_and(|n| received > n || count == 0 && received != n) {
                 return Err(SIZE_MISMATCH);
             }
-            let bytes = if let Some(save) = edit.as_deref_mut() {
-                save.encode(&buf[..count], self.bytes, &mut encoded)?;
-                encoded.as_slice()
-            } else {
-                &buf[..count]
-            };
+            save.encode(&buf[..count], self.bytes, &mut encoded)?;
+            let bytes = encoded.as_slice();
             // A codec may buffer an incomplete character without producing
             // output. Only EOF of an empty file requires an empty create.
             if bytes.is_empty() && self.bytes == 0 && count == 0 {
@@ -549,13 +583,11 @@ impl Stage {
             }
         }
         let staged = check_staged(host, s, &self.path, self.bytes)?;
-        if let Some(save) = edit {
-            save.verify(host, s, p, &self.path, &staged)?;
-        }
+        save.verify(host, s, p, &self.path, &staged)?;
         if host.request().cancelled() {
             return Err(FAILED);
         }
-        s.rename(host, &self.path, p, self.overwrite)?;
+        s.rename(host, &self.path, p, true)?;
         Ok(self.bytes)
     }
 
@@ -573,46 +605,6 @@ impl Stage {
         write?;
         self.bytes = next;
         Ok(())
-    }
-}
-
-pub struct Upload<'a> {
-    host: &'a dyn Host,
-    id: &'a str,
-    buffer: Cursor<Vec<u8>>,
-    done: bool,
-}
-
-impl<'a> Upload<'a> {
-    pub fn new(host: &'a dyn Host, req: &'a Request) -> Result<Self, Problem> {
-        if !req.data.is_empty() && !req.upload.is_empty() {
-            return Err(INVALID_FILE);
-        }
-        let bytes = STANDARD.decode(&req.data).map_err(|_| INVALID_FILE)?;
-        Ok(Self {
-            host,
-            id: &req.upload,
-            buffer: Cursor::new(bytes),
-            done: req.upload.is_empty(),
-        })
-    }
-}
-
-impl Read for Upload<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.buffer.position() >= self.buffer.get_ref().len() as u64
-            && !self.done
-            && !buf.is_empty()
-        {
-            let chunk = self
-                .host
-                .upload()
-                .read(self.id)
-                .map_err(|_| io::Error::other("UPLOAD_READ"))?;
-            self.done = chunk.done;
-            self.buffer = Cursor::new(chunk.data);
-        }
-        self.buffer.read(buf)
     }
 }
 
@@ -660,7 +652,7 @@ mod tests {
             let frame = state
                 .stream(&host, json!({"id":response["stream"],"event":"read"}))
                 .unwrap();
-            let chunk = STANDARD.decode(frame["data"].as_str().unwrap()).unwrap();
+            let chunk = host.output.take();
             assert!(chunk.len() <= CHUNK as usize);
             data.extend(chunk);
             if frame["done"] == true {
@@ -668,12 +660,12 @@ mod tests {
             }
         }
         assert_eq!(data, bytes);
-        assert!(state.json_streams.is_empty());
+        assert!(state.bodies.values().len() == 0);
         let response = state.json_response(&host, reply(200, body)).unwrap();
         state
             .stream(&host, json!({"id":response["stream"],"event":"close"}))
             .unwrap();
-        assert!(state.json_streams.is_empty());
+        assert!(state.bodies.values().len() == 0);
     }
 
     #[test]
@@ -690,10 +682,21 @@ mod tests {
         .unwrap();
         ready.recv().unwrap();
         let mut state = State::default();
-        state.json_streams.insert("busy".into(), worker);
+        let pending = state
+            .bodies
+            .reserve(&crate::integration::Fixture::default())
+            .unwrap();
+        state
+            .bodies
+            .respond(
+                pending,
+                json!({"status":200}),
+                crate::stream::Body::Json(worker),
+            )
+            .unwrap();
         assert!(state.stop(&Fixture::default()));
         assert!(joined.try_recv().unwrap());
-        assert!(state.json_streams.is_empty());
+        assert!(state.bodies.values().len() == 0);
     }
 
     #[test]

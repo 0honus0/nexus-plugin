@@ -1,10 +1,11 @@
 use super::*;
-use base64::{engine::general_purpose::STANDARD, Engine};
+
 use std::cell::{Cell, RefCell};
 use std::ffi::CStr;
 
 #[derive(Default)]
 struct Fixture {
+    output: std::cell::RefCell<Vec<u8>>,
     data: RefCell<Object>,
     lose_index_reply: Cell<bool>,
     reject_index: Cell<bool>,
@@ -48,6 +49,15 @@ impl Fixture {
 }
 
 impl Host for Fixture {
+    fn binary(
+        &self,
+        method: &std::ffi::CStr,
+        input: &[u8],
+    ) -> Result<Vec<u8>, nexus_plugin::Problem> {
+        assert_eq!(method, c"stream.push");
+        self.output.replace(input.to_vec());
+        Ok(vec![])
+    }
     fn uuid(&self) -> Result<String, Problem> {
         self.next.set(self.next.get() + 1);
         Ok(format!("aaaaaaaa-1111-4444-8888-{:012}", self.next.get()))
@@ -312,12 +322,12 @@ fn reject_bad_inputs_before_commit() {
         f.request("POST", "", json!([{"credential":1}])),
         Err(INVALID)
     );
-    for field in ["upload", "data"] {
+    {
         assert_eq!(
             dispatch(
                 &f,
                 "http.handle",
-                json!({"method":"POST","path":"/credentials",field:"aWQ="})
+                json!({"method":"POST","path":"/credentials","upload":"body"})
             ),
             Err(Problem(415, "HTTP_UNSUPPORTED_MEDIA_TYPE"))
         );
@@ -471,7 +481,7 @@ fn large_list_across_storage_chunks_and_streams() {
     let mut bytes = vec![];
     loop {
         let res = event(stream, "read").unwrap();
-        let data = STANDARD.decode(res["data"].as_str().unwrap()).unwrap();
+        let data = f.output.take();
         assert!(!data.is_empty() && data.len() <= 256 * 1024);
         bytes.extend(data);
         if res["done"] == true {

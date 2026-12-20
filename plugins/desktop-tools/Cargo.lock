@@ -270,15 +270,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nexus-plugin"
-version = "0.0.1"
-dependencies = [
- "base64",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "nexus-desktop-tools"
 version = "0.0.1"
 dependencies = [
@@ -294,6 +285,14 @@ dependencies = [
  "uuid",
  "x509-cert",
  "yasna 0.5.2",
+]
+
+[[package]]
+name = "nexus-plugin"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

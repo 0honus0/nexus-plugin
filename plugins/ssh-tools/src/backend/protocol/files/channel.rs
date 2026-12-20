@@ -12,6 +12,12 @@ use tokio::{
     time::timeout,
 };
 
+// Keep SFTP v3-sized writes for peers without a limits extension. Increase
+// in-flight requests instead of requiring larger packets from every server.
+const WRITES: usize = 64;
+const PACKET: u32 = 32768;
+pub(super) const MAX_UNCONFIRMED: u64 = WRITES as u64 * PACKET as u64;
+
 pub(in crate::protocol) struct Session {
     _interrupt: oneshot::Sender<()>,
     fs: SftpSession,
@@ -71,11 +77,12 @@ impl Session {
         io: S,
     ) -> FileResult<Self> {
         let (interrupt, stop) = oneshot::channel();
-        // Each RPC opens a range and closes it afterwards. Avoid fetching a
-        // speculative queue of subsequent ranges on every short request.
+        // The client probes once, then pipelines ordered reads on a retained handle.
         let config = Config {
             request_timeout_secs: IDLE.as_secs(),
-            max_concurrent_reads: 1,
+            max_concurrent_reads: 32,
+            max_concurrent_writes: WRITES,
+            max_write_packet_len: PACKET,
             ..Config::default()
         };
         let fs = timeout(

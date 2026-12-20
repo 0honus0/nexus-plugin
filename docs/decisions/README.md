@@ -18,6 +18,7 @@
 | P12  | [文件工具栏按面板宽度换行](12-toolbar-wrap.md)    | 生效                 |
 | P13  | [认证管理按可见行渲染凭据](13-credential-grid.md) | 部分由 P14 替代      |
 | P14  | [卡片列表按可见行渲染](14-virtual-grid.md)        | 生效                 |
+| P15  | [HTTP 正文与并行传输](15-http-streams.md)         | 生效                 |
 
 ## 更新方法
 

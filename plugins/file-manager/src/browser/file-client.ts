@@ -3,10 +3,10 @@ import { FileSessionListSchema } from '../shared/file-session-types.js';
 import { DirectoryPageSchema } from '../shared/workspace-file-http-types.js';
 import { FileEntrySchema, type RemoteDirectory } from '../shared/workspace-file-types';
 import {
-	HttpProblemSchema,
 	PluginHttpError,
 	type PluginBrowserLogInput,
 	type PluginContextApi,
+	type PluginHttpQueueApi,
 } from 'nexus-terminal/browser';
 import { describeFileError } from './file-manager-error.js';
 
@@ -98,15 +98,13 @@ export class FileClient {
 		);
 	}
 
+	queue(concurrency: number): PluginHttpQueueApi {
+		return this.ctx.app.http.queue({ concurrency });
+	}
+
 	async binary(path: string, options: RequestInit): Promise<Response> {
 		const signal = options.signal ? AbortSignal.any([this.signal, options.signal]) : this.signal;
-		const response = await this.ctx.app.http.request(path, { ...options, signal });
-		if (!response.ok) {
-			const problem = HttpProblemSchema.safeParse(await response.json().catch(() => undefined));
-			signal.throwIfAborted();
-			throw new PluginHttpError(response.status, problem.data?.code ?? 'WORKSPACE_OPERATION_FAILED');
-		}
-		return response;
+		return this.ctx.app.http.stream(path, { ...options, signal });
 	}
 
 	readonly report = (cause: unknown, retry?: PluginBrowserLogInput['retry']) => {

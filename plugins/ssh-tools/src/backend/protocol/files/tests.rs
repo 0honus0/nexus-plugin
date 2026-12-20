@@ -58,9 +58,16 @@ async fn shutdown(mut server: Child, session: channel::Session) {
 }
 
 async fn call(fs: &SftpSession, method: &str, args: Value) -> FileResult<Value> {
-    Request::parse_operation(method, args)?
-        .execute(fs, method, &mut HashMap::new())
-        .await
+    let mut args = args;
+    let req = if method == "sftp.write" {
+        let bytes = args.as_object_mut().unwrap().remove("bytes").unwrap();
+        let mut req = Request::parse_operation(method, args)?;
+        req.data = serde_json::from_value(bytes).unwrap();
+        req
+    } else {
+        Request::parse_operation(method, args)?
+    };
+    req.execute(fs, method, &mut HashMap::new()).await
 }
 
 #[tokio::test]
@@ -78,11 +85,11 @@ async fn offsets_permissions_and_atomic_publication() {
     )
     .await
     .unwrap();
-    let encoded = STANDARD.encode(vec![9; CHUNK]);
+    let bytes = vec![9u8; CHUNK];
     let result = call(
         &session,
         "sftp.write",
-        json!({"path":path,"exclusive":true,"data":encoded}),
+        json!({"path":path,"exclusive":true,"bytes":bytes}),
     )
     .await
     .unwrap();
@@ -91,7 +98,7 @@ async fn offsets_permissions_and_atomic_publication() {
         call(
             &session,
             "sftp.write",
-            json!({"path":path,"exclusive":true,"data":""})
+            json!({"path":path,"exclusive":true,"bytes":[]})
         )
         .await,
         Err(EXISTS)
@@ -99,18 +106,29 @@ async fn offsets_permissions_and_atomic_publication() {
     call(
         &session,
         "sftp.write",
-        json!({"path":path,"offset":CHUNK,"data":"YWJj"}),
+        json!({"path":path,"offset":CHUNK,"bytes":b"abc"}),
     )
     .await
     .unwrap();
-    let result = call(
-        &session,
-        "sftp.read",
-        json!({"path":path,"offset":CHUNK,"length":12}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(result, json!({"data":"YWJj","eof":true}));
+    let mut reads = reads::Reads::default();
+    let request = |offset, length| {
+        Request::parse_operation(
+            "sftp.read",
+            json!({"path":path,"offset":offset,"length":length,"cursor":"test"}),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        reads.block(&session, &request(CHUNK, 2)).await.unwrap(),
+        b"ab"
+    );
+    assert_eq!(
+        reads
+            .block(&session, &request(CHUNK + 2, 10))
+            .await
+            .unwrap(),
+        b"c"
+    );
     call(&session, "sftp.chmod", json!({"path":path,"mode":0o640}))
         .await
         .unwrap();
@@ -151,8 +169,8 @@ async fn continuation_requires_an_existing_stage_at_the_exact_offset() {
     };
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("stage");
-    let first = json!({"path":path,"offset":0,"exclusive":true,"data":"YWJj"});
-    let next = json!({"path":path,"offset":3,"exclusive":false,"data":"ZGVm"});
+    let first = json!({"path":path,"offset":0,"exclusive":true,"bytes":b"abc"});
+    let next = json!({"path":path,"offset":3,"exclusive":false,"bytes":b"def"});
     call(&session, "sftp.write", first.clone()).await.unwrap();
     fs::rename(&path, temp.path().join("moved")).unwrap();
     assert_eq!(
@@ -397,11 +415,13 @@ async fn stage_cleanup_requires_exclusive_creation_on_the_same_connection() {
         Request::parse_operation("sftp.stage.close", json!({"handle":"h","path":path})).unwrap()
     };
     let create = || {
-        Request::parse_operation(
+        let mut req = Request::parse_operation(
             "sftp.write",
-            json!({"path":stage,"exclusive":true,"data":"YQ==","stage":true}),
+            json!({"path":stage,"exclusive":true,"stage":true}),
         )
-        .unwrap()
+        .unwrap();
+        req.data = b"a".to_vec();
+        req
     };
     let mut stages = HashMap::new();
     let mut foreign = HashMap::new();
@@ -496,4 +516,88 @@ async fn stage_cleanup_requires_exclusive_creation_on_the_same_connection() {
         .unwrap();
     assert!(!stage.exists());
     shutdown(server, session).await;
+}
+
+#[tokio::test]
+async fn simultaneous_offset_writes_keep_their_ranges_and_close_together() {
+    let Some((server, fs)) = fixture().await else {
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("staged");
+    fs::write(&path, []).unwrap();
+    let name = path.to_str().unwrap();
+    let fs = Arc::new(fs);
+    let mut writes = writes::Writes::default();
+    struct Pipe(RefCell<Option<fs::File>>);
+    impl Host for Pipe {
+        fn invoke(&self, _: &std::ffi::CStr, _: Value) -> FileResult<Value> {
+            unreachable!()
+        }
+        fn take_input(&self, _: &str) -> FileResult<fs::File> {
+            Ok(self.0.take().unwrap())
+        }
+    }
+    let part = |writes: &mut writes::Writes, offset: u64, data: &[u8], complete: bool| {
+        use std::{io::Write, os::fd::OwnedFd};
+        let (r, mut w) = io::pipe().unwrap();
+        w.write_all(&(data.len() as u32).to_le_bytes()).unwrap();
+        w.write_all(data).unwrap();
+        if complete {
+            w.write_all(&[0; 4]).unwrap();
+        }
+        let pipe = Pipe(RefCell::new(Some(OwnedFd::from(r).into())));
+        writes.start(
+            fs.clone(),
+            Request {
+                path: name.into(),
+                offset,
+                ..Default::default()
+            },
+            data.len() as u64,
+            offset == 0,
+            AsyncInput::open(&pipe, "").unwrap(),
+        )
+    };
+    part(&mut writes, 3, b"def", true).unwrap();
+    part(&mut writes, 0, b"abc", true).unwrap();
+    assert_eq!(part(&mut writes, 1, b"xyz", true), Err(INVALID));
+    for offset in [3, 0] {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let (status, reply) = writes.poll(name, offset).await.unwrap();
+                if status == 200 {
+                    assert_eq!(reply["written"], 3);
+                    if offset == 0 {
+                        assert_eq!(
+                            reply["digest"],
+                            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                        );
+                    } else {
+                        assert!(reply.get("digest").is_none());
+                    }
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(fs::read(&path).unwrap(), b"abcdef");
+    assert!(!writes.busy(name));
+    part(&mut writes, 6, b"ghi", false).unwrap();
+    loop {
+        match writes.poll(name, 6).await {
+            Ok((202, _)) => tokio::task::yield_now().await,
+            other => {
+                assert_eq!(other, Err(SIZE_MISMATCH));
+                break;
+            }
+        }
+    }
+    part(&mut writes, 6, b"ghi", true).unwrap();
+    writes.close(name).await;
+    assert_eq!(writes.poll(name, 6).await, Err(NOT_FOUND));
+    shutdown(server, Arc::into_inner(fs).unwrap()).await;
 }

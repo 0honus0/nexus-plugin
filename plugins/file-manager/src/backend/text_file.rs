@@ -122,7 +122,7 @@ impl State {
         if matches!(decoder, Err(INVALID_FILE)) {
             return Err(INVALID_FILE);
         }
-        let id = host.uuid()?;
+        let pending = self.bodies.reserve(host)?;
         let stream = TextStream {
             path: path.to_owned(),
             expected: expected.map(str::to_owned),
@@ -134,19 +134,13 @@ impl State {
             buffer,
             cursor: 0,
         };
-        self.downloads.insert(
-            id.clone(),
-            Download {
+        self.bodies.respond(pending,json!({"status":200,"headers":{"content-type":"text/plain; charset=utf-8","cache-control":"no-store"}}),crate::stream::Body::Download(Box::new(Download {
                 session: s.clone(),
                 task: None,
                 source: Source::Text(Box::new(stream)),
                 bytes: 0,
                 expires: now() + 120000,
-            },
-        );
-        Ok(
-            json!({"status":200,"headers":{"content-type":"text/plain; charset=utf-8","cache-control":"no-store"},"stream":id}),
-        )
+})))
     }
 }
 

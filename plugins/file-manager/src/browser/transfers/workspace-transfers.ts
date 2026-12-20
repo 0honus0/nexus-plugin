@@ -1,5 +1,5 @@
 import { ref, computed, inject, shallowReactive, shallowRef, type InjectionKey } from 'vue';
-import PQueue from 'p-queue';
+import { isUploadConflict, UploadQueue } from './upload-queue';
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import {
 	TransferEventSchema,
@@ -52,7 +52,8 @@ export class WorkspaceTransfers {
 	readonly #lifetime = new AbortController();
 	readonly #signal: AbortSignal;
 	readonly #client: FileClient;
-	readonly #uploads = new PQueue({ concurrency: 3 });
+	readonly #uploads = new UploadQueue();
+	readonly #destinations = new Map<string, Promise<void>>();
 	readonly #retryFiles = new Map<string, { file: File; directory: string }>();
 	readonly #uploadOutcomes = new Map<string, UploadOutcome>();
 	readonly #uploadTreePaths = shallowReactive(new Map<string, string[]>());
@@ -266,7 +267,31 @@ export class WorkspaceTransfers {
 				updatedAt: Date.now(),
 				retryable: false,
 			});
-			void this.#sendUpload(id, batch, sessionId, path, file, controller.signal);
+			// Keep conflict resolution and retries ordered for each destination.
+			const key = sessionId + '\0' + path;
+
+			const previous = this.#destinations.get(key);
+			const signal = AbortSignal.any([this.#signal, controller.signal]);
+
+			// Settle a canceled waiter immediately, but keep its place in the
+			// chain so the next file still waits for any earlier conflict.
+			const cancelWaiting = () => {
+				this.#controllers.delete(id);
+				this.#settleUpload(id, { state: 'canceled' });
+			};
+
+			const start = () => {
+				signal.removeEventListener('abort', cancelWaiting);
+				if (signal.aborted) return Promise.resolve();
+				return this.#sendUpload(id, batch, sessionId, path, file, signal);
+			};
+
+			if (previous) signal.addEventListener('abort', cancelWaiting, { once: true });
+			const current = previous ? previous.then(start, start) : start();
+			this.#destinations.set(key, current);
+			void current.finally(() => {
+				if (this.#destinations.get(key) === current) this.#destinations.delete(key);
+			});
 		}
 	}
 
@@ -345,19 +370,22 @@ export class WorkspaceTransfers {
 		sessionId: string,
 		path: string,
 		file: File,
-		signal: AbortSignal,
+		uploadSignal: AbortSignal,
 	): Promise<void> {
-		const uploadSignal = AbortSignal.any([this.#signal, signal]);
 		let submitted = false;
 
 		const attempt = async (chosen?: UploadDecision) => {
 			let decision: UploadDecision | undefined;
 			try {
-				await this.#uploads.add(
-					async () => {
+				await this.#uploads.send(
+					this.#client,
+					sessionId,
+					file,
+					() => {
 						uploadSignal.throwIfAborted();
 						decision = chosen ?? batch.decision;
-						const query = new URLSearchParams({
+						submitted = true;
+						return new URLSearchParams({
 							path,
 							taskId: id,
 							batchId: batch.id,
@@ -365,25 +393,11 @@ export class WorkspaceTransfers {
 							overwrite: String(decision === 'overwrite'),
 							conflict: 'prompt',
 						});
-						submitted = true;
-						await this.#client.binary('sessions/' + sessionId + '/file?' + query, {
-							method: 'PUT',
-							body: file,
-							headers: { 'Content-Type': 'application/octet-stream' },
-							signal: uploadSignal,
-						});
 					},
-					{ signal: uploadSignal },
+					uploadSignal,
 				);
 			} catch (cause) {
-				if (
-					decision !== 'overwrite' &&
-					cause &&
-					typeof cause === 'object' &&
-					'code' in cause &&
-					cause.code === 'WORKSPACE_FILE_EXISTS'
-				)
-					return 'conflict' as const;
+				if (decision !== 'overwrite' && isUploadConflict(cause)) return 'conflict' as const;
 				throw cause;
 			}
 		};
@@ -489,18 +503,13 @@ export class WorkspaceTransfers {
 				task.state = 'queued';
 				if (skip.size) Object.assign(task, this.#treeSelection(taskId, remote, selected));
 			}
-			await this.#uploads.add(
-				() => {
-					const body = treeForm(selected, overwrite);
-					submitted = true;
-					return this.#client.binary(path + '?' + new URLSearchParams({ directory, taskId }), {
-						method: 'POST',
-						body,
-						signal,
-					});
-				},
-				{ signal },
-			);
+			const body = treeForm(selected, overwrite);
+			submitted = true;
+			await this.#uploads.upload(this.#client, path + '?' + new URLSearchParams({ directory, taskId }), {
+				method: 'POST',
+				body,
+				signal,
+			});
 			this.#settleUpload(taskId, { state: 'completed' });
 		} catch (cause) {
 			this.#finishUploadFailure(taskId, cause, signal, submitted);

@@ -4,6 +4,10 @@
 
 该插件使用 Rust SDK 构建为一个原生动态库。[内部协议模块](src/backend/protocol/README.md) 负责握手、主机指纹校验、通道和 SFTP，与工具层共用实例和停用流程。终端和文件管理器通过它按档案建立 SSH 连接，随后通过工具会话复用通道。插件不提供公开 HTTP 入口。
 
+SSH 工具的发布构建优先优化传输速度。检测到 AES 和 GCM 硬件加速时，在 russh 默认的前两个加密选项中优先协商 AES-256-GCM。对端不支持时仍可协商 ChaCha20-Poly1305 等默认选项。其他机器保留库的默认顺序。主机指纹、用户认证和传输完整性校验不变。上传文件内容没有额外加密层。
+
+SSH 通道接收窗口为 4 MiB。SFTP 按句柄最多保留 64 个待确认写请求和 32 个按序预读请求。写包上限 32 KiB，读包由 russh-sftp 先探测再按服务端限制处理，最多 256 KiB。并发请求复用 SSH 会话，不需要同等数量的线程。
+
 ## 会话与任务
 
 [工具 RPC](../../docs/tools-api.md) 使用 `sessionId` 标识本插件拥有的连接。通过 `session.state` 查询，通过 `session.close` 回收。测试使用 `connection.test`，成功后工具自动关闭连接。等待主机确认时可用 `session.confirm` 提交一次性决定，或由已有指纹的应用在建连时显式限定目标及跳板指纹。服务端最多保留 128 个有效期 90 秒的确认请求。
@@ -30,6 +34,8 @@
 
 - `status.read` 在采样期间返回 202，完成后按浏览器状态协议返回 Linux 系统、CPU、内存、磁盘、网络与负载指标。时间戳以采集完成时为准，超过 3 秒的结果会被丢弃并返回 202。CPU 和网络速率需要两次间隔不超过 10 秒的有效采样。内存和交换区的可用量缺失时不推算用量和百分比；旧内核未提供 MemAvailable 时，仅在 MemFree、Buffers、Cached 三项齐全时回退。缺失内存总量不影响其余有效指标，交换区总量为 0 时不显示占用率。取消订阅时调用 `status.close` 终止采样并清除速率基线。
 - 文件管理器通过 `file.*` 读取目录、搜索、上传下载和更新文件。目录列表和解压检查使用独立的 `cursor` 分页，按返回条数推进 `offset`，直到 `truncated` 为假。中断时以 `file.list.close` 释放未读条目。
+- `file.stage.write` 接受 sessionId、path、offset、length 和布尔值 sha256，正文由 SDK 二进制 RPC 移交。每次操作复用一个 SFTP 文件句柄，按序消费并流水线写入。只允许当前连接独占创建的暂存，拒绝与在途范围重叠。202 返回 operationId，使用同一会话的 `operation.poll` 读取已确认字节数 written。最终响应含 written。仅 sha256 为 true 时返回 SHA-256 十六进制摘要 digest。进度保守扣除最多 64 个 32 KiB 的在途包，完成时等待所有确认。可用 `operation.close` 取消单笔，或用 `file.stage.close` 终止该暂存的全部写入并清理。写入未确认时拒绝发布。
+- `file.read` 和 `file.write` 的正文使用二进制 RPC 块。读取参数为 path、offset、length 和可选 cursor，响应元数据为 length 和 eof。连续读取使用同一 cursor 和相邻偏移，读完或中断时调用 `file.read.close` 传 sessionId、cursor。无游标的单次读取在返回前关闭句柄。
 - 通过 `file.stage.path` 请求目标目录下的复制或上传候选路径。首个独占写入、目录创建或符号链接创建设置 `stage: true`。SSH 按连接登记实际创建的暂存，以及 `operation.close` 确认复制完成后移交给目标连接的暂存。发布或清理成功后注销。取消和停用期间，`file.stage.close` 仅接收 `sessionId` 和 `path`，只清理该连接已登记的暂存。普通删除仍使用 `file.remove`。
 - 同机复制和跨服务器直传通过 `transfer.start`、`operation.poll`、`operation.close` 跟踪。同机复制复用当前连接运行 `cp -a`。跨机目录优先一次 rsync，普通文件还可用 SCP。跨机直传要求源主机已配置访问目标的 SSH 密钥，并核对当前已确认的目标主机公钥。Nexus 不向源端转交目标登录密码、私钥或 SSH agent。确认复制尚未派发且工具不可用时可回退到 SFTP 中转。执行失败或结果未知时不自动重传。
 

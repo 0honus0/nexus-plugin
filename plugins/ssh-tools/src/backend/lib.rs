@@ -181,7 +181,8 @@ impl Service {
             }
             "ssh.state" | "shell.open" | "shell.poll" | "shell.input" | "shell.resize"
             | "shell.close" | "sftp.realpath" | "sftp.stat" | "sftp.readlink" | "sftp.symlink"
-            | "sftp.stage.path" | "sftp.list" | "sftp.list.close" | "sftp.read" | "sftp.write"
+            | "sftp.stage.cancel" | "sftp.stage.write" | "sftp.stage.poll" | "sftp.stage.path"
+            | "sftp.list" | "sftp.list.close" | "sftp.read.close" | "sftp.read" | "sftp.write"
             | "sftp.mkdir" | "sftp.remove" | "sftp.rename" | "sftp.chmod" | "sftp.chown"
             | "sftp.close" | "sftp.search" => {}
             _ => return Err(BAD),

@@ -1,6 +1,5 @@
 use super::*;
 use crate::integration::{open, request, Fixture};
-use base64::{engine::general_purpose::STANDARD, Engine};
 
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -16,7 +15,7 @@ fn read_request(id: &str, encoding: &str) -> Request {
     req
 }
 
-fn save_request(id: &str, encoding: &str, expected: &str, input: &[u8]) -> Request {
+fn save_request(h: &Fixture, id: &str, encoding: &str, expected: &str, input: &[u8]) -> Request {
     let mut req = read_request(id, encoding);
     req.method = "PUT".into();
     req.query.extend([
@@ -24,7 +23,7 @@ fn save_request(id: &str, encoding: &str, expected: &str, input: &[u8]) -> Reque
         ("expectedHash".into(), expected.into()),
         ("bom".into(), "false".into()),
     ]);
-    req.data = STANDARD.encode(input);
+    h.body(&mut req, input);
     req
 }
 
@@ -37,12 +36,12 @@ fn read_file(h: &Fixture, state: &mut State, req: Request) -> (String, Value) {
         let part = state
             .stream(h, json!({"event":"read","id":response["stream"]}))
             .unwrap();
-        let bytes = STANDARD.decode(text(&part["data"]).unwrap()).unwrap();
+        let bytes = h.output.take();
         assert!(bytes.len() <= CHUNK as usize);
         assert_eq!(bytes.last(), Some(&b'\n'));
         let frame: Value = serde_json::from_slice(&bytes).unwrap();
         if part["done"] == true {
-            assert!(state.downloads.is_empty());
+            assert!(state.bodies.values().len() == 0);
             assert!(frame.get("text").is_none());
             return (input, frame);
         }
@@ -118,10 +117,10 @@ fn split_utf8_upload_counts_encoded_bytes_and_reopens_the_published_hash() {
         .insert("priv/file".into(), Some(Vec::new()));
     let input = "中文".as_bytes();
     let expected = b"\xd6\xd0\xce\xc4";
-    let mut req = save_request(&id, "gbk", &digest(&[]), input);
+    let mut req = save_request(&h, &id, "gbk", &digest(&[]), input);
     req.query
         .insert("maxBytes".into(), expected.len().to_string());
-    req.data.clear();
+
     req.upload = "chunks".into();
     h.chunks
         .borrow_mut()
@@ -158,7 +157,7 @@ fn empty_text_and_bom_only_files_round_trip() {
         h.files
             .borrow_mut()
             .insert("priv/file".into(), Some(b"old".to_vec()));
-        let mut put = save_request(&id, encoding, &digest(b"old"), &[]);
+        let mut put = save_request(&h, &id, encoding, &digest(b"old"), &[]);
         put.query.insert("bom".into(), bom.to_string());
         let saved = state.http(&h, put).unwrap();
         assert_eq!(h.files.borrow()["priv/file"].as_deref(), Some(raw));
@@ -186,9 +185,9 @@ fn conversion_errors_never_replace_the_original_or_leave_a_stage() {
         (b"abc".as_slice(), 3, "WORKSPACE_PREVIEW_TOO_LARGE"),
     ] {
         let input = [b"abc".as_slice(), suffix].concat();
-        let mut req = save_request(&id, "gbk", &digest(b"old"), &input);
+        let mut req = save_request(&h, &id, "gbk", &digest(b"old"), &input);
         req.query.insert("maxBytes".into(), limit.to_string());
-        req.data.clear();
+
         req.upload = "chunks".into();
         h.chunks
             .borrow_mut()
@@ -215,20 +214,14 @@ fn text_stream_close_and_session_release_drop_pending_decoder_state() {
         .stream(&h, json!({"event":"read","id":stream["stream"]}))
         .unwrap();
     assert_eq!(first["done"], false);
-    assert!(
-        STANDARD
-            .decode(first["data"].as_str().unwrap())
-            .unwrap()
-            .len()
-            <= CHUNK as usize
-    );
+    assert!(h.output.take().len() <= CHUNK as usize);
     state
         .stream(&h, json!({"event":"close","id":stream["stream"]}))
         .unwrap();
-    assert!(state.downloads.is_empty());
+    assert!(state.bodies.values().len() == 0);
     state.http(&h, read_request(&id, "utf-8")).unwrap();
     assert!(state.stop(&h));
-    assert!(state.downloads.is_empty());
+    assert!(state.bodies.values().len() == 0);
 }
 
 #[test]
@@ -246,16 +239,16 @@ fn invalid_text_parameters_and_incomplete_uploads_cannot_publish() {
         ("maxBytes", "0"),
         ("bom", "true"),
     ] {
-        let mut req = save_request(&id, "gbk", &digest(b"old"), b"new");
+        let mut req = save_request(&h, &id, "gbk", &digest(b"old"), b"new");
         req.query.insert(key.into(), value.into());
         assert_eq!(state.http(&h, req), Err(INVALID_FILE));
     }
     for length in ["2", "4"] {
-        let mut req = save_request(&id, "utf-8", &digest(b"old"), b"new");
+        let mut req = save_request(&h, &id, "utf-8", &digest(b"old"), b"new");
         req.query.insert("size".into(), length.into());
         assert_eq!(state.http(&h, req), Err(SIZE_MISMATCH));
     }
-    let mut raw = save_request(&id, "utf-8", &digest(b"old"), b"new");
+    let mut raw = save_request(&h, &id, "utf-8", &digest(b"old"), b"new");
     raw.path = format!("/sessions/{id}/file");
     raw.query.insert("overwrite".into(), "true".into());
     assert_eq!(state.http(&h, raw), Err(INVALID_FILE));
@@ -292,7 +285,7 @@ fn modification_after_probe_discards_the_partial_response() {
         .insert("priv/file".into(), Some(b"newer".to_vec()));
     let end = state.stream(&h, next()).unwrap();
     assert_eq!(end["done"], true);
-    let bytes = STANDARD.decode(end["data"].as_str().unwrap()).unwrap();
+    let bytes = h.output.take();
     assert_eq!(
         serde_json::from_slice::<Value>(&bytes).unwrap(),
         json!({"code":CONFLICT.1})

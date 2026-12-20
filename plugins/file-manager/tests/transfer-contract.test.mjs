@@ -1,3 +1,4 @@
+import PQueue from 'p-queue';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -178,7 +179,11 @@ test('folder history and request both exclude skipped files, including a skipped
 		signal,
 		app: {
 			http: {
-				async request(path, { body }) {
+				queue() {
+					return this;
+				},
+
+				async stream(path, { body }) {
 					if (path.endsWith('/preview')) return Response.json({ conflicts: ['skip.txt', 'folder/old.txt'] });
 					submitted = JSON.parse(body.get('manifest')).entries;
 					return new Response(null, { status: 204 });
@@ -226,7 +231,11 @@ test('a local cancel does not flicker or log a failure when the interrupted uplo
 		signal,
 		app: {
 			http: {
-				async request(_path, { signal }) {
+				queue() {
+					return this;
+				},
+
+				async stream(_path, { signal }) {
 					return new Promise((_, reject) =>
 						signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
 					);
@@ -292,7 +301,11 @@ test('only a complete reconnect snapshot can retire local upload retry files', a
 		signal,
 		app: {
 			http: {
-				async request() {
+				queue() {
+					return this;
+				},
+
+				async stream() {
 					return new Response();
 				},
 			},
@@ -719,7 +732,11 @@ for (const update of ['canceled', 'removed']) {
 			signal,
 			app: {
 				http: {
-					async request() {
+					queue() {
+						return this;
+					},
+
+					async stream() {
 						requests++;
 						throw { code: 'WORKSPACE_FILE_EXISTS' };
 					},
@@ -853,4 +870,225 @@ test('progress updates keep unrelated history, active batches and cancel targets
 	assert.equal(transfers.active.value[0].bytes, 0);
 	receive({ ...delta, removed: [running.id] });
 	assert.equal(transfers.active.value.length, 0);
+});
+
+function mockQueue(concurrency) {
+	const requests = new PQueue({ concurrency });
+	return {
+		stream: (path, options) =>
+			requests.add(
+				async () => {
+					await this.binary(path, options);
+					return new Response(null, { status: 204 });
+				},
+				{ signal: options.signal },
+			),
+	};
+}
+
+test('default uploads keep medium files on one stream and slice large files without buffering them', async () => {
+	const { UploadQueue } = await import('../src/browser/transfers/upload-queue.ts');
+	const queue = new UploadQueue();
+	const calls = [];
+	const client = {
+		queue: mockQueue,
+
+		async binary(path, { body }) {
+			calls.push({ path, size: body?.size });
+		},
+	};
+
+	const send = (size) =>
+		queue.send(
+			client,
+			'session',
+			{
+				size,
+
+				slice: (start, end) => ({ size: Math.min(end, size) - start }),
+			},
+			() => new URLSearchParams({ taskId: 'example', size: String(size) }),
+			new AbortController().signal,
+		);
+
+	await send((256 << 20) - 1);
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].size, (256 << 20) - 1);
+	calls.length = 0;
+	await send((256 << 20) + 1);
+	assert.equal(new URLSearchParams(calls[0].path.split('?')[1]).get('partSize'), String(32 << 20));
+	assert.equal(calls.filter((c) => c.size === 32 << 20).length, 8);
+	assert.equal(calls.find((c) => c.path.endsWith('/parts/8')).size, 1);
+	assert.equal(calls.at(-1).path, 'sessions/session/uploads/example/complete');
+});
+
+test('multiple files and shuffled parts share the same request budget and publish only after acknowledgements', async () => {
+	const { UploadQueue } = await import('../src/browser/transfers/upload-queue.ts');
+	const partSize = 65536;
+	const queue = new UploadQueue({ threshold: 1, concurrency: 3, partSize });
+	let live = 0;
+	let peak = 0;
+	let simultaneousParts = 0;
+	let parts = 0;
+	const events = [];
+	const client = {
+		queue: mockQueue,
+
+		async binary(path, { body, method }) {
+			const isPart = method === 'PUT';
+			peak = Math.max(peak, ++live);
+			if (isPart) simultaneousParts = Math.max(simultaneousParts, ++parts);
+			if (isPart) assert.equal(body.size, path.endsWith('/2') ? 1 : partSize);
+			await new Promise((resolve) => setImmediate(resolve));
+			events.push(path);
+			if (isPart) parts--;
+			live--;
+		},
+	};
+	const signal = new AbortController().signal;
+	await Promise.all(
+		['one', 'two', 'three', 'four'].map((taskId) =>
+			queue.send(
+				client,
+				'session',
+				new File([new Uint8Array(partSize * 2 + 1)], 'file'),
+				() => new URLSearchParams({ taskId }),
+				signal,
+			),
+		),
+	);
+	assert.equal(peak, 3);
+	assert.equal(simultaneousParts, 3);
+	for (const id of ['one', 'two', 'three', 'four']) {
+		const path = 'sessions/session/uploads/' + id;
+		assert.equal(events.filter((item) => item.startsWith(path + '/parts/')).length, 3);
+		assert.equal(events.filter((item) => item.startsWith(path + '/')).at(-1), path + '/complete');
+	}
+});
+
+test('a late multipart publication conflict keeps the task available for overwrite', async () => {
+	const { UploadQueue } = await import('../src/browser/transfers/upload-queue.ts');
+	const queue = new UploadQueue({ threshold: 1, concurrency: 2, partSize: 65536 });
+	const conflict = { code: 'WORKSPACE_FILE_EXISTS' };
+	let attempts = 0;
+	let canceled = false;
+	const client = {
+		queue: mockQueue,
+
+		async binary(path) {
+			if (path.endsWith('/complete') && ++attempts === 1) throw conflict;
+		},
+
+		async request() {
+			canceled = true;
+		},
+	};
+	const file = new File([new Uint8Array(131072)], 'file');
+
+	const send = (overwrite) =>
+		queue.send(
+			client,
+			'session',
+			file,
+			() => new URLSearchParams({ taskId: 'task', overwrite: String(overwrite) }),
+			new AbortController().signal,
+		);
+
+	await assert.rejects(send(false), conflict);
+	assert.equal(canceled, false);
+	await send(true);
+	assert.equal(attempts, 2);
+});
+
+test('a failed part aborts siblings and cancels the stage without publishing', async () => {
+	const { UploadQueue } = await import('../src/browser/transfers/upload-queue.ts');
+	const queue = new UploadQueue({ threshold: 1, concurrency: 2, partSize: 65536 });
+	const failure = new Error('remote');
+	const calls = [];
+	const client = {
+		queue: mockQueue,
+
+		async binary(path, { signal }) {
+			if (path.includes('?')) return;
+			if (path.endsWith('/0')) throw failure;
+			if (path.endsWith('/1'))
+				return new Promise((_, reject) =>
+					signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+				);
+			assert.fail(path);
+		},
+
+		async request(...args) {
+			calls.push(args);
+		},
+	};
+	await assert.rejects(
+		queue.send(
+			client,
+			'session',
+			new File([new Uint8Array(131072)], 'file'),
+			() => new URLSearchParams({ taskId: 'task' }),
+			new AbortController().signal,
+		),
+		failure,
+	);
+	assert.deepEqual(calls, [['transfers/cancel', 'POST', { ids: ['task'] }]]);
+});
+
+test('ordinary uploads share the network queue and wait for the previous file at the same path', async (t) => {
+	const signal = new AbortController().signal;
+	const sent = [];
+	const first = Promise.withResolvers();
+	let queues = 0;
+	const ctx = {
+		signal,
+		app: {
+			http: {
+				async json(path) {
+					assert.equal(path, 'transfers/cancel');
+				},
+
+				queue({ concurrency }) {
+					assert.equal(concurrency, 3);
+					queues++;
+					return {
+						async stream(url, { body }) {
+							assert.equal(new URLSearchParams(url.split('?')[1]).has('partSize'), false);
+							const text = await body.text();
+							sent.push(text);
+							if (text === 'first') await first.promise;
+							return new Response(null, { status: 204 });
+						},
+					};
+				},
+			},
+			ws: { connect() {} },
+			log: { report: assert.fail },
+		},
+	};
+	const shared = new WorkspaceFilesState(
+		ref([]),
+		computed(() => []),
+	);
+	t.after(() => shared.dispose());
+	const transfers = new WorkspaceTransfers(ctx, signal, shared);
+	t.after(() => transfers.dispose());
+	transfers.upload(session, '/', [
+		new File(['first'], 'same'),
+		new File(['cancel'], 'same'),
+		new File(['second'], 'same'),
+		new File(['third'], 'other'),
+	]);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(sent, ['first', 'third']);
+	// Cancel the middle entry without letting the following one overtake the first.
+	const waiting = transfers.tasks.value[1];
+	await transfers.cancel([waiting]);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(waiting.state, 'canceled');
+	assert.deepEqual(sent, ['first', 'third']);
+	first.resolve();
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(sent, ['first', 'third', 'second']);
+	assert.equal(queues, 1);
 });

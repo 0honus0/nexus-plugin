@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::{Connection, Profile};
-use base64::{engine::general_purpose::STANDARD, Engine};
+
 use nexus_plugin::Response;
 use std::{
     cell::{Cell, RefCell},
@@ -34,6 +34,7 @@ impl Default for Instance {
 
 #[derive(Default)]
 struct Fixture {
+    output: std::cell::RefCell<Vec<u8>>,
     _instance: Instance,
     catalog_reads: Cell<usize>,
     protected: RefCell<std::collections::HashSet<String>>,
@@ -82,6 +83,15 @@ impl Fixture {
 }
 
 impl Host for Fixture {
+    fn binary(
+        &self,
+        method: &std::ffi::CStr,
+        input: &[u8],
+    ) -> Result<Vec<u8>, nexus_plugin::Problem> {
+        assert_eq!(method, c"stream.push");
+        self.output.replace(input.to_vec());
+        Ok(vec![])
+    }
     fn uuid(&self) -> Result<String, Problem> {
         self.next.set(self.next.get() + 1);
         Ok(format!("cccccccc-1111-4444-8888-{:012}", self.next.get()))
@@ -503,7 +513,7 @@ fn large_catalog_stream_is_an_immutable_public_snapshot() {
     let mut data = Vec::new();
     loop {
         let part = event("read").unwrap();
-        let bytes = STANDARD.decode(part["data"].as_str().unwrap()).unwrap();
+        let bytes = f.output.take();
         assert!(!bytes.is_empty() && bytes.len() <= 256 * 1024);
         data.extend(bytes);
         if part["done"] == true {

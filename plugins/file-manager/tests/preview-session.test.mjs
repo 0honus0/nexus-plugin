@@ -75,7 +75,7 @@ class Fixture {
 						return schema.parse({ result: { state: 'opened', session, origin: this.origin } });
 					},
 
-					request: (_path, options) => {
+					stream: (_path, options) => {
 						this.request = options;
 						return this.save.promise;
 					},

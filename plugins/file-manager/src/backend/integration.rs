@@ -13,8 +13,12 @@ const CONNECTION: &str = "c08b50d8-0896-443d-bad3-d54540bf4dbd";
 const PIN: &str = "SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const BINDING: &str = "4a994142308fbbef1d2d32fd68fe56b708d49586763b1fde38e2aacaf15e5fae";
 const CREDENTIAL: &str = "528d8b3f-5e61-4c4a-939a-ea7241085195";
+type PendingWrites = BTreeMap<String, (String, u64, Vec<u8>)>;
 #[derive(Default)]
 pub(crate) struct Fixture {
+    bodies: RefCell<BTreeMap<String, Vec<u8>>>,
+    pub(crate) output: RefCell<Vec<u8>>,
+    pub(crate) input: RefCell<Vec<u8>>,
     terminal_dials: Cell<u32>,
     seq: Cell<u32>,
     pub(crate) files: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
@@ -39,6 +43,7 @@ pub(crate) struct Fixture {
     direct_job: RefCell<Option<Value>>,
     polls: Cell<u32>,
     relay_writes: Cell<u32>,
+    writes: RefCell<PendingWrites>,
     rename_issue: Cell<Option<&'static str>>,
     renames: Cell<u32>,
     lose_rename_reply: Cell<bool>,
@@ -47,7 +52,75 @@ pub(crate) struct Fixture {
     listings: RefCell<BTreeMap<String, Vec<Value>>>,
     lose_listing: Cell<bool>,
 }
+impl Fixture {
+    pub(crate) fn body(&self, req: &mut Request, bytes: &[u8]) {
+        if !bytes.is_empty() {
+            req.upload = self.uuid().unwrap();
+            self.bodies
+                .borrow_mut()
+                .insert(req.upload.clone(), bytes.to_vec());
+        }
+    }
+
+    pub(crate) fn binary_rpc(&self, host: &dyn Host, frame: &[u8]) -> Result<Vec<u8>, Problem> {
+        let n = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
+        let request: Value = serde_json::from_slice(&frame[4..4 + n]).unwrap();
+        let forward = request["forward"] == true;
+        if request["upload"] == "interrupt" {
+            self.canceled.set(true);
+            return Err(SIZE_MISMATCH);
+        }
+        let mut data = frame[4 + n..].to_vec();
+        if let Some(id) = request["upload"].as_str() {
+            if let Some(bytes) = self.bodies.borrow_mut().remove(id) {
+                data.extend(bytes);
+            }
+            for b in self.chunks.take() {
+                data.extend(b);
+            }
+        }
+        self.input.replace(data);
+        self.output.take();
+        let result = host.invoke(c"plugin.call", request)?;
+        let meta = serde_json::to_vec(&result).unwrap();
+        let mut out = (meta.len() as u32).to_le_bytes().to_vec();
+        out.extend(meta);
+        if !forward {
+            out.extend(self.output.take());
+        }
+        Ok(out)
+    }
+}
 impl Host for Fixture {
+    fn binary(&self, m: &std::ffi::CStr, v: &[u8]) -> Result<Vec<u8>, Problem> {
+        match m.to_bytes() {
+            b"stream.push" => {
+                self.output.replace(v.to_vec());
+                Ok(vec![])
+            }
+            b"stream.pull" => {
+                if let Some(bytes) = self
+                    .bodies
+                    .borrow_mut()
+                    .remove(std::str::from_utf8(v).unwrap())
+                {
+                    let mut out = vec![1];
+                    out.extend(bytes);
+                    return Ok(out);
+                }
+                let mut list = self.chunks.borrow_mut();
+                let Some(chunk) = list.pop_front() else {
+                    self.canceled.set(true);
+                    return Err(INTERNAL);
+                };
+                let mut out = vec![u8::from(list.is_empty() && v != b"interrupt")];
+                out.extend(chunk);
+                Ok(out)
+            }
+            b"plugin.stream" => self.binary_rpc(self, v),
+            _ => panic!("{m:?}"),
+        }
+    }
     fn uuid(&self) -> Result<String, Problem> {
         self.seq.set(self.seq.get() + 1);
         Ok(format!("c08b50d8-0896-443d-bad3-{:012}", self.seq.get()))
@@ -56,16 +129,6 @@ impl Host for Fixture {
         match m.to_bytes() {
             b"storage.get" => return Ok(json!({"value":null})),
             b"storage.set" => return Ok(json!({})),
-            b"upload.read" => {
-                let mut list = self.chunks.borrow_mut();
-                let Some(chunk) = list.pop_front() else {
-                    self.canceled.set(true);
-                    return Err(INTERNAL);
-                };
-                return Ok(
-                    json!({"done":list.is_empty() && v["id"]!="interrupt","data":STANDARD.encode(chunk)}),
-                );
-            }
             b"request.cancelled" => return Ok(json!({"cancelled":self.canceled.get()})),
             b"plugin.call"
                 if (self.canceled.get() || self.stopping.get())
@@ -178,6 +241,26 @@ impl Host for Fixture {
                     .set(self.archive_items.get() + args["paths"].as_array().unwrap().len());
                 self.archive_batches.set(self.archive_batches.get() + 1);
                 json!({"operationId":"zip-task"})
+            }
+            "operation.poll"
+                if self
+                    .writes
+                    .borrow()
+                    .contains_key(text(&args["operationId"])?) =>
+            {
+                let (key, offset, bytes) = self
+                    .writes
+                    .borrow_mut()
+                    .remove(text(&args["operationId"])?)
+                    .unwrap();
+                let file = files.get_mut(&key).unwrap().as_mut().unwrap();
+                let end = offset as usize + bytes.len();
+                file.resize(end.max(file.len()), 0);
+                file[offset as usize..end].copy_from_slice(&bytes);
+                {
+                    use sha2::{Digest, Sha256};
+                    json!({"written":bytes.len(),"digest":format!("{:x}",Sha256::digest(&bytes))})
+                }
             }
             "operation.poll" if args["operationId"] == "zip-task" => {
                 self.polls.set(self.polls.get() + 1);
@@ -314,6 +397,7 @@ impl Host for Fixture {
                 Some(None) => json!({"kind":"directory","path":path,"mode":493}),
                 Some(Some(file)) => json!({"kind":"file","path":path,"size":file.len(),"mode":420}),
             },
+            "file.read.close" => json!({}),
             "file.read" => {
                 if self.cancel_on_read.replace(false) {
                     self.canceled.set(true);
@@ -321,11 +405,22 @@ impl Host for Fixture {
                 let file = files[&key].as_ref().unwrap();
                 let off = args["offset"].as_u64().unwrap() as usize;
                 let n = args["length"].as_u64().unwrap() as usize;
-                json!({"data":STANDARD.encode(&file[off..(off+n).min(file.len())])})
+                let bytes = &file[off..(off + n).min(file.len())];
+                self.output.replace(bytes.to_vec());
+                json!({"length":bytes.len()})
+            }
+            "file.stage.write" => {
+                let ticket = self.uuid()?;
+                let bytes = self.input.take();
+                self.writes.borrow_mut().insert(
+                    ticket.clone(),
+                    (key, args["offset"].as_u64().unwrap(), bytes),
+                );
+                json!({"operationId":ticket,"kind":"pending"})
             }
             "file.write" => {
                 self.relay_writes.set(self.relay_writes.get() + 1);
-                let bytes = STANDARD.decode(text_or_empty(&args["data"])).unwrap();
+                let bytes = self.input.take();
                 if args["exclusive"] == true {
                     if filename(path).starts_with("candidate-copy-")
                         || filename(path).starts_with("candidate-upload-")
@@ -396,6 +491,7 @@ impl Host for Fixture {
             }
             "file.remove" | "file.stage.close" => {
                 if method == "file.stage.close" {
+                    self.writes.borrow_mut().retain(|_, (p, _, _)| p != &key);
                     self.stage_closes.set(self.stage_closes.get() + 1);
                     assert_eq!(args.as_object().unwrap().len(), 2);
                     assert!(
@@ -651,6 +747,22 @@ fn dial_uses_the_authenticated_endpoint_and_releases_rejected_handles() {
     }
 }
 
+fn finish_request(s: &mut State, h: &Fixture, mut req: Request) -> ResultValue {
+    if !req.query.contains_key("size") {
+        let size = h.bodies.borrow().get(&req.upload).map_or(0, Vec::len);
+        req.headers
+            .insert("content-length".into(), size.to_string());
+    }
+    if req.upload == "interrupt" {
+        req.headers.insert("content-length".into(), "16".into());
+    }
+    let mut result = s.http(h, req)?;
+    while let Some(ticket) = result["wait"].as_str() {
+        result = s.resume_upload(h, json!({"id":ticket}))?;
+    }
+    Ok(result)
+}
+
 fn assert_attached(reply: Value, id: &str) {
     let frame = text(&reply["frames"][0]["data"]).unwrap();
     let payload: Value = serde_json::from_slice(&STANDARD.decode(frame).unwrap()).unwrap();
@@ -705,7 +817,7 @@ fn streamed_upload_range_edit_conflict_and_notification() {
         .borrow_mut()
         .extend([b"abc".to_vec(), b"def".to_vec()]);
     put.upload = "upload-1".into();
-    assert_eq!(s.http(&h, put).unwrap()["status"], 204);
+    assert_eq!(finish_request(&mut s, &h, put).unwrap()["status"], 204);
     let event = s.ws(&h, ws("poll")).unwrap();
     let delta: Value = serde_json::from_slice(
         &STANDARD
@@ -724,7 +836,8 @@ fn streamed_upload_range_edit_conflict_and_notification() {
     let chunk = s
         .stream(&h, json!({"event":"read","id":dl["stream"]}))
         .unwrap();
-    assert_eq!(chunk, json!({"done":true,"data":STANDARD.encode("cde")}));
+    assert_eq!(chunk, json!({"done":true}));
+    assert_eq!(h.output.take(), b"cde");
     let mut edit = request("PUT", &format!("/sessions/{id}/text"), Value::Null);
     edit.query = BTreeMap::from([
         ("path".into(), "/file".into()),
@@ -734,7 +847,7 @@ fn streamed_upload_range_edit_conflict_and_notification() {
         ("bom".into(), "false".into()),
         ("maxBytes".into(), "1024".into()),
     ]);
-    edit.data = STANDARD.encode("xyz");
+    h.body(&mut edit, b"xyz");
     assert_eq!(s.http(&h, edit), Err(CONFLICT));
     let files = h.files.borrow();
     assert_eq!(files.len(), 1);
@@ -762,7 +875,7 @@ fn text_cancel_during_source_verification_only_releases_the_stage() {
         ("bom".into(), "true".into()),
         ("maxBytes".into(), "1024".into()),
     ]);
-    edit.data = STANDARD.encode("new");
+    h.body(&mut edit, b"new");
     h.cancel_on_read.set(true);
     assert!(s.http(&h, edit).is_err());
     assert!(h.canceled.get());
@@ -776,7 +889,7 @@ fn text_cancel_during_source_verification_only_releases_the_stage() {
     assert!(s.stop(&h));
 }
 
-fn tree_upload(id: &str) -> Request {
+fn tree_upload(h: &Fixture, id: &str) -> Request {
     let dir = format!("/sessions/{id}/files");
     let manifest = json!({"entries":[{"kind":"directory","path":"dir"},{"kind":"file","path":"dir/测试.txt","size":4}]});
     let mut upload = request("POST", &format!("{dir}/upload-tree"), Value::Null);
@@ -786,7 +899,7 @@ fn tree_upload(id: &str) -> Request {
         "multipart/form-data; boundary=boundary".into(),
     );
     let body=format!("--boundary\r\nContent-Disposition: form-data; name=\"manifest\"\r\n\r\n{manifest}\r\n--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"file\"\r\nContent-Type: application/octet-stream\r\n\r\ndata\r\n--boundary--\r\n");
-    upload.data = STANDARD.encode(body);
+    h.body(&mut upload, body.as_bytes());
     upload
 }
 
@@ -798,7 +911,7 @@ fn lost_tree_stage_reply_cleans_only_the_owned_directory() {
     h.files.borrow_mut().insert("priv/root".into(), None);
     h.lose_stage_mkdir_reply.set(true);
 
-    assert_eq!(s.http(&h, tree_upload(&id)), Err(UNKNOWN));
+    assert_eq!(s.http(&h, tree_upload(&h, &id)), Err(UNKNOWN));
     assert_eq!(s.tasks[0].view["state"], "unknown");
     assert_eq!(h.stage_closes.get(), 1);
     assert_eq!(h.renames.get(), 0);
@@ -814,7 +927,7 @@ fn multipart_tree_and_one_use_zip_round_trip() {
     let id = open(&h, &mut s);
     h.files.borrow_mut().insert("priv/root".into(), None);
     let dir = format!("/sessions/{id}/files");
-    let upload = tree_upload(&id);
+    let upload = tree_upload(&h, &id);
     assert_eq!(s.http(&h, upload).unwrap()["status"], 204);
     let completed = &s.tasks[0].view;
     assert_eq!(completed["state"], "completed");
@@ -846,7 +959,7 @@ fn multipart_tree_and_one_use_zip_round_trip() {
         let chunk = s
             .stream(&h, json!({"event":"read","id":download["stream"]}))
             .unwrap();
-        zip_bytes.extend(STANDARD.decode(text_or_empty(&chunk["data"])).unwrap());
+        zip_bytes.extend(h.output.take());
         if chunk["done"] == true {
             break;
         }
@@ -901,8 +1014,8 @@ fn upload_rejects_out_of_scope_and_colliding_candidates_before_any_write() {
         h.candidate.set(Some(path));
         let mut put = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
         put.query.insert("path".into(), "/dir/file".into());
-        put.data = STANDARD.encode("uploaded");
-        assert_eq!(s.http(&h, put), Err(FAILED));
+        h.body(&mut put, b"uploaded");
+        assert_eq!(finish_request(&mut s, &h, put), Err(FAILED));
         assert_eq!(h.relay_writes.get(), 0);
         assert_eq!(h.stage_closes.get(), 0);
         assert!(s.stop(&h));
@@ -939,10 +1052,10 @@ fn upload_with_lost_publish_reply_is_not_retryable() {
     let id = open(&h, &mut s);
     let mut put = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
     put.query.insert("path".into(), "/file".into());
-    put.data = STANDARD.encode("uploaded");
+    h.body(&mut put, b"uploaded");
     h.lose_rename_reply.set(true);
 
-    assert_eq!(s.http(&h, put), Err(UNKNOWN));
+    assert_eq!(finish_request(&mut s, &h, put), Err(UNKNOWN));
     assert_eq!(s.tasks[0].view["state"], "unknown");
     assert_eq!(s.tasks[0].view["retryable"], false);
     assert_eq!(h.renames.get(), 1);
@@ -960,7 +1073,7 @@ fn interrupted_upload_cleans_staging_on_tick() {
     h.stage_close_failures.set(1);
     req.upload = "interrupt".into();
     h.chunks.borrow_mut().push_back(b"partial".to_vec());
-    assert_eq!(s.http(&h, req), Err(SIZE_MISMATCH));
+    assert_eq!(finish_request(&mut s, &h, req), Err(SIZE_MISMATCH));
     assert_eq!(h.stage_closes.get(), 1);
     assert_eq!(s.deferred.len(), 1);
     assert_eq!(h.files.borrow().len(), 1);
@@ -978,9 +1091,7 @@ fn only_an_owner_cancel_acknowledges_an_interrupted_upload() {
         let mut s = State::default();
         let id = open(&h, &mut s);
         let mut req = if tree {
-            let mut req = tree_upload(&id);
-            req.data.clear();
-            req
+            tree_upload(&h, &id)
         } else {
             let mut req = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
             req.query.insert("path".into(), "/file".into());
@@ -988,7 +1099,7 @@ fn only_an_owner_cancel_acknowledges_an_interrupted_upload() {
             req
         };
         req.upload = "interrupt".into();
-        assert!(s.http(&h, req).is_err());
+        assert!(finish_request(&mut s, &h, req).is_err());
         assert!(h.canceled.get());
         h.canceled.set(false);
         let task = s.tasks[0].id().to_owned();
@@ -1022,9 +1133,9 @@ fn late_cancel_preserves_real_size_errors_and_committed_or_uncertain_uploads() {
         let mut req = request("PUT", &format!("/sessions/{id}/file"), Value::Null);
         req.query.insert("path".into(), "/file".into());
         req.query.insert("size".into(), size.to_string());
-        req.data = STANDARD.encode("data");
+        h.body(&mut req, b"data");
         h.lose_rename_reply.set(lost);
-        let result = s.http(&h, req);
+        let result = finish_request(&mut s, &h, req);
         let task = s.tasks[0].id().to_owned();
         assert_eq!(s.tasks[0].view["state"], state);
         if state == "failed" {
@@ -1052,7 +1163,7 @@ fn skipped_conflicts_and_owner_only_transfer_history() {
     h.files
         .borrow_mut()
         .insert("priv/existing".into(), Some(vec![]));
-    assert_eq!(s.http(&h, put), Err(EXISTS));
+    assert_eq!(finish_request(&mut s, &h, put), Err(EXISTS));
     assert_eq!(s.tasks[0].view["state"], "conflict");
     s.cancel(&h, "other", &task, true).unwrap();
     assert_eq!(s.tasks[0].view["state"], "conflict");
@@ -2121,4 +2232,123 @@ fn canceled_tick_cleans_the_partial_write_and_preserves_the_next_job() {
         h.files.borrow()["other/dst/file"],
         Some(b"archive".to_vec())
     );
+}
+
+fn parallel_request(session: &str, id: &str, size: usize) -> Request {
+    let mut r = request("POST", &format!("/sessions/{session}/uploads"), Value::Null);
+    for (k, v) in [
+        ("path", "/file"),
+        ("size", &size.to_string()),
+        ("partSize", "65536"),
+        ("conflict", "prompt"),
+        ("taskId", id),
+        ("batchId", id),
+    ] {
+        r.query.insert(k.into(), v.into());
+    }
+    r
+}
+
+#[test]
+fn part_size_is_validated_before_allocating_a_stage() {
+    let h = Fixture::default();
+    let mut state = State::default();
+    let sid = open(&h, &mut state);
+    let id = h.uuid().unwrap();
+    for part in [65_535, (32 << 20) + 1, 32 << 20] {
+        let mut req = parallel_request(&sid, &id, 64 << 20);
+        req.query.insert("partSize".into(), part.to_string());
+        let response = state.http(&h, req);
+        if part == 32 << 20 {
+            response.unwrap();
+        } else {
+            assert_eq!(response, Err(INVALID_FILE));
+        }
+    }
+}
+
+#[test]
+fn pending_parts_are_owned_cancellable_and_never_publish_on_timeout() {
+    let h = Fixture::default();
+    let mut state = State::default();
+    let sid = open(&h, &mut state);
+    for mode in ["cancel", "expire", "abort", "close"] {
+        let id = h.uuid().unwrap();
+        let base = format!("/sessions/{sid}/uploads/{id}");
+        state.http(&h, parallel_request(&sid, &id, 65539)).unwrap();
+        let part = || {
+            let mut r = request("PUT", &format!("{base}/parts/1"), Value::Null);
+            h.body(&mut r, b"end");
+            r
+        };
+        let mut foreign = part();
+        foreign.session = "foreign".into();
+        assert_eq!(state.http(&h, foreign), Err(MISSING));
+        let ticket = state.http(&h, part()).unwrap();
+        assert_eq!(state.http(&h, part()), Err(CONFLICT));
+        assert_eq!(
+            state.http(
+                &h,
+                request("POST", &format!("{base}/complete"), Value::Null)
+            ),
+            Err(SIZE_MISMATCH)
+        );
+        match mode {
+            "cancel" => state.cancel(&h, "tester", &id, false).unwrap(),
+            "expire" => state.expire_uploads(&h, u64::MAX),
+            "abort" => {
+                state
+                    .resume_upload(&h, json!({"id":ticket["wait"],"cancel":true}))
+                    .unwrap();
+            }
+            _ => {
+                state
+                    .http(
+                        &h,
+                        request("DELETE", &format!("/sessions/{sid}"), Value::Null),
+                    )
+                    .unwrap();
+            }
+        }
+        assert!(
+            state.uploads.is_empty() && state.writes.is_empty() && h.writes.borrow().is_empty()
+        );
+        assert!(h.files.borrow().is_empty());
+        assert_eq!(
+            state.resume_upload(&h, json!({"id":ticket["wait"]})),
+            Err(MISSING)
+        );
+    }
+}
+
+#[test]
+fn small_uploads_yield_and_publish_only_after_sftp_ack() {
+    let h = Fixture::default();
+    let mut state = State::default();
+    let sid = open(&h, &mut state);
+    let mut first = parallel_request(&sid, &h.uuid().unwrap(), 3);
+    h.body(&mut first, b"abc");
+    let mut second = parallel_request(&sid, &h.uuid().unwrap(), 2);
+    second.query.insert("path".into(), "/two".into());
+    h.body(&mut second, b"xy");
+    let a = state.http(&h, first).unwrap();
+    let b = state.http(&h, second).unwrap();
+    assert_eq!(h.writes.borrow().len(), 2);
+    assert!(!h.files.borrow().contains_key("priv/file"));
+    for pending in [b, a] {
+        state
+            .resume_upload(&h, json!({"id":pending["wait"]}))
+            .unwrap();
+    }
+    assert_eq!(h.files.borrow()["priv/file"], Some(b"abc".to_vec()));
+    assert_eq!(h.files.borrow()["priv/two"], Some(b"xy".to_vec()));
+    let mut truncated = parallel_request(&sid, &h.uuid().unwrap(), 7);
+    truncated.query.insert("path".into(), "/three".into());
+    let pending = state.http(&h, truncated).unwrap();
+    assert_eq!(
+        state.resume_upload(&h, json!({"id":pending["wait"]})),
+        Err(SIZE_MISMATCH)
+    );
+    assert!(state.uploads.is_empty() && state.writes.is_empty());
+    assert_eq!(h.files.borrow().len(), 2);
 }

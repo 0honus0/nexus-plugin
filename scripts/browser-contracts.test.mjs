@@ -18,7 +18,7 @@ for (const Client of [WorkspaceClient, FileClient]) {
 			const request = new AbortController();
 			const begun = Promise.withResolvers();
 			const http = {
-				async request(_path, { signal }) {
+				async stream(_path, { signal }) {
 					begun.resolve(signal);
 					return new Promise((_, reject) =>
 						signal.addEventListener('abort', () => reject(signal.reason), { once: true }),

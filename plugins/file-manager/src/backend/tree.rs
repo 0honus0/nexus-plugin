@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     remote::{Cursor, Session},
     runtime::State,
-    stream::{check_staged, disposition, ChunkStream, Chunks, Download, Source, Upload, CHUNK},
+    stream::{check_staged, disposition, ChunkStream, Chunks, Download, Source, CHUNK},
     transfer::Task,
 };
 use multipart_ng::server::Multipart;
@@ -141,7 +141,7 @@ fn upload(
         .map(|v| v.trim_matches('"'))
         .filter(|v| !v.is_empty() && v.len() <= 70)
         .ok_or(INVALID_FILE)?;
-    let mut form = Multipart::with_body(Upload::new(host, req)?, boundary);
+    let mut form = Multipart::with_body(req.reader(host).map_err(|_| INVALID_FILE)?, boundary);
     let manifest: Manifest = {
         let part = form
             .read_entry()
@@ -376,21 +376,21 @@ impl State {
         task.view["archive"] = json!(true);
         task.view["label"] = json!(ticket.name);
         let task_id = task.id().to_string();
-        let stream = host.uuid()?;
+        let pending = self.bodies.reserve(host)?;
         self.enqueue(task)?;
         let ticket = self.tickets.remove(id).unwrap();
         let source = Source::Archive(Box::new(Archive::new(ticket)));
-        self.downloads.insert(
-            stream.clone(),
-            Download {
+        self.bodies.respond(
+            pending,
+            json!({"status":200,"headers":headers}),
+            crate::stream::Body::Download(Box::new(Download {
                 session: s.clone(),
                 task: Some(task_id),
                 source,
                 bytes: 0,
                 expires: now() + 120000,
-            },
-        );
-        Ok(json!({"status":200,"headers":headers,"stream":stream}))
+            })),
+        )
     }
 }
 

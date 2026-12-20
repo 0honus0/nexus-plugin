@@ -391,7 +391,7 @@ impl Service {
         if req.session.is_empty() || req.origin.is_empty() {
             return Err(Problem(401, "AUTH_REQUIRED"));
         }
-        if !req.query.is_empty() || !req.data.is_empty() || !req.upload.is_empty() {
+        if !req.query.is_empty() || !req.upload.is_empty() {
             return Err(INVALID);
         }
         let owner = Owner::Browser {

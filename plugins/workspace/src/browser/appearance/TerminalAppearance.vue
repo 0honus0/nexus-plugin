@@ -1,13 +1,14 @@
 <script setup lang="ts">
+	import { useWorkspaceServices } from '../workspace-services.js';
 	import { ref } from 'vue';
 	import { Palette, Image, Settings2, Type } from '@lucide/vue';
-	import { UiTabs } from 'nexus-terminal/browser/ui';
 	import type { LayoutProfile } from '../../shared/layout-types.js';
 	import type { WorkspaceI18n } from '../workspace-i18n';
 	import TerminalThemes from './TerminalThemes.vue';
 	import WorkspaceGeneralSettings from './WorkspaceGeneralSettings.vue';
 	import TerminalBackgrounds from './TerminalBackgrounds.vue';
 	import TerminalDisplaySettings from './TerminalDisplaySettings.vue';
+	const UiTabs = useWorkspaceServices().ui.getUiTabs();
 	defineProps<{ i18n: WorkspaceI18n; active: boolean; profile: LayoutProfile }>();
 	const tab = ref('display');
 </script>

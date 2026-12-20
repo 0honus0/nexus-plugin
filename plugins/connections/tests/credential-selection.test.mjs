@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ref, shallowRef } from 'vue';
-import { inlineCredentialInput } from '../../../shared/browser/connections/inline-credential.ts';
+
 import { ConnectionInputSchema, ConnectionSchema } from '../src/shared/connection-types.ts';
 import { acceptsCredential, useCredentialSelection } from '../src/browser/credential-selection.ts';
 
@@ -89,6 +89,23 @@ test('pasted names require a choice only when ambiguous and retain the exact cho
 	assert.equal(selection.credentialId.value, 'none');
 });
 
+test('a missing selection stays invalid until explicitly cleared or resolved again', () => {
+	const items = shallowRef([first]);
+	const loaded = ref(false);
+	const selection = useCredentialSelection(shallowRef({ loaded, items }), ref('ssh'), first.id);
+	assert.equal(selection.selectionIssue.value, 'CREDENTIALS_CATALOG_UNAVAILABLE');
+	loaded.value = true;
+	assert.equal(selection.selectionIssue.value, undefined);
+	items.value = [second];
+	assert.equal(selection.selectionIssue.value, 'CREDENTIALS_NOT_FOUND');
+	assert.equal(selection.credentialId.value, first.id);
+	items.value = [first];
+	assert.equal(selection.selectionIssue.value, undefined);
+	items.value = [];
+	selection.credentialId.value = 'none';
+	assert.equal(selection.selectionIssue.value, undefined);
+});
+
 test('an unlinked saved connection remains unlinked when a pasted username has a unique match', () => {
 	const api = shallowRef({ loaded: ref(true), items: shallowRef([first]) });
 	for (const initial of [undefined, null]) {
@@ -126,26 +143,6 @@ test('switching protocols filters manual and automatic credential choices before
 	api.value = undefined;
 	assert.equal(auto.credentialId.value, undefined);
 	assert.equal(auto.canInlineCreate.value, false);
-});
-
-test('inline credential payload includes only the selected method', () => {
-	const draft = { name: '', username: ' user ', password: ' secret ', privateKey: 'key', passphrase: 'phrase' };
-	const common = { name: 'user@host', username: 'user' };
-	const prefix = 'a'.repeat(119);
-	assert.equal(inlineCredentialInput('password', draft, prefix + '🔥')?.name, prefix);
-	assert.deepEqual(inlineCredentialInput('password', draft, common.name), {
-		...common,
-		type: 'password',
-		password: draft.password,
-	});
-	assert.deepEqual(inlineCredentialInput('privateKey', draft, common.name), {
-		...common,
-		type: 'privateKey',
-		privateKey: 'key',
-		passphrase: 'phrase',
-	});
-	assert.equal(inlineCredentialInput('password', { ...draft, password: '' }, common.name), undefined);
-	assert.equal(inlineCredentialInput('privateKey', { ...draft, username: '' }, common.name), undefined);
 });
 
 test('only connection inputs supply optional defaults, catalog entries must include saved fields', () => {

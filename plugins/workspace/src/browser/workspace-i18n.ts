@@ -1,4 +1,4 @@
-import { localized, errorNotices } from '../../../../shared/browser/i18n/messages.js';
+import { localized, errorNotices } from './locale.js';
 import { useI18n } from 'vue-i18n';
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import { messages as baseMessages } from './messages.js';

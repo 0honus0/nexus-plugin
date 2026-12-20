@@ -67,7 +67,7 @@ impl Direct {
         };
         self.close_unconfirmed = true;
         let copied = match src
-            .call(host, "transfer.close", json!({"id":id}))
+            .call(host, "operation.close", json!({"operationId":id}))
             .map_err(|_| UNKNOWN)?["state"]
             .as_str()
         {
@@ -90,7 +90,7 @@ impl Direct {
     ) -> Result<Outcome, Problem> {
         let Some(id) = self.id.as_ref() else {
             let args = json!({
-                "targetHandle":if method == Method::Local { &src.handle } else { &dst.handle },
+                "targetSessionId":if method == Method::Local { &src.handle } else { &dst.handle },
                 "method":method.name(),
                 "path":path,
                 "destination":tmp
@@ -101,7 +101,7 @@ impl Direct {
             return match result["state"].as_str() {
                 Some("unavailable") => Ok(Outcome::Unavailable),
                 Some("running") => {
-                    self.id = Some(text(&result["id"]).map_err(|_| UNKNOWN)?.into());
+                    self.id = Some(text(&result["operationId"]).map_err(|_| UNKNOWN)?.into());
                     Ok(Outcome::Running {
                         bytes: 0,
                         method: None,
@@ -111,7 +111,7 @@ impl Direct {
             };
         };
         let result = src
-            .call(host, "transfer.poll", json!({"id":id}))
+            .call(host, "operation.poll", json!({"operationId":id}))
             .map_err(dispatch_error)?;
         let selected = match result.get("method").and_then(Value::as_str) {
             Some("local") if method == Method::Local => Some(Method::Local),

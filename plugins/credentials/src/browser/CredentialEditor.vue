@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { usePrivateKeyUpload } from '../../../../shared/browser/credentials/use-private-key-upload.js';
+	import { usePrivateKeyUpload } from './use-private-key-upload.js';
 	import { ref, computed, useId, onScopeDispose, watch } from 'vue';
 	import type { PluginViewApi } from 'nexus-terminal/browser';
 	import { useI18n } from 'vue-i18n';
@@ -81,7 +81,7 @@
 </script>
 <template>
 	<UiDialog
-		class="plugin-catalog-editor credentials-editor"
+		class="credentials-editor"
 		size="md"
 		:open="true"
 		:title="t(credential ? 'edit' : 'add')"

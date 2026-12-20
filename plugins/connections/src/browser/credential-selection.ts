@@ -49,12 +49,15 @@ export function useCredentialSelection(
 		return !chosenId.value && (matches.value ?? catalog.value)?.length === 0 ? 'create' : 'select';
 	});
 
-	// The select hides incompatible entries; that is not an explicit choice
-	// to unlink. A pasted username is also unresolved until the initial list.
+	// Keep an incompatible link until the user replaces or explicitly clears it.
+	// A pasted username is unresolved until the initial catalog loads.
 	const selectionIssue = computed(() => {
 		if (credentialMode.value !== 'select') return;
-		if (chosenId.value && chosenId.value !== 'none' && credentialId.value === undefined)
-			return 'CREDENTIALS_KEY_TYPE_UNSUPPORTED';
+		if (chosenId.value && chosenId.value !== 'none') {
+			if (!catalog.value) return 'CREDENTIALS_CATALOG_UNAVAILABLE';
+			if (credentialId.value === undefined) return 'CREDENTIALS_KEY_TYPE_UNSUPPORTED';
+			if (!catalog.value.some(({ id }) => id === chosenId.value)) return 'CREDENTIALS_NOT_FOUND';
+		}
 		if (!chosenId.value && addressUsername.value && !catalog.value) return 'CREDENTIALS_CATALOG_UNAVAILABLE';
 	});
 

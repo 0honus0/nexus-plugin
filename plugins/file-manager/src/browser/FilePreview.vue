@@ -41,7 +41,7 @@
 	} from './preview-document.js';
 	import type { DocxPreview } from './docx-preview.js';
 	import type { SpreadsheetLocation, SpreadsheetSource } from './spreadsheet-preview.js';
-	import { localized } from '../../../../shared/browser/i18n/messages.js';
+	import { localized } from './locale.js';
 	import { messages } from './messages.js';
 	import {
 		isTextEncoding,
@@ -52,7 +52,7 @@
 	} from '../shared/workspace-text-types.js';
 	import { TextFileError } from './files/text-stream.js';
 
-	import { usePinchZoom } from '../../../../shared/browser/composables/use-pinch-zoom.mjs';
+	import { useFileManagerServices } from './file-manager-services.js';
 	import './preview-scrollport.css';
 
 	const CodeEditor = defineAsyncComponent(() => import('./CodeEditor.vue'));
@@ -470,7 +470,7 @@
 	);
 
 	let pinchBaseline = 100;
-	usePinchZoom(
+	useFileManagerServices().ui.usePinchZoom(
 		zoomFrame,
 		() => {
 			pinchBaseline = currentZoom();

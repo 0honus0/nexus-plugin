@@ -1,4 +1,5 @@
 //! Passkey management and the host's WebAuthn login method.
+use nexus_plugin::{LoginStatus, LOGIN_HANDLE, LOGIN_STATUS};
 mod ceremony;
 mod records;
 mod wire;
@@ -10,7 +11,7 @@ use std::sync::{LazyLock, Mutex, TryLockError};
 
 export_plugin!(
     "@nexus-terminal/passkey",
-    &["http.handle", "rpc.handle", "plugin.stop"],
+    &["http.handle", LOGIN_HANDLE, LOGIN_STATUS, "plugin.stop"],
     dispatch,
     reset = reset
 );
@@ -37,15 +38,12 @@ fn reset() -> bool {
 
 fn dispatch(host: &dyn Host, method: &str, input: Value) -> ResultValue {
     match method {
-        "http.handle" => {
+        "http.handle" | LOGIN_HANDLE => {
             let req = serde_json::from_value(input).map_err(|_| INVALID)?;
             PENDING.lock().map_err(|_| FAILED)?.http(host, req)
         }
-        "rpc.handle" if input["method"] == "auth.status" => {
-            let origin = input["input"]["origin"].as_str().ok_or(INVALID)?;
-            if input != json!({"method":"auth.status","input":{"origin":origin}}) {
-                return Err(INVALID);
-            }
+        LOGIN_STATUS => {
+            let LoginStatus { origin } = serde_json::from_value(input).map_err(|_| INVALID)?;
             let ready = records::load(host)?
                 .iter()
                 .any(|r| origin.is_empty() || r.info.origin == origin);

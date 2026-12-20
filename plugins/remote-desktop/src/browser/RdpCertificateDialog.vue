@@ -1,9 +1,9 @@
 <script setup lang="ts">
 	import { computed } from 'vue';
 	import { UiButton } from 'nexus-terminal/browser/ui';
-	import ServerIdentityDialog from '../../../../shared/browser/connections/ServerIdentityDialog.vue';
-	import type { IdentityRow } from '../../../../shared/browser/connections/connection-view-types.js';
-	import type { DesktopCertificate } from '../shared/desktop-session.js';
+	import ServerIdentityDialog from './connections/ServerIdentityDialog.vue';
+	import type { IdentityRow } from './connections/FingerprintRows.vue';
+	import type { DesktopCertificate } from '@nexus-terminal/desktop-tools/desktop-api';
 
 	const { certificate, t } = defineProps<{
 		certificate?: DesktopCertificate;

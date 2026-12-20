@@ -4,9 +4,7 @@
 	import { FileUp } from '@lucide/vue';
 	import type { PluginWindowApi } from 'nexus-terminal/browser';
 	import { UiButton, UiDialog, UiField, UiInput, UiSelect } from 'nexus-terminal/browser/ui';
-	import { credentialLabels } from '../../../../shared/browser/credentials/credential-labels.js';
 	import type { Connection } from '../shared/connection-types.js';
-	import { connectionEndpoint } from './connection-presentation.js';
 	import {
 		editProfiles,
 		exportProfiles,
@@ -60,13 +58,18 @@
 				const auth = route.credentialId ? t('route.proxyCredential') : t('route.noProxyCredential');
 				choices.push({
 					value: id,
-					label: [name, t('route.modes.' + route.protocol), connectionEndpoint(route), auth].join(' · '),
+					label: [
+						name,
+						t('route.modes.' + route.protocol),
+						client.network.value?.formatEndpoint(route),
+						auth,
+					].join(' · '),
 				});
 			}
 			return choices;
 		}
 		const protocols = [...new Set(items.value.map((item) => item.type))];
-		const labels = credentialLabels(credentials.value);
+		const labels = client.credentials.value?.credentialLabels(credentials.value);
 		return [
 			{ value: 'none', label: t('noCredential') },
 			...credentials.value
@@ -74,7 +77,7 @@
 				.map((credential) => ({
 					value: credential.id,
 					label:
-						(labels.get(credential.id) ?? credential.name) +
+						(labels?.get(credential.id) ?? credential.name) +
 						' · ' +
 						credential.username +
 						' · ' +
@@ -214,7 +217,7 @@
 		@close-auto-focus="emit('closeAutoFocus', $event)"
 	>
 		<div class="connections-form connections-batch">
-			<ConnectionBatchChecks v-if="inspected" :items="items" :view="view" />
+			<ConnectionBatchChecks v-if="inspected" :items="items" />
 			<template v-else-if="plan">
 				<div v-if="stopped" role="alert" class="connections-batch__error">
 					{{ t('batch.interrupted', { count: completed.size, total: plan.length }) }}
@@ -227,11 +230,13 @@
 					<li v-for="({ input, jumps }, index) in plan" :key="index">
 						<div class="connections-batch__item">
 							<strong>{{ index + 1 }} · {{ input.name }}</strong>
-							<bdi dir="ltr">{{ input.type.toUpperCase() }} · {{ connectionEndpoint(input) }}</bdi>
+							<bdi dir="ltr"
+								>{{ input.type.toUpperCase() }} · {{ client.network.value?.formatEndpoint(input) }}</bdi
+							>
 							<span v-if="jumps">{{ t('batch.jumps', { rows: jumps.join(', ') }) }}</span>
 							<span v-if="input.route?.kind === 'proxy'"
 								>{{ t('route.modes.' + input.route.protocol) }} ·
-								{{ connectionEndpoint(input.route) }}</span
+								{{ client.network.value?.formatEndpoint(input.route) }}</span
 							>
 						</div>
 						<span v-if="completed.has(index)">{{ t('batch.saved') }}</span>
@@ -324,7 +329,8 @@
 							><input type="checkbox" v-model="selected" :value="item.id" />
 							<span class="connections-batch__item">
 								<strong>{{ item.name }}</strong><bdi dir="ltr"
-									>{{ item.type.toUpperCase() }} · {{ connectionEndpoint(item) }}</bdi
+									>{{ item.type.toUpperCase() }} ·
+									{{ client.network.value?.formatEndpoint(item) }}</bdi
 								>
 							</span>
 						</label>

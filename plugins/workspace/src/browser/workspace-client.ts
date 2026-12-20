@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { HttpProblemSchema, PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
-import { describeWorkspaceError } from '../../../../shared/browser/workspace/workspace-error.js';
+import { terminalErrorCode } from './workspace-error.js';
 
 function isHttpRequestCanceled(cause: unknown): boolean {
 	return cause instanceof DOMException && cause.name === 'AbortError';
@@ -54,8 +54,7 @@ export class WorkspaceClient {
 
 	readonly report = (cause: unknown) => {
 		if (this.signal.aborted || isHttpRequestCanceled(cause)) return;
-		const error = describeWorkspaceError(cause, 'request', 'WORKSPACE_OPERATION_FAILED');
-		const code = typeof error.code === 'string' ? error.code : 'WORKSPACE_OPERATION_FAILED';
+		const code = terminalErrorCode(cause);
 		this.ctx.app.log.report({ level: 'error', code, userVisible: true });
 	};
 }

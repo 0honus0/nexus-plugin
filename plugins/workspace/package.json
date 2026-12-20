@@ -15,10 +15,12 @@
       "backend": "native/backend.so"
     },
     "dependsOn": {
+      "@nexus-terminal/document": "~0.0.1",
       "@nexus-terminal/credentials": "~0.0.1",
       "@nexus-terminal/connections": "~0.0.1",
-      "@nexus-terminal/remote-tools": "~0.0.1",
-      "@nexus-terminal/ssh": "~0.0.1"
+      "@nexus-terminal/ssh-tools": "~0.0.1",
+      "@nexus-terminal/ui": "~0.0.1",
+      "@nexus-terminal/utils": "~0.0.1"
     },
     "optionalServices": {
       "@nexus-terminal/file-manager": "~0.0.1"

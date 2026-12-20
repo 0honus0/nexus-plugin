@@ -3,7 +3,6 @@ import test from 'node:test';
 import { ref, shallowRef } from 'vue';
 import { PluginHttpError } from 'nexus-terminal/browser';
 import { ConnectionsClient } from '../src/browser/connections-client-api.ts';
-import { readWithRetry } from '../../../shared/browser/async/read-with-retry.mjs';
 
 const id = crypto.randomUUID();
 const auth = crypto.randomUUID();
@@ -18,6 +17,17 @@ const input = {
 };
 const saved = { ...input, id, tags: ['A'], notes: 'internal', credentialId: auth, createdAt: 10, updatedAt: 11 };
 const credential = { id: auth, name: 'key', username: 'guest', type: 'privateKey' };
+
+test('host trust accumulates jump and target confirmations without modifying earlier decisions', () => {
+	const { service } = new ConnectionsClient({ use() {} });
+	const jump = { fingerprint: 'first', jump: { connectionId: id } };
+	const previous = service.acceptHost({}, jump);
+	const target = service.acceptHost(previous, { fingerprint: 'target' });
+	const replaced = service.acceptHost(target, { ...jump, fingerprint: 'updated' });
+	assert.deepEqual(previous, { jumpHostFingerprints: { [id]: 'first' } });
+	assert.deepEqual(target, { jumpHostFingerprints: { [id]: 'first' }, hostKeyFingerprint: 'target' });
+	assert.deepEqual(replaced, { jumpHostFingerprints: { [id]: 'updated' }, hostKeyFingerprint: 'target' });
+});
 
 test('published metadata excludes edit state, responds to newly loaded credentials and leaves other consumers alive', async () => {
 	const owner = new AbortController();
@@ -194,9 +204,23 @@ test('an explicit retry cannot run after its owner was disposed', async () => {
 	const owner = new AbortController();
 	let retry;
 	let calls = 0;
-	await readWithRetry({ report: (event) => (retry = event.retry) }, owner.signal, 'FAIL', async () => {
-		if (++calls === 1) throw new Error('temporary');
+	const client = new ConnectionsClient({
+		signal: owner.signal,
+
+		use() {},
+
+		app: {
+			log: {
+				report: (event) => {
+					retry = event.retry;
+				},
+			},
+		},
 	});
+	client.refresh = async () => {
+		if (++calls === 1) throw new Error('temporary');
+	};
+	await client.reload(owner.signal);
 	await retry.run();
 	owner.abort();
 	await retry.run();

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { ChevronDown, ChevronUp, KeyRound, X } from '@lucide/vue';
+	import { ChevronDown, ChevronUp, X } from '@lucide/vue';
 	import { UiButton, UiField, UiInput, UiSelect } from 'nexus-terminal/browser/ui';
 	import { computed } from 'vue';
 	import { useI18n } from 'vue-i18n';
@@ -7,11 +7,11 @@
 
 	const props = defineProps<{
 		jumpOptions: readonly { value: string; label: string }[];
+		proxyIssue?: string;
 		proxyCredentials: readonly { value: string; label: string }[];
 		disabled: boolean;
-		canPick: boolean;
 	}>();
-	const emit = defineEmits<{ pick: [] }>();
+	const emit = defineEmits<{ selectCredential: [id?: string] }>();
 	const route = defineModel<SshRoute>({ required: true });
 	const { t } = useI18n({ useScope: 'parent' });
 	const modes = ['direct', 'socks5', 'http-connect', 'jump'] as const;
@@ -58,7 +58,7 @@
 </script>
 
 <template>
-	<UiField :label="t('route.mode')" v-slot="{ id }">
+	<UiField :label="t('route.title')" v-slot="{ id }">
 		<UiSelect :id="id" v-model="mode" :options="options" block :disabled="disabled" />
 	</UiField>
 	<template v-if="route.kind === 'proxy'">
@@ -90,25 +90,16 @@
 			</UiField>
 		</div>
 		<UiField :label="t('route.proxyCredential')" v-slot="{ id }">
-			<div class="connections-credential">
-				<UiSelect
-					:id="id"
-					:model-value="route.credentialId ?? 'none'"
-					:options="proxyCredentials"
-					block
-					:disabled="disabled"
-					@update:model-value="route.credentialId = $event === 'none' ? null : ($event ?? null)"
-				/>
-				<UiButton
-					icon-only
-					appearance="soft"
-					:disabled="disabled || !canPick"
-					:aria-label="t('pickCredential')"
-					@click="emit('pick')"
-				>
-					<KeyRound :size="16" aria-hidden="true" />
-				</UiButton>
-			</div>
+			<UiSelect
+				:id="id"
+				:model-value="route.credentialId ?? 'none'"
+				:options="proxyCredentials"
+				:placeholder="proxyIssue"
+				:invalid="!!proxyIssue"
+				block
+				:disabled="disabled"
+				@update:model-value="emit('selectCredential', $event)"
+			/>
 		</UiField>
 	</template>
 	<template v-else-if="route.kind === 'jump'">

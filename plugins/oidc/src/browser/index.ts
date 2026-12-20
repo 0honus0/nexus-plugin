@@ -1,4 +1,3 @@
-import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
 import { ShieldCheck } from '@lucide/vue';
 import type { PluginModuleApi } from 'nexus-terminal/browser';
 import { defineAsyncComponent } from 'vue';
@@ -7,7 +6,6 @@ import { finishOidcPopupCallback, reportOidcFailure, resumeOidcSignIn, signInWit
 
 export const activate: PluginModuleApi['activate'] = (context) => {
 	context.app.log.registerMessages(notices);
-	attachPluginStylesheet(context, import.meta.url);
 
 	const preload = () => import('./OidcApp.vue');
 
@@ -16,7 +14,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			{
 				id: 'main',
 				icon: ShieldCheck,
-				label: messages.en.title,
+				label: 'OIDC',
 				component: defineAsyncComponent(preload),
 				preload,
 				defaultWindowSize: { width: 680, height: 700 },
@@ -26,7 +24,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 		login: [
 			{
 				id: 'oidc',
-				label: 'OpenID Connect',
+				label: messages.en.title,
 				icon: ShieldCheck,
 
 				async start(action) {

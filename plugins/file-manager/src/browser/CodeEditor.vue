@@ -60,7 +60,8 @@
 	import 'monaco-editor/language/json/monaco.contribution';
 	import { editor } from 'monaco-editor/editor/editor.api';
 	import { nextTick, onMounted, useTemplateRef, watch } from 'vue';
-	import { useEventListener, useMutationObserver, useResizeObserver } from '@vueuse/core';
+	import { useEventListener, useResizeObserver } from '@vueuse/core';
+	import { useUiThemeMode } from 'nexus-terminal/browser/ui';
 	import type { EditorSettings } from './editor-preferences.js';
 
 	const props = defineProps<{
@@ -75,7 +76,7 @@
 	const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
 	const viewState = defineModel<editor.ICodeEditorViewState>('viewState');
 	const host = useTemplateRef('host');
-	const root = document.documentElement;
+	const mode = useUiThemeMode();
 	const minimapMinimumWidth = 520;
 	let instance: editor.IStandaloneCodeEditor | undefined;
 	let model: editor.ITextModel | undefined;
@@ -83,17 +84,12 @@
 	let pinch = false;
 
 	function editorTheme(): 'vs' | 'vs-dark' {
-		const { uiMode, uiThemeMode } = root.dataset;
-		return uiThemeMode === 'dark' || (uiThemeMode !== 'light' && uiMode === 'dark') ? 'vs-dark' : 'vs';
+		return mode.value === 'dark' ? 'vs-dark' : 'vs';
 	}
 
-	useMutationObserver(
-		root,
-		() => {
-			if (instance) editor.setTheme(editorTheme());
-		},
-		{ attributeFilter: ['data-ui-mode', 'data-ui-theme-mode'] },
-	);
+	watch(mode, () => {
+		if (instance) editor.setTheme(editorTheme());
+	});
 
 	function layout() {
 		const width = host.value?.clientWidth ?? 0;

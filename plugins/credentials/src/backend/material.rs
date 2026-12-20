@@ -12,21 +12,6 @@ fn text(input: &Object, field: &str) -> Result<String, Problem> {
     Ok(value.to_owned())
 }
 
-fn validate_key(host: &dyn Host, input: &Object) -> Result<(), Problem> {
-    let (status, body) = host
-        .rpc()
-        .call("@nexus-terminal/ssh", "key.validate", json!(input))
-        .map_err(|_| FAILED)?;
-    match status {
-        200 => Ok(()),
-        201..=499 if body["code"] == "SSH_PRIVATE_KEY_REQUIRED" => {
-            Err(Problem(400, "CREDENTIALS_PRIVATE_KEY_REQUIRED"))
-        }
-        201..=499 => Err(Problem(400, "CREDENTIALS_KEY_INVALID")),
-        _ => Err(FAILED),
-    }
-}
-
 impl Stored {
     pub fn open(&self, host: &dyn Host) -> Result<Object, Problem> {
         let decoded = host
@@ -63,11 +48,7 @@ impl Stored {
         Ok(secret)
     }
 
-    fn material(
-        &mut self,
-        host: &dyn Host,
-        input: &Object,
-    ) -> Result<nexus_plugin::SecretChange, Problem> {
+    fn material(&mut self, input: &Object) -> Result<nexus_plugin::SecretChange, Problem> {
         let mut secret = Object::new();
         match self.metadata.kind.as_str() {
             "password" => {
@@ -95,7 +76,6 @@ impl Stored {
                 if !phrase.is_empty() {
                     secret.insert("passphrase".into(), json!(phrase));
                 }
-                validate_key(host, &secret)?;
                 self.metadata.has_passphrase = !phrase.is_empty();
             }
             _ => return Err(BAD),
@@ -208,7 +188,7 @@ impl Vault {
             .to_owned();
         m.updated_at = now.max(m.updated_at.checked_add(1).ok_or(FAILED)?);
         if index.is_none() || has_secret {
-            self.secret = Some(item.material(host, &input)?);
+            self.secret = Some(item.material(&input)?);
         }
         Ok((item, true))
     }

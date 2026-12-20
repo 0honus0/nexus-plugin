@@ -11,12 +11,13 @@
     "kind": "application",
     "icon": "monitor",
     "entry": {
-      "frontend": "dist/browser/index.js",
-      "backend": "native/backend.so"
+      "frontend": "dist/browser/index.js"
     },
     "dependsOn": {
       "@nexus-terminal/connections": "~0.0.1",
-      "@nexus-terminal/credentials": "~0.0.1"
+      "@nexus-terminal/credentials": "~0.0.1",
+      "@nexus-terminal/utils": "~0.0.1",
+      "@nexus-terminal/desktop-tools": "~0.0.1"
     },
     "i18n": {
       "zh-CN": {

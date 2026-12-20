@@ -187,7 +187,7 @@ impl State {
             .filter(|s| {
                 (s.socket.is_none() && s.expires <= time)
                     || check
-                        && s.call(host, "ssh.state", json!({}))
+                        && s.call(host, "session.state", json!({}))
                             .is_ok_and(|v| v["state"] == "closed")
             })
             .map(|s| s.id.clone())

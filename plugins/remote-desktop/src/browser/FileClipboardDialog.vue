@@ -6,7 +6,7 @@
 		RemoteDesktopClipboardFile,
 		RemoteDesktopFileClipboard,
 		RemoteDesktopFileClipboardState,
-	} from './desktop-peer';
+	} from '@nexus-terminal/desktop-tools/desktop-api';
 
 	const props = defineProps<{ clipboard?: RemoteDesktopFileClipboard; t(key: string): string }>();
 	const emit = defineEmits<{ report: [code: string]; closeAutoFocus: [event: Event] }>();

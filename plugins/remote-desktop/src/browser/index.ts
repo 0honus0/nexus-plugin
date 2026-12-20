@@ -1,6 +1,9 @@
-import { localized } from '../../../../shared/browser/i18n/messages.js';
-import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
-import { defineAsyncComponent, defineComponent, h, shallowRef } from 'vue';
+import type { DesktopApi } from '@nexus-terminal/desktop-tools/desktop-api';
+import { localized } from './locale.js';
+
+import { defineAsyncComponent, defineComponent, h, shallowRef, provide } from 'vue';
+import { networkKey } from './network.js';
+import type { NetworkApi } from '@nexus-terminal/utils/network-api';
 import { Monitor } from '@lucide/vue';
 import type { PluginModuleApi, PluginWindowProps } from 'nexus-terminal/browser';
 import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
@@ -13,9 +16,10 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 		en: { ...messages.en.errors, ...messages.en.notices },
 		zh: { ...messages.zh.errors, ...messages.zh.notices },
 	});
-	attachPluginStylesheet(context, import.meta.url);
 
 	const services = shallowRef<{
+		desktop: DesktopApi;
+		network: NetworkApi;
 		connections: ConnectionsClientApi;
 		credentials: CredentialsClientApi;
 		dependencySignal: AbortSignal;
@@ -25,7 +29,17 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 		props: ['context', 'view'],
 
 		setup(props: PluginWindowProps) {
-			return () => (services.value ? h(App, { ...props, ...services.value }) : null);
+			provide(networkKey, services);
+			return () =>
+				services.value
+					? h(App, {
+							...props,
+							desktop: services.value.desktop,
+							credentials: services.value.credentials,
+							connections: services.value.connections,
+							dependencySignal: services.value.dependencySignal,
+						})
+					: null;
 		},
 	});
 	context.contribute({
@@ -45,6 +59,8 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 	});
 	context.use(
 		{
+			desktop: ['@nexus-terminal/desktop-tools', 'desktop'],
+			network: ['@nexus-terminal/utils', 'network'],
 			connections: ['@nexus-terminal/connections', 'connections'],
 			credentials: ['@nexus-terminal/credentials', 'credentials'],
 		},

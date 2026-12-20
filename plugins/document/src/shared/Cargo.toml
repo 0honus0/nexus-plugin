@@ -1,0 +1,18 @@
+[package]
+name = "nexus-document-client"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+nexus-plugin = { path = "../../../../../host/sdk/rust" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lib]
+path = "lib.rs"
+
+[features]
+test-host = []

@@ -1,12 +1,11 @@
 <script setup lang="ts">
-	import { credentialLabels } from '../../../../shared/browser/credentials/credential-labels.js';
 	import { computed, onMounted, onScopeDispose, ref, useId, watch } from 'vue';
 	import { useI18n } from 'vue-i18n';
 	import type { PluginWindowApi } from 'nexus-terminal/browser';
 	import { UiButton, UiDialog, UiField, UiInput, UiSelect } from 'nexus-terminal/browser/ui';
 	import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
-	import type { DesktopProtocol } from '../shared/desktop-session.js';
+	import type { DesktopProtocol } from '@nexus-terminal/desktop-tools/desktop-api';
 	import { messages } from './messages.js';
 
 	const props = defineProps<{
@@ -39,7 +38,7 @@
 	const passwords = computed(() =>
 		signal.aborted ? [] : props.credentials.items.value.filter(({ type }) => type === 'password'),
 	);
-	const labels = computed(() => credentialLabels(passwords.value));
+	const labels = computed(() => props.credentials.credentialLabels(passwords.value));
 	const credentialOptions = computed(() => [
 		...(protocol.value === 'vnc' ? [{ value: 'none', label: t('create.noCredential') }] : []),
 		...passwords.value.map(({ id, name, username }) => ({

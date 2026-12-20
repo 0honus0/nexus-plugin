@@ -1,7 +1,7 @@
 <script setup lang="ts">
 	import { onScopeDispose, ref, watch } from 'vue';
 	import { UiButton, UiDialog } from 'nexus-terminal/browser/ui';
-	import { DesktopClipboardError, type DesktopClipboard } from './adapters/desktop-clipboard';
+	import type { DesktopClipboard } from '@nexus-terminal/desktop-tools/desktop-api';
 
 	const props = defineProps<{
 		clipboard?: DesktopClipboard;
@@ -56,10 +56,8 @@
 			}
 		} catch (cause) {
 			if (operation !== current) return;
-			emit(
-				'report',
-				cause instanceof DesktopClipboardError ? clipboardErrors[cause.reason] : actionErrors[action],
-			);
+			const reason = clipboard.errorReason(cause);
+			emit('report', reason ? clipboardErrors[reason] : actionErrors[action]);
 		} finally {
 			if (operation === current) busy.value = undefined;
 		}

@@ -8,7 +8,7 @@ import {
 	isUncertainTransferError,
 	type TransferTask,
 } from '../../shared/workspace-transfer-types';
-import { describeWorkspaceError } from '../../../../../shared/browser/workspace/workspace-error.js';
+import { describeFileError } from '../file-manager-error.js';
 import type { WorkspaceFilesState } from '../files/workspace-files-state';
 import { FileClient } from '../file-client';
 import { workspaceUuid } from '../workspace-uuid';
@@ -332,7 +332,7 @@ export class WorkspaceTransfers {
 	#finishUploadFailure(id: string, cause: unknown, signal: AbortSignal, submitted: boolean) {
 		const fallback =
 			submitted && cause instanceof TypeError ? 'WORKSPACE_TRANSFER_UNKNOWN' : 'WORKSPACE_OPERATION_FAILED';
-		const error = describeWorkspaceError(cause, 'upload', fallback, 'file-manager');
+		const error = describeFileError(cause, 'upload', fallback);
 		this.#settleUpload(id, {
 			state: signal.aborted ? 'canceled' : isUncertainTransferError(error.code) ? 'unknown' : 'failed',
 			error: signal.aborted ? undefined : error,

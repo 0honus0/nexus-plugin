@@ -6,9 +6,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-pub const SSH: &str = "@nexus-terminal/ssh";
-pub const TOOLS: &str = "@nexus-terminal/remote-tools";
-const CONNECTIONS: &str = "@nexus-terminal/connections";
+pub const TOOLS: &str = "@nexus-terminal/ssh-tools";
 const SESSION_LIMIT: usize = 64;
 const FIRST_ATTACH: Duration = Duration::from_secs(10);
 pub const DETACH: Duration = Duration::from_secs(120);
@@ -219,8 +217,13 @@ struct PendingHandle<'a> {
 impl Drop for PendingHandle<'_> {
     fn drop(&mut self) {
         if !self.handle.is_empty() {
-            *self.cleanup_unconfirmed |=
-                call(self.host, SSH, "ssh.close", json!({"handle":self.handle})).0 != 200;
+            *self.cleanup_unconfirmed |= call(
+                self.host,
+                TOOLS,
+                "session.close",
+                json!({"sessionId":self.handle}),
+            )
+            .0 != 200;
         }
     }
 }
@@ -235,6 +238,10 @@ impl Drop for PendingHandle<'_> {
     deny_unknown_fields
 )]
 enum Dial {
+    Test {
+        connection_id: String,
+        started: u64,
+    },
     Create {
         connection_id: String,
     },
@@ -252,7 +259,7 @@ enum Dial {
 impl Dial {
     fn dimensions(&self) -> (u32, u32) {
         match self {
-            Self::Create { .. } => (80, 24),
+            Self::Test { .. } | Self::Create { .. } => (80, 24),
             Self::Reconnect { cols, rows, .. } => (*cols, *rows),
         }
     }
@@ -269,7 +276,7 @@ fn dial_input(body: &Value, allowed: &str, id: &str) -> Reply {
     {
         return Err(INVALID);
     }
-    let mut input = json!({"id": id});
+    let mut input = json!({"connectionId":id});
     if let Some(stamp) = body.get("expectedUpdatedAt") {
         input["expectedUpdatedAt"] = json!(stamp.as_i64().filter(|v| *v >= 0).ok_or(INVALID)?);
     }
@@ -283,11 +290,13 @@ fn dial_input(body: &Value, allowed: &str, id: &str) -> Reply {
 
 fn defer(mut input: Value, state: Dial) -> Value {
     let (cols, rows) = state.dimensions();
-    input["terminal"] = json!({"term":"xterm-256color","cols":cols,"rows":rows});
+    if !matches!(state, Dial::Test { .. }) {
+        input["terminal"] = json!({"term":"xterm-256color","cols":cols,"rows":rows});
+    }
     json!({
-        "rpc": {"pluginId": CONNECTIONS, "method": "dial", "input": input},
+        "rpc": {"pluginId": TOOLS, "method": if matches!(state,Dial::Test{..}){"connection.test"}else{"session.open"}, "input": input},
         "state": state,
-        "discard": {"pluginId": SSH, "method": "ssh.close"}
+        "discard": {"pluginId": TOOLS, "method": "session.close"}
     })
 }
 
@@ -322,7 +331,7 @@ impl Session {
     }
 
     fn accept(&mut self, mut pending: PendingHandle<'_>, reply: &Value, dial: &Dial) -> Reply {
-        if reply["status"] != 200 {
+        if reply["status"] != 200 || reply["body"]["kind"] == "confirmation" {
             return dial_failure(reply);
         }
         let data = &reply["body"];
@@ -389,8 +398,13 @@ impl Session {
     pub fn close(&mut self, host: &dyn Host) {
         self.close_status(host);
         if !self.handle.is_empty() {
-            self.cleanup_unconfirmed |=
-                call(host, SSH, "ssh.close", json!({"handle":self.handle})).0 != 200;
+            self.cleanup_unconfirmed |= call(
+                host,
+                TOOLS,
+                "session.close",
+                json!({"sessionId":self.handle}),
+            )
+            .0 != 200;
             self.handle.clear();
             self.shell.clear();
         }
@@ -483,6 +497,39 @@ impl Registry {
         }
     }
 
+    fn test(mut body: Value) -> Reply {
+        let fields = body.as_object_mut().ok_or(INVALID)?;
+        let remember = fields
+            .remove("rememberTarget")
+            .unwrap_or(json!(false))
+            .as_bool()
+            .ok_or(INVALID)?;
+        let jumps = fields.remove("rememberJumpHosts").unwrap_or(json!([]));
+        let id = string(&body["connectionId"]);
+        if !valid_id(id)
+            || (remember && body.get("hostKeyFingerprint").is_none())
+            || !jumps.as_array().is_some_and(|v| {
+                v.len() <= 8
+                    && v.iter().all(|key| {
+                        key.as_str()
+                            .is_some_and(|k| body["jumpHostFingerprints"].get(k).is_some())
+                    })
+            })
+        {
+            return Err(INVALID);
+        }
+        let mut input = dial_input(&body, "connectionId", id)?;
+        input["rememberTarget"] = json!(remember);
+        input["rememberJumpHosts"] = jumps;
+        Ok(defer(
+            input,
+            Dial::Test {
+                connection_id: id.to_owned(),
+                started: now_ms(),
+            },
+        ))
+    }
+
     fn create(&self, body: &Value) -> Reply {
         let connection_id = string(&body["connectionId"]);
         if !valid_id(connection_id) {
@@ -507,7 +554,7 @@ impl Registry {
             host,
             cleanup_unconfirmed: &mut self.cleanup_unconfirmed,
             handle: if matches!(reply["status"].as_u64(), Some(200..=299)) {
-                string(&reply["body"]["handle"]).to_owned()
+                string(&reply["body"]["sessionId"]).to_owned()
             } else {
                 String::new()
             },
@@ -519,6 +566,23 @@ impl Registry {
             .map_err(|_| INVALID)?;
         let reply = &input["reply"];
         match &state {
+            Dial::Test {
+                connection_id,
+                started,
+            } => {
+                if reply["status"] != 200 || reply["body"]["kind"] == "confirmation" {
+                    return dial_failure(reply);
+                }
+                if reply["body"]["kind"] != "tested"
+                    || reply["body"]["connectionId"] != *connection_id
+                {
+                    return Err(FAILED);
+                }
+                drop(pending);
+                Ok(result(
+                    json!({"state":"tested","durationMs":now_ms().saturating_sub(*started)}),
+                ))
+            }
             Dial::Create { connection_id } => {
                 if !valid_id(connection_id) {
                     return Err(INVALID);
@@ -526,7 +590,7 @@ impl Registry {
                 if self.items.len() >= SESSION_LIMIT {
                     return Err(LIMIT);
                 }
-                if reply["status"] != 200 {
+                if reply["status"] != 200 || reply["body"]["kind"] == "confirmation" {
                     return dial_failure(reply);
                 }
                 let id = host.uuid()?;
@@ -578,6 +642,12 @@ impl Registry {
 
     pub fn http(&mut self, host: &dyn Host, mut req: Request) -> Reply {
         let method = req.method.as_str();
+        if req.path == "/sessions/test" {
+            if method != "POST" || !req.query.is_empty() {
+                return Err(INVALID);
+            }
+            return Self::test(req.body);
+        }
         if req.path == "/sessions" {
             if !req.query.is_empty() {
                 return Err(INVALID);

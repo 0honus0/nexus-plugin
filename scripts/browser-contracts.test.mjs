@@ -8,7 +8,6 @@ import {
 	SessionReconnectResultSchema,
 } from '../plugins/workspace/src/shared/workspace-types.ts';
 import { OpenFileSessionResultSchema } from '../plugins/file-manager/src/shared/file-session-types.ts';
-import { acceptHost } from '../shared/browser/connections/ssh-host-trust.ts';
 import { workspaceTitle } from '../plugins/workspace/src/browser/workspace-i18n.ts';
 import { fileManagerTitle } from '../plugins/file-manager/src/browser/messages.ts';
 
@@ -38,14 +37,10 @@ for (const Client of [WorkspaceClient, FileClient]) {
 	});
 }
 
-test('SSH trust is per destination and per jump, independent of the consumer request', () => {
+test('terminal and file requests validate the same SSH challenge contract', () => {
 	const fingerprint = 'SHA256:' + 'a'.repeat(43);
 	const jump = { connectionId: randomUUID(), host: 'test.local', port: 22 };
 	const challenge = { state: 'confirm-host', fingerprint, jump };
-	const first = acceptHost({}, challenge);
-	const target = acceptHost(first, { fingerprint: 'SHA256:' + 'b'.repeat(43) });
-	assert.deepEqual(first, { jumpHostFingerprints: { [jump.connectionId]: fingerprint } });
-	assert.equal(target.hostKeyFingerprint, 'SHA256:' + 'b'.repeat(43));
 	for (const schema of [SessionCreateResultSchema, SessionReconnectResultSchema, OpenFileSessionResultSchema]) {
 		assert.deepEqual(schema.parse({ result: challenge }).result, challenge);
 		assert.equal(schema.safeParse({ result: { ...challenge, fingerprint: 'invalid' } }).success, false);

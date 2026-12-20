@@ -2,7 +2,7 @@
 //! settings and image together by switching a single index after staging.
 use super::{appearance, catalog, only, Reply, STORAGE};
 use crate::streams;
-use nexus_document::{publish_index, Document as Blob};
+use nexus_document_client::{publish_index, Document as Blob};
 use nexus_plugin::{Host, Problem};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

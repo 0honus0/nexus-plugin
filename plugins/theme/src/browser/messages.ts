@@ -1,4 +1,4 @@
-import { localized } from '../../../../shared/browser/i18n/messages.js';
+import { localized } from './locale.js';
 
 export const messages = {
 	en: {

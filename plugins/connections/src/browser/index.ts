@@ -1,22 +1,20 @@
-import { localized } from '../../../../shared/browser/i18n/messages.js';
-import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
+import { localized } from './locale.js';
+
 import { Server } from '@lucide/vue';
-import { defineAsyncComponent, defineComponent, h, provide } from 'vue';
+import { nextTick, defineAsyncComponent, defineComponent, h, provide } from 'vue';
 import type { PluginApplicationTileProps, PluginModuleApi, PluginWindowProps } from 'nexus-terminal/browser';
 import { ConnectionsClient } from './connections-client-api.js';
 import { connectionsKey } from './connections-view.js';
-import { messages, noticeMessages } from './messages.js';
+import { messages } from './messages.js';
 import ConnectionsTile from './ConnectionsTile.vue';
 import './connections.css';
 
 export const activate: PluginModuleApi['activate'] = async (context) => {
 	context.app.log.registerMessages({
-		en: noticeMessages('en'),
-		zh: noticeMessages('zh'),
+		en: messages.en.notices,
+		zh: messages.zh.notices,
 	});
 	const client = new ConnectionsClient(context);
-
-	attachPluginStylesheet(context, import.meta.url);
 
 	let appModule: Promise<typeof import('./ConnectionsApp.vue')> | undefined;
 
@@ -34,12 +32,13 @@ export const activate: PluginModuleApi['activate'] = async (context) => {
 		return App;
 	});
 
+	const { ui } = client;
 	const component = defineComponent({
 		props: ['context', 'view'],
 
 		setup(props: PluginWindowProps) {
 			provide(connectionsKey, client);
-			return () => h(App, props);
+			return () => (ui.value ? h(App, { ...props, ui: ui.value }) : null);
 		},
 	});
 
@@ -66,5 +65,18 @@ export const activate: PluginModuleApi['activate'] = async (context) => {
 	context.contribute({ applications: [{ ...application, preload }] });
 	await client.refresh().catch((cause) => client.report(cause, undefined, false));
 	context.signal.throwIfAborted();
-	context.self.readiness.set({ state: 'ready' });
+	context.use({ ui: ['@nexus-terminal/ui', 'catalog'], network: ['@nexus-terminal/utils', 'network'] }, (scope) => {
+		client.network.value = scope.plugin.network;
+		ui.value = scope.plugin.ui;
+		scope.signal.addEventListener(
+			'abort',
+			() => {
+				client.network.value = undefined;
+				ui.value = undefined;
+			},
+			{ once: true },
+		);
+		scope.onDispose(() => nextTick());
+		context.self.readiness.set({ state: 'ready' });
+	});
 };

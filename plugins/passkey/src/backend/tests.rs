@@ -85,12 +85,7 @@ fn options(pending: &mut Ceremonies, host: &Fixture, path: &str) -> Value {
 }
 
 fn ready_at(host: &Fixture, origin: &str) -> bool {
-    dispatch(
-        host,
-        "rpc.handle",
-        json!({"method":"auth.status","input":{"origin":origin}}),
-    )
-    .unwrap()["body"]["ready"]
+    dispatch(host, LOGIN_STATUS, json!({"origin":origin})).unwrap()["body"]["ready"]
         .as_bool()
         .unwrap()
 }
@@ -145,11 +140,7 @@ fn management_and_account_checks() {
     );
     f.data.replace(json!([{"handle":"corrupt"}]));
     assert_eq!(
-        dispatch(
-            &f,
-            "rpc.handle",
-            json!({"method":"auth.status","input":{"origin":ORIGIN}})
-        ),
+        dispatch(&f, LOGIN_STATUS, json!({"origin":ORIGIN})),
         Err(FAILED)
     );
 }

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-	import '../../../../shared/browser/styles/catalog.css';
+	import type { CatalogUiApi } from '@nexus-terminal/ui/ui-api';
+
 	import { useI18n } from 'vue-i18n';
-	import { computed, onMounted, ref, shallowReactive, watch } from 'vue';
+	import { computed, onMounted, ref, watch } from 'vue';
 	import { messages } from './messages.js';
 	import {
-		Activity,
 		Server,
 		Terminal,
 		Monitor,
@@ -16,34 +16,30 @@
 		ListChecks,
 		FileUp,
 	} from '@lucide/vue';
-	import { UiInput, UiButton, UiCard, UiEmptyState, UiDialog, UiLoadingTiles } from 'nexus-terminal/browser/ui';
+	import { UiInput, UiButton, UiEmptyState, UiDialog, UiLoadingTiles } from 'nexus-terminal/browser/ui';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
-	import { useCatalogFocus } from '../../../../shared/browser/catalog/catalog-focus.js';
-	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
-	import ConnectionGroups from '../../../../shared/browser/connections/ConnectionGroups.vue';
-	import { groupConnections } from '../../../../shared/browser/connections/group-connections.mjs';
+
+	import ConnectionGroups from './views/ConnectionGroups.vue';
 	import type { Connection } from '../shared/connection-types';
 	import { useConnections } from './connections-view.js';
-	import { connectionAddress, connectionEndpoint } from './connection-presentation';
 	import ConnectionBatch from './ConnectionBatch.vue';
 	import ConnectionEditor from './ConnectionEditor.vue';
-	import ConnectionTest from './ConnectionTest.vue';
-	import type { ConnectionTestInput } from '../shared/connection-http-types.js';
-	const props = defineProps<PluginWindowProps>();
+	const props = defineProps<PluginWindowProps & { ui: CatalogUiApi }>();
 	const { t, n, locale } = useI18n({ useScope: 'local', messages });
 	const dateFormatter = computed(
 		() => new Intl.DateTimeFormat(locale.value, { year: 'numeric', month: '2-digit', day: '2-digit' }),
 	);
 
 	const client = useConnections();
-	const { catalog, loaded, requests, credentials } = client;
+	const { catalog, loaded, requests, credentials, network } = client;
 	const loading = computed(() => requests.value > 0);
 	const { signal } = props.view;
 	const { log } = props.context.app;
-	const { retry, rememberOpener, onDialogCloseFocus, afterDelete } = useCatalogFocus(signal);
+	const UiCard = props.ui.getUiCard();
+	const { retry, rememberOpener, onDialogCloseFocus, afterDelete } = props.ui.useCatalogFocus(signal);
 
 	function refresh() {
-		return readWithRetry(log, signal, 'CONNECTIONS_CATALOG_UNAVAILABLE', () => client.refresh(signal));
+		return client.reload(signal);
 	}
 
 	const searchInput = ref<InstanceType<typeof UiInput>>();
@@ -54,12 +50,6 @@
 		}>(),
 		pending = ref<Connection>(),
 		deleting = ref(false);
-	const testing = shallowReactive(new Map<string, ConnectionTestInput>());
-
-	function testConnection({ id, createdAt: _createdAt, updatedAt: _updatedAt, ...connection }: Connection) {
-		if (!signal.aborted && !testing.has(id)) testing.set(id, { connection, connectionId: id });
-	}
-
 	const icons = { ssh: Terminal, rdp: Monitor, vnc: PanelsTopLeft };
 	const query = computed(() => search.value.trim().toLocaleLowerCase());
 
@@ -80,27 +70,44 @@
 			const controller = new AbortController();
 			onCleanup(() => controller.abort());
 			const active = AbortSignal.any([signal, controller.signal]);
-			void readWithRetry(log, active, 'CREDENTIALS_CATALOG_UNAVAILABLE', () => api.refresh(active));
+
+			const run = () => api.refresh(active);
+
+			void run().catch(() => {
+				if (!active.aborted)
+					log.report({
+						level: 'error',
+						code: 'CREDENTIALS_CATALOG_UNAVAILABLE',
+						userVisible: true,
+						retry: { signal: active, run },
+					});
+			});
 		},
 		{ immediate: true },
 	);
 
 	const searchable = computed(() => {
+		const formatter = network.value;
+		if (!formatter) return [];
 		// Count before filtering so each action keeps its accessible name during a search.
 		const counts = new Map<string, number>();
 		for (const { name } of catalog.value.connections) counts.set(name, (counts.get(name) ?? 0) + 1);
 		return catalog.value.connections.map((item) => {
 			const user = username(item);
-			const address = connectionAddress({ host: item.host, port: item.port, username: user });
+			const { address, prefix } = formatter.formatAddress(item, user);
 			const actionName = counts.get(item.name) === 1 ? item.name : item.name + ' · ' + address;
 			const terms = [item.name, item.host, user, address, ...item.tags].map((term) => term.toLocaleLowerCase());
-			return { item, address, actionName, terms };
+			return { item, address, prefix, actionName, terms };
 		});
 	});
 	const filtered = computed(() =>
 		searchable.value.filter(({ terms }) => !query.value || terms.some((term) => term.includes(query.value))),
 	);
-	const groups = computed(() => groupConnections(filtered.value, ({ item }) => item.tags));
+	const groups = computed(
+		() =>
+			network.value?.groupByTags(filtered.value, ({ item }) => item.tags) ??
+			new Map<string, typeof filtered.value>(),
+	);
 
 	onMounted(() => {
 		if (!loaded.value) void refresh();
@@ -128,12 +135,6 @@
 		pending.value = item;
 	}
 
-	function saved() {
-		const current = editor.value;
-		if (current?.connection && !current.duplicate) testing.delete(current.connection.id);
-		editor.value = undefined;
-	}
-
 	async function remove() {
 		if (!pending.value || deleting.value || signal.aborted) return;
 		deleting.value = true;
@@ -141,7 +142,6 @@
 			const id = pending.value.id;
 			await client.remove(id, props.view);
 			if (signal.aborted) return;
-			testing.delete(id);
 			await afterDelete(() => {
 				pending.value = undefined;
 				return refresh();
@@ -219,7 +219,7 @@
 			>
 				<div class="connections-group-cards">
 					<UiCard
-						v-for="{ item, address, actionName } in groups.get(tag)"
+						v-for="{ item, address, prefix, actionName } in groups.get(tag)"
 						:key="item.id"
 						class="connections-card plugin-catalog__card"
 						:data-type="item.type"
@@ -229,21 +229,18 @@
 						:tone="item.type === 'ssh' ? 'primary' : item.type === 'rdp' ? 'success' : 'neutral'"
 						@select="edit(item)"
 					>
-						<template #actions>
-							<UiButton
-								class="connections-card__test"
-								appearance="subtle"
-								density="compact"
-								icon-only
-								:loading="testing.has(item.id)"
-								loading-focusable
-								loading-animation="spinner"
-								:aria-label="t('test.title') + ' · ' + actionName"
-								:title="t('test.title')"
-								@click="testConnection(item)"
+						<template #title-end>
+							<span class="connections-card__badge">{{ t('types.' + item.type) }}</span>
+						</template>
+						<template #description>
+							<span
+								class="connections-card__address"
+								:title="address + ' · ' + dateFormatter.format(item.updatedAt)"
 							>
-								<Activity :size="15" aria-hidden="true" />
-							</UiButton>
+								<span>{{ prefix }}</span><span>:{{ item.port }}</span>
+							</span>
+						</template>
+						<template #actions>
 							<UiButton
 								appearance="subtle"
 								density="compact"
@@ -264,26 +261,6 @@
 								@click="confirmDelete(item)"
 								><Trash2 :size="15" aria-hidden="true"
 							/></UiButton>
-						</template>
-						<template #footer>
-							<dl class="connections-card__meta">
-								<div>
-									<dt>{{ t('host') }}:</dt>
-									<dd class="connections-card__address" :title="address">
-										<span>{{ address.slice(0, address.lastIndexOf(':')) }}</span><span
-											>:{{ item.port }}</span
-										>
-									</dd>
-								</div>
-								<div>
-									<dt>{{ t('updatedAt') }}:</dt>
-									<dd>
-										<time :datetime="new Date(item.updatedAt).toISOString()">{{
-											dateFormatter.format(item.updatedAt)
-										}}</time>
-									</dd>
-								</div>
-							</dl>
 						</template>
 					</UiCard>
 				</div>
@@ -330,22 +307,15 @@
 		@close-auto-focus="onDialogCloseFocus"
 	/>
 	<ConnectionEditor
-		v-if="editor"
+		v-if="editor && credentials"
 		:key="editor.connection?.id ?? 'new'"
 		:connection="editor.connection"
 		:duplicate="editor.duplicate"
 		:signal="signal"
 		:view="view"
 		@close="editor = undefined"
-		@saved="saved"
+		@saved="editor = undefined"
 		@close-auto-focus="onDialogCloseFocus"
-	/>
-	<ConnectionTest
-		v-for="[id, request] in testing"
-		:key="id"
-		:request="request"
-		:view="view"
-		@close="testing.delete(id)"
 	/>
 	<UiDialog
 		:open="!!pending"
@@ -363,7 +333,7 @@
 	>
 		<div v-if="pending" class="connections-delete-address">
 			<span>{{ t('types.' + pending.type) }}</span>
-			<bdi dir="ltr" data-ui-selection="text">{{ connectionEndpoint(pending) }}</bdi>
+			<bdi dir="ltr" data-ui-selection="text">{{ network?.formatEndpoint(pending) }}</bdi>
 		</div>
 		<template #footer
 			><UiButton :disabled="deleting" @click="pending = undefined">{{ t('cancel') }}</UiButton

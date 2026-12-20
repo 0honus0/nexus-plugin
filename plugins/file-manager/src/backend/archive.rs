@@ -1,4 +1,4 @@
-//! The remote tools plugin owns execution. Collect the manifest in bounded
+//! SSH Tools owns execution. Collect the manifest in bounded
 //! messages, then poll without blocking other file-manager calls.
 use super::*;
 use crate::{remote::Session, transfer::Task};
@@ -51,7 +51,7 @@ impl ArchiveJob {
         if self.id.is_none() || !self.paths.is_empty() {
             task.view["state"] = json!("preparing");
             let (method, mut args) = match &self.id {
-                Some(id) => ("archive.append", json!({"id":id})),
+                Some(id) => ("archive.append", json!({"operationId":id})),
                 None => ("archive.start", self.options.take()),
             };
             if !self.paths.is_empty() {
@@ -72,7 +72,7 @@ impl ArchiveJob {
                 .session
                 .call(host, method, args)
                 .map_err(dispatch_error)?;
-            let id = text(&result["id"]).map_err(|_| UNKNOWN)?;
+            let id = text(&result["operationId"]).map_err(|_| UNKNOWN)?;
             if self.id.as_ref().is_some_and(|expected| expected != id) {
                 return Err(UNKNOWN);
             }
@@ -81,7 +81,7 @@ impl ArchiveJob {
         }
         let result = self
             .session
-            .call(host, "archive.poll", json!({"id":self.id}))
+            .call(host, "operation.poll", json!({"operationId":self.id}))
             .map_err(dispatch_error)?;
         let done = match result["state"].as_str() {
             Some("running") => false,
@@ -130,7 +130,7 @@ impl ArchiveJob {
         };
         let reply = self
             .session
-            .call(host, "archive.close", json!({"id":id}))
+            .call(host, "operation.close", json!({"operationId":id}))
             .map_err(|_| UNKNOWN)?;
         match reply["state"].as_str() {
             Some("pending") => {

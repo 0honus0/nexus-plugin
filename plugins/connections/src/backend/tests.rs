@@ -6,7 +6,6 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     ffi::CStr,
-    net::TcpListener,
     sync::{Mutex, MutexGuard},
 };
 
@@ -50,22 +49,8 @@ struct Fixture {
     published_metadata: Cell<bool>,
     events: RefCell<Vec<Value>>,
     next: Cell<u32>,
-    attempts: RefCell<Vec<Value>>,
     cancelled: Cell<bool>,
-    cancel_after_checks: Cell<Option<usize>>,
-    cancel_at: Cell<Option<(&'static str, usize)>>,
-    waiting: Cell<usize>,
-    polls: Cell<usize>,
-    closed_jobs: Cell<usize>,
-    released_jobs: RefCell<std::collections::HashSet<usize>>,
-    malformed_poll: Cell<bool>,
-    closed: RefCell<Vec<String>>,
-    rotated: Cell<bool>,
-    ssh_error: Cell<Option<&'static str>>,
-    metadata_missing: Cell<bool>,
-    update_during_dial: Cell<bool>,
-    rename_during_dial: Cell<bool>,
-    omit_shell: Cell<bool>,
+    cancel_references: Cell<bool>,
 }
 
 impl Fixture {
@@ -102,6 +87,9 @@ impl Host for Fixture {
         Ok(format!("cccccccc-1111-4444-8888-{:012}", self.next.get()))
     }
     fn invoke(&self, method: &CStr, request: Value) -> Result<Value, Problem> {
+        if method == c"plugin.call" && request["pluginId"] == "@nexus-terminal/document" {
+            return nexus_document_client::test_rpc(request);
+        }
         if method == c"storage.get" {
             return Ok(json!({"value": self.get(request["key"].as_str().unwrap())?}));
         }
@@ -110,16 +98,7 @@ impl Host for Fixture {
             return Ok(json!({}));
         }
         match method.to_bytes() {
-            b"request.cancelled" => {
-                if let Some(remaining) = self.cancel_after_checks.get() {
-                    if remaining == 0 {
-                        self.cancelled.set(true);
-                    } else {
-                        self.cancel_after_checks.set(Some(remaining - 1));
-                    }
-                }
-                Ok(json!({"cancelled":self.cancelled.get()}))
-            }
+            b"request.cancelled" => Ok(json!({"cancelled":self.cancelled.get()})),
             b"storage.delete" => {
                 self.data
                     .borrow_mut()
@@ -132,10 +111,8 @@ impl Host for Fixture {
             }
             b"plugin.call" => {
                 let input = &request["input"];
-                if let Some((method, issued)) = self.cancel_at.get() {
-                    if request["method"] == method && self.attempts.borrow().len() == issued {
-                        self.cancelled.set(true);
-                    }
+                if self.cancel_references.get() && request["method"] == "references" {
+                    self.cancelled.set(true);
                 }
                 let (status, body) = match (
                     request["pluginId"].as_str().unwrap(),
@@ -201,90 +178,15 @@ impl Host for Fixture {
                         }
                         (200, json!({}))
                     }
-                    (CREDENTIALS, "resolve") => (
-                        200,
-                        json!({"type":"password","username":"fixture-user","password":SECRET,"updatedAt":99}),
-                    ),
                     (CREDENTIALS, "get") if self.published_metadata.get() => {
                         (200, json!({"id":input["id"]}))
                     }
                     (CREDENTIALS, "get")
-                        if self.metadata_missing.get()
-                            || self.pending.borrow().as_deref() == input["id"].as_str() =>
+                        if self.pending.borrow().as_deref() == input["id"].as_str() =>
                     {
                         (404, Value::Null)
                     }
-                    (CREDENTIALS, "get") => {
-                        let connected = self.polls.get() > 0;
-                        let version = if connected && self.update_during_dial.get() {
-                            100
-                        } else {
-                            99
-                        };
-                        let user = if connected && self.rename_during_dial.get() {
-                            "renamed"
-                        } else {
-                            "fixture-user"
-                        };
-                        (
-                            200,
-                            json!({"id":input["id"],"updatedAt":version,"username":user}),
-                        )
-                    }
-                    (SSH, "ssh.close") => {
-                        self.closed
-                            .borrow_mut()
-                            .push(input["handle"].as_str().unwrap().to_owned());
-                        (200, Value::Null)
-                    }
-                    (SSH, "ssh.connect") => {
-                        self.attempts.borrow_mut().push(input.clone());
-                        (
-                            202,
-                            json!({"job":format!("job-{}",self.attempts.borrow().len())}),
-                        )
-                    }
-                    (SSH, "ssh.connect.close") => {
-                        let job = self.job(input);
-                        assert!(self.released_jobs.borrow_mut().insert(job));
-                        self.closed_jobs.set(self.closed_jobs.get() + 1);
-                        (200, json!({}))
-                    }
-                    (SSH, "ssh.connect.poll") => {
-                        let job = self.job(input);
-                        self.polls.set(self.polls.get() + 1);
-                        if self.malformed_poll.get() {
-                            return Ok(json!({"status":202,"body":{"job":"unrelated"}}));
-                        }
-                        if self.waiting.get() > 0
-                            && (self.cancel_at.get().is_none() || self.cancelled.get())
-                        {
-                            self.waiting.set(self.waiting.get() - 1);
-                            return Ok(json!({"status":202,"body":input}));
-                        }
-                        let input = self.attempts.borrow()[job - 1].clone();
-                        let expected = if input["host"] == "jump.test" {
-                            pin('B')
-                        } else if self.rotated.get() {
-                            pin('C')
-                        } else {
-                            pin('A')
-                        };
-                        if let Some(code) = self.ssh_error.get() {
-                            (409, json!({"code":code,"detail":SECRET}))
-                        } else if input["hostKeyFingerprint"] != expected {
-                            (
-                                409,
-                                json!({"code":"SSH_HOST_KEY_REJECTED","fingerprint":expected,"privateDetail":SECRET}),
-                            )
-                        } else {
-                            let mut response = json!({"handle":format!("transport-{job}"),"fingerprint":expected,"username":input["username"]});
-                            if input.get("terminal").is_some() && !self.omit_shell.get() {
-                                response["shell"] = json!("pty-handle");
-                            }
-                            (200, response)
-                        }
-                    }
+                    (CREDENTIALS, "get") => (200, json!({"id":input["id"]})),
                     _ => panic!("unexpected RPC"),
                 };
                 Ok(json!({"status":status,"body":body}))
@@ -298,41 +200,19 @@ fn conn(host: &str) -> Value {
     json!({"type":"ssh","host":host,"name":host,"port":22,"credentialId":LOGIN})
 }
 
-fn drive(f: &Fixture, mut result: Value) -> Result<Value, Problem> {
-    while let Some(ticket) = result.get("wait") {
-        assert_eq!(result, json!({"wait":ticket}));
-        result = dispatch(f, "request.resume", json!({"id":ticket}))?;
-    }
-    Ok(result)
-}
-
 fn rpc(f: &Fixture, method: &str, input: Value) -> Response {
     let result = dispatch(f, "rpc.handle", json!({"method":method,"input":input}))?;
-    let mut done = drive(f, result)?;
+    let mut done = result;
     Ok((done["status"].as_u64().unwrap() as u16, done["body"].take()))
 }
 
 impl Fixture {
-    fn job(&self, input: &Value) -> usize {
-        let job = input["job"]
-            .as_str()
-            .unwrap()
-            .strip_prefix("job-")
-            .unwrap()
-            .parse::<usize>()
-            .unwrap();
-        assert!((1..=self.attempts.borrow().len()).contains(&job));
-        assert_eq!(input, &json!({"job":format!("job-{job}")}));
-        assert!(!self.released_jobs.borrow().contains(&job));
-        job
-    }
     fn http(&self, method: &str, path: &str, body: Value) -> Result<Value, Problem> {
         let result = dispatch(
             self,
             "http.handle",
             json!({"method":method,"path":path,"body":body}),
         )?;
-        let result = drive(self, result)?;
         let text = result.to_string();
         for forbidden in [
             SECRET,
@@ -353,16 +233,8 @@ impl Fixture {
         assert_eq!(r["status"], 201);
         r["body"]["id"].as_str().unwrap().into()
     }
-    fn test(&self, body: Value) -> Value {
-        let r = self.http("POST", "/connections/test", body).unwrap();
-        assert_eq!(r["status"], 200);
-        r["body"]["result"].clone()
-    }
     fn list(&self) -> Value {
         self.http("GET", "/catalog", Value::Null).unwrap()["body"].clone()
-    }
-    fn last(&self) -> Value {
-        self.attempts.borrow().last().unwrap().clone()
     }
 }
 
@@ -476,15 +348,9 @@ fn references_routes_and_atomic_failure() {
     assert_eq!(f.list()["revision"], 3);
     assert_eq!(f.refs.borrow().last().unwrap()["password"], json!([PROXY]));
     f.http("DELETE", &jump_path, Value::Null).unwrap();
-    assert_eq!(
-        rpc(&f, "dial", json!({"id":id,"hostKeyFingerprint":pin('A')}))
-            .unwrap()
-            .0,
-        200
-    );
-    let args = f.last();
-    assert_eq!(args["proxy"]["type"], "socks5");
-    assert_eq!(args["proxy"]["password"], SECRET);
+    let (_, route) = rpc(&f, "ssh.route", json!({"id":id})).unwrap();
+    assert_eq!(route["hops"][0]["proxy"]["credentialId"], PROXY);
+    assert!(!route.to_string().contains(SECRET));
     c["route"]["credentialId"] = json!(KEY_ONLY);
     assert_eq!(
         f.http("PUT", &path, json!({"connection":c})),
@@ -499,109 +365,6 @@ fn references_routes_and_atomic_failure() {
         f.http("PUT", &path, json!({"connection":c})),
         Err(Problem(409, "CREDENTIALS_NOT_FOUND"))
     );
-    c["credentialId"] = json!(LOGIN);
-    c["route"]["credentialId"] = json!(PROXY);
-    c["route"]["protocol"] = json!("http-connect");
-    f.ssh_error.set(Some("SSH_CONNECTION_REFUSED"));
-    let result = f.test(json!({"connection":c}));
-    assert_eq!(
-        result["issue"],
-        json!({"code":"CONNECTIONS_PROXY_FAILED","stage":"proxy","host":"proxy.test","port":1080})
-    );
-    assert_eq!(f.last()["proxy"]["type"], "http-connect");
-}
-
-#[test]
-fn host_trust_and_transport_cleanup() {
-    let f = Fixture::default();
-    let mut c = conn("server.test");
-    let id = f.create(c.clone());
-    let ask = rpc(&f, "dial", json!({"id":id})).unwrap();
-    assert_eq!(ask.0, 409);
-    assert_eq!(ask.1["code"], "CONNECTIONS_TARGET_HOST_KEY_CONFIRM");
-    assert!(ask.1.get("privateDetail").is_none());
-    f.reject.set(Some("catalog"));
-    assert_eq!(
-        rpc(&f, "dial", json!({"id":id,"hostKeyFingerprint":pin('A')})),
-        Err(FAILED)
-    );
-    assert_eq!(f.closed.borrow().len(), 1);
-    f.reject.set(None);
-    let (_, saved) = rpc(&f, "dial", json!({"id":id,"hostKeyFingerprint":pin('A')})).unwrap();
-    assert!(saved["handle"].is_string());
-    assert_eq!(saved["origin"]["fingerprint"], pin('A'));
-    assert_eq!(saved["origin"]["binding"].as_str().unwrap().len(), 64);
-    assert!(saved.get("credentialUpdatedAt").is_none());
-    assert_eq!(rpc(&f, "dial", json!({"id":id})).unwrap().0, 200);
-    assert_eq!(f.closed.borrow().len(), 1);
-    f.metadata_missing.set(true);
-    assert_eq!(
-        rpc(&f, "dial", json!({"id":id})).unwrap().1["code"],
-        "CONNECTIONS_CREDENTIAL_CHANGED"
-    );
-    assert_eq!(f.closed.borrow().len(), 2);
-    f.metadata_missing.set(false);
-    f.rotated.set(true);
-    let (_, changed) = rpc(&f, "dial", json!({"id":id})).unwrap();
-    assert_eq!(changed["code"], "CONNECTIONS_TARGET_HOST_KEY_CHANGED");
-    assert_eq!(changed["previousFingerprint"], pin('A'));
-    assert_eq!(changed["fingerprint"], pin('C'));
-    c["host"] = json!("moved.test");
-    assert_eq!(
-        f.test(json!({"connection":c,"connectionId":id}))["issue"]["code"],
-        "CONNECTIONS_TARGET_HOST_KEY_CONFIRM"
-    );
-    f.http(
-        "PUT",
-        &format!("/connections/{id}"),
-        json!({"connection":c}),
-    )
-    .unwrap();
-    assert_eq!(
-        rpc(&f, "dial", json!({"id":id})).unwrap().1["code"],
-        "CONNECTIONS_TARGET_HOST_KEY_CONFIRM"
-    );
-}
-
-#[test]
-fn test_only_remembers_requested_hops_after_success() {
-    let f = Fixture::default();
-    let jump = f.create(conn("jump.test"));
-    let mut c = conn("server.test");
-    c["route"] = json!({"kind":"jump","connectionIds":[jump]});
-    c["credentialId"] = Value::Null;
-    let mut input = json!({"connection":c,"credential":{"type":"password","username":" draft ","password":SECRET}});
-    assert_eq!(
-        f.test(input.clone())["issue"]["code"],
-        "CONNECTIONS_JUMP_HOST_KEY_CONFIRM"
-    );
-    input["jumpHostFingerprints"] = json!({&jump:pin('B')});
-    input["rememberJumpHosts"] = json!([jump]);
-    assert_eq!(
-        f.test(input.clone())["issue"]["code"],
-        "CONNECTIONS_TARGET_HOST_KEY_CONFIRM"
-    );
-    assert!(Database::load(&f).unwrap().jump_pins.is_empty());
-    assert_eq!(f.closed.borrow().len(), 1);
-    input["targetFingerprint"] = json!(pin('A'));
-    assert_eq!(f.test(input.clone())["ok"], true);
-    assert_eq!(f.last()["ownJump"], true);
-    assert_eq!(f.last()["username"], "draft");
-    assert_eq!(f.closed.borrow().len(), 2);
-    input
-        .as_object_mut()
-        .unwrap()
-        .remove("jumpHostFingerprints");
-    input["credential"] = json!({"type":"privateKey","username":"draft","privateKey":"fixture-key","passphrase":null});
-    assert_eq!(f.test(input)["ok"], true);
-    assert_eq!(f.last()["privateKey"], "fixture-key");
-    assert!(f.last().get("passphrase").is_none());
-    let db = Database::load(&f).unwrap();
-    assert!(db.target_pins.is_empty());
-    assert_eq!(db.jump_pins[&jump], pin('B'));
-    let raw = serde_json::to_string(&db).unwrap();
-    assert!(!raw.contains("fixture-key") && !raw.contains(SECRET));
-    assert_eq!(f.closed.borrow().len(), 3);
 }
 
 #[test]
@@ -639,27 +402,7 @@ fn reject_invalid_fields_and_uploads() {
         ),
         Err(Problem(415, "HTTP_UNSUPPORTED_MEDIA_TYPE"))
     );
-    assert_eq!(
-        f.http(
-            "POST",
-            "/connections/test",
-            json!({"connection":conn("a"),"targetFingerprint":"bad"})
-        ),
-        Err(BAD)
-    );
-    assert_eq!(f.http("POST","/connections/test",json!({"connection":conn("a"),"credential":{"type":"password","username":"u","password":"p","extra":1}})),Err(BAD));
     assert!(f.data.borrow().is_empty());
-    assert!(f.attempts.borrow().is_empty());
-}
-
-#[test]
-fn desktop_connection_uses_only_loopback_fixture() {
-    let f = Fixture::default();
-    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
-    let input = json!({"connection":{"name":"local","host":"127.0.0.1","type":"rdp","port":socket.local_addr().unwrap().port()}});
-    assert_eq!(f.test(input.clone())["ok"], true);
-    drop(socket);
-    assert_eq!(f.test(input)["issue"]["code"], "CONNECTIONS_PORT_REFUSED");
 }
 
 #[test]
@@ -709,50 +452,18 @@ fn desktop_lookup_exposes_only_the_endpoint_and_stable_profile_revision() {
 }
 
 #[test]
-fn desktop_ipv6_test_and_saved_address_match() {
+fn desktop_ipv6_address_is_normalized() {
     let f = Fixture::default();
     for protocol in ["rdp", "vnc"] {
-        // Address normalization must also be tested on hosts without an IPv6 loopback.
-        let socket = TcpListener::bind("[::1]:0").ok();
-        let port = socket
-            .as_ref()
-            .map_or(5900, |s| s.local_addr().unwrap().port());
+        let port = 5900;
         let draft = json!({"name":"local","host":"[::1]","type":protocol,"port":port});
         let id = f.create(draft.clone());
         let saved = rpc(&f, "get", json!({"id":id})).unwrap().1;
         assert_eq!(saved["host"], "::1");
-        if socket.is_some() {
-            assert_eq!(f.test(json!({"connection":draft}))["ok"], true);
-            std::net::TcpStream::connect((saved["host"].as_str().unwrap(), port)).unwrap();
-        }
         let mut invalid = draft;
         for host in ["[localhost]", "[::1]:5900", "[::1", "::1]"] {
             invalid["host"] = json!(host);
             assert!(matches!(Profile::parse(invalid.clone()), Err(BAD)));
-        }
-    }
-}
-
-#[test]
-fn desktop_cancellation_stops_at_lookup_and_connect_boundaries() {
-    for checks in 0..=2 {
-        let f = Fixture::default();
-        f.cancel_after_checks.set(Some(checks));
-        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
-        socket.set_nonblocking(true).unwrap();
-        let port = socket.local_addr().unwrap().port();
-        let result = f.test(
-            json!({"connection":{"name":"local","host":"127.0.0.1","type":"vnc","port":port}}),
-        );
-        assert_eq!(result["ok"], false);
-        assert_eq!(result["issue"]["code"], "CONNECTIONS_OPERATION_CANCELLED");
-        if checks < 2 {
-            assert_eq!(
-                socket.accept().unwrap_err().kind(),
-                std::io::ErrorKind::WouldBlock
-            );
-        } else {
-            socket.accept().unwrap();
         }
     }
 }
@@ -882,160 +593,6 @@ fn desktops_require_password_if_linked() {
 }
 
 #[test]
-fn dial_waits_for_the_same_job_and_releases_malformed_replies() {
-    let f = Fixture::default();
-    let id = f.create(conn("server.test"));
-    f.waiting.set(2);
-    let (_, result) = rpc(&f, "dial", json!({"id":id,"hostKeyFingerprint":pin('A')})).unwrap();
-    assert_eq!(result["connectionId"], id);
-    assert_eq!(result["name"], "server.test");
-    assert_eq!(result["allowDirectTransfer"], true);
-    for name in [
-        "route",
-        "username",
-        "credentialId",
-        "credentialUpdatedAt",
-        "fingerprint",
-        "host",
-        "port",
-    ] {
-        assert!(result.get(name).is_none());
-    }
-    assert_eq!(result["serverIdentity"].as_str().unwrap().len(), 64);
-    assert_eq!(result["routeIdentity"].as_str().unwrap().len(), 64);
-    assert_eq!(result["handle"], "transport-1");
-    assert_eq!(f.attempts.borrow().len(), 1);
-    assert_eq!(f.polls.get(), 3);
-    assert_eq!(f.closed_jobs.get(), 1);
-    assert!(f.closed.borrow().is_empty());
-    f.malformed_poll.set(true);
-    let (status, problem) = rpc(&f, "dial", json!({"id":id})).unwrap();
-    assert_eq!(status, 409);
-    assert_eq!(problem["code"], "CONNECTIONS_DIAL_FAILED");
-    assert_eq!(f.closed_jobs.get(), 2);
-    assert_eq!(f.attempts.borrow().len(), 2);
-}
-
-#[test]
-fn cancelling_a_handshake_closes_the_current_owner_only() {
-    for (event, attempts, waiting, polls, released) in [
-        ("ssh.connect", 1, 0, 1, "transport-1"),
-        ("ssh.connect.poll", 2, 1, 2, "transport-1"),
-        ("ssh.connect.poll", 2, 0, 2, "transport-2"),
-        ("get", 2, 0, 2, "transport-2"),
-    ] {
-        let f = Fixture::default();
-        let jump = f.create(conn("jump.test"));
-        let mut target = conn("server.test");
-        target["route"] = json!({"kind":"jump","connectionIds":[jump]});
-        let id = f.create(target);
-        f.cancel_at.set(Some((event, attempts)));
-        f.waiting.set(waiting);
-        let (status, problem) = rpc(
-            &f,
-            "dial",
-            json!({"id":id,"hostKeyFingerprint":pin('A'),"jumpHostFingerprints":{jump:pin('B')}}),
-        )
-        .unwrap();
-        assert_eq!(status, 409);
-        assert_eq!(problem["code"], "SSH_OPERATION_CANCELLED");
-        assert_eq!(f.polls.get(), polls);
-        assert_eq!(f.closed_jobs.get(), 2);
-        assert_eq!(*f.closed.borrow(), [released]);
-    }
-    let f = Fixture::default();
-    let id = f.create(conn("server.test"));
-    f.cancelled.set(true);
-    let (_, problem) = rpc(&f, "dial", json!({"id":id})).unwrap();
-    assert_eq!(problem["code"], "SSH_OPERATION_CANCELLED");
-    assert!(f.attempts.borrow().is_empty());
-}
-
-#[test]
-fn missing_target_credential_stops_before_opening_a_jump() {
-    let f = Fixture::default();
-    let jump = f.create(conn("jump.test"));
-    let mut target = conn("server.test");
-    target["route"] = json!({"kind":"jump","connectionIds":[jump]});
-    target["credentialId"] = Value::Null;
-    let id = f.create(target);
-    let (status, issue) = rpc(&f, "dial", json!({"id":id})).unwrap();
-    assert_eq!(status, 409);
-    assert_eq!(issue["code"], "CONNECTIONS_CREDENTIAL_REQUIRED");
-    assert_eq!(issue["stage"], "target");
-    assert!(f.attempts.borrow().is_empty());
-}
-
-#[test]
-fn reconnect_checks_target_and_credentials_before_opening_a_jump() {
-    let f = Fixture::default();
-    let jump = f.create(conn("jump.test"));
-    let mut target = conn("server.test");
-    let route = json!({"kind":"jump","connectionIds":[jump]});
-    target["route"] = route.clone();
-    let id = f.create(target);
-    let initial =
-        json!({"id":id,"hostKeyFingerprint":pin('A'),"jumpHostFingerprints":{&jump:pin('B')}});
-    let (status, result) = rpc(&f, "dial", initial.clone()).unwrap();
-    assert_eq!(status, 200);
-    assert_eq!(result["allowDirectTransfer"], false);
-    let mut request = json!({"id":id,"expectedOrigin":result["origin"],"expectedRoute":result["routeIdentity"],"jumpHostFingerprints":{&jump:pin('B')}});
-    request["expectedOrigin"]["manual"] = json!(false);
-    request["expectedOrigin"]["host"] = json!("SERVER.TEST");
-    let attempts = f.attempts.borrow().len();
-    for (field, value, code) in [
-        ("host", json!("other.test"), "CONNECTIONS_TARGET_CHANGED"),
-        ("port", json!(2222), "CONNECTIONS_TARGET_CHANGED"),
-        (
-            "binding",
-            json!("a".repeat(64)),
-            "CONNECTIONS_CREDENTIAL_CHANGED",
-        ),
-    ] {
-        let mut wrong = request.clone();
-        wrong["expectedOrigin"][field] = value;
-        let (status, problem) = rpc(&f, "dial", wrong.clone()).unwrap();
-        assert_eq!(status, 409);
-        assert_eq!(problem["code"], code);
-        if matches!(field, "host" | "port") {
-            wrong["expectedOrigin"]["manual"] = json!(true);
-            assert_eq!(rpc(&f, "dial", wrong).unwrap().1["code"], code);
-        }
-    }
-    let mut rerouted = request.clone();
-    rerouted["expectedRoute"] = json!("a".repeat(64));
-    assert_eq!(
-        rpc(&f, "dial", rerouted).unwrap().1["code"],
-        "CONNECTIONS_TARGET_CHANGED"
-    );
-    for changed in [&f.rename_during_dial, &f.update_during_dial] {
-        changed.set(true);
-        assert_eq!(
-            rpc(&f, "dial", request.clone()).unwrap().1["code"],
-            "CONNECTIONS_CREDENTIAL_CHANGED"
-        );
-        changed.set(false);
-    }
-    let mut files = request.clone();
-    files.as_object_mut().unwrap().remove("expectedRoute");
-    files["expectedOrigin"]["binding"] = json!("b".repeat(64));
-    assert_eq!(
-        rpc(&f, "dial", files).unwrap().1["code"],
-        "CONNECTIONS_TARGET_CHANGED"
-    );
-    assert_eq!(f.attempts.borrow().len(), attempts);
-    let (status, again) = rpc(&f, "dial", request.clone()).unwrap();
-    assert_eq!(status, 200);
-    assert_eq!(again["origin"], result["origin"]);
-    assert_eq!(again["serverIdentity"], result["serverIdentity"]);
-    let mut manual = request;
-    manual["expectedOrigin"]["manual"] = json!(true);
-    manual["expectedOrigin"]["binding"] = json!("a".repeat(64));
-    manual.as_object_mut().unwrap().remove("expectedRoute");
-    assert_eq!(rpc(&f, "dial", manual).unwrap().0, 200);
-}
-
-#[test]
 fn tick_releases_stale_reservations_without_another_catalog_request() {
     let f = Fixture::default();
     let id = f.create(conn("removed.test"));
@@ -1115,81 +672,6 @@ fn startup_tick_never_releases_reservations_from_an_unreadable_catalog() {
     dispatch(&f, "plugin.tick", json!({})).unwrap();
     assert!(!f.protected.borrow().contains(PROXY));
     assert!(f.protected.borrow().contains(LOGIN));
-}
-
-#[test]
-fn dial_attaches_the_requested_terminal_only_to_the_target() {
-    let f = Fixture::default();
-    let jump = f.create(conn("jump.test"));
-    let mut target = conn("server.test");
-    target["route"] = json!({"kind":"jump","connectionIds":[jump]});
-    let id = f.create(target);
-    let terminal = json!({"term":"xterm-256color","cols":80,"rows":25});
-    let mut request = json!({"id":id,"hostKeyFingerprint":pin('A'),"jumpHostFingerprints":{&jump:pin('B')},"terminal":terminal});
-    for field in ["terminal", "expectedOrigin", "expectedRoute"] {
-        let mut invalid = request.clone();
-        invalid[field] = Value::Null;
-        assert_eq!(rpc(&f, "dial", invalid), Err(BAD));
-    }
-    for (field, bad) in [
-        ("term", json!("line\nfeed")),
-        ("rows", json!(0)),
-        ("cols", json!(4097)),
-        ("extra", json!(true)),
-    ] {
-        let mut invalid = request.clone();
-        invalid["terminal"][field] = bad;
-        assert_eq!(rpc(&f, "dial", invalid), Err(BAD));
-    }
-    assert!(f.attempts.borrow().is_empty());
-    let (_, reply) = rpc(&f, "dial", request.clone()).unwrap();
-    assert_eq!(reply["shell"], "pty-handle");
-    assert_eq!(reply["handle"], "transport-2");
-    assert!(f.attempts.borrow()[0].get("terminal").is_none());
-    assert_eq!(f.last()["terminal"], terminal);
-    assert!(f.last().get("updatedAt").is_none());
-
-    f.omit_shell.set(true);
-    let (status, problem) = rpc(&f, "dial", request.clone()).unwrap();
-    assert_eq!(status, 409);
-    assert_eq!(problem["code"], "SSH_CHANNEL_FAILED");
-    assert_eq!(*f.closed.borrow(), ["transport-4"]);
-    request.as_object_mut().unwrap().remove("terminal");
-    let (status, reply) = rpc(&f, "dial", request).unwrap();
-    assert_eq!(status, 200);
-    assert!(reply.get("shell").is_none());
-    assert!(f.last().get("terminal").is_none());
-}
-
-#[test]
-fn credential_edits_during_first_dial_and_reconnect_close_the_new_transport() {
-    let origin = {
-        let f = Fixture::default();
-        let id = f.create(conn("server.test"));
-        rpc(&f, "dial", json!({"id":id,"hostKeyFingerprint":pin('A')}))
-            .unwrap()
-            .1["origin"]
-            .clone()
-    };
-    for manual in [None, Some(true), Some(false)] {
-        for rename in [false, true] {
-            let f = Fixture::default();
-            let id = f.create(conn("server.test"));
-            f.update_during_dial.set(!rename);
-            f.rename_during_dial.set(rename);
-            let mut request = json!({"id":id,"hostKeyFingerprint":pin('A'),"terminal":{"term":"xterm","cols":80,"rows":25}});
-            if let Some(manual) = manual {
-                request["expectedOrigin"] = origin.clone();
-                request["expectedOrigin"]["manual"] = json!(manual);
-            }
-            let (status, problem) = rpc(&f, "dial", request).unwrap();
-            assert_eq!(status, 409);
-            assert_eq!(problem["code"], "CONNECTIONS_CREDENTIAL_CHANGED");
-            assert_eq!(*f.closed.borrow(), ["transport-1"]);
-            assert_eq!(f.closed_jobs.get(), 1);
-            assert!(Database::load(&f).unwrap().target_pins.is_empty());
-        }
-    }
 }
 
 #[test]
@@ -1303,7 +785,7 @@ fn interrupted_inline_write_never_exposes_a_dangling_catalog_and_recovers_at_res
     ] {
         assert_eq!(f.http(method, path, Value::Null), Err(PENDING));
     }
-    for method in ["get", "dial"] {
+    for method in ["get", "ssh.route", "ssh.trust"] {
         assert_eq!(rpc(&f, method, json!({"id":LOGIN})), Err(PENDING));
     }
     assert_eq!(dispatch(&f, "plugin.tick", json!({})), Err(FAILED));
@@ -1333,7 +815,7 @@ fn cancellation_or_failed_catalog_commit_confirms_the_previous_snapshot() {
         let f = Fixture::default();
         let kept = f.create(conn("kept.test"));
         if cancel {
-            f.cancel_at.set(Some(("references", 0)));
+            f.cancel_references.set(true);
         } else {
             f.reject.set(Some("catalog"));
         }
@@ -1431,293 +913,6 @@ fn a_completed_inline_save_survives_temporary_reference_cleanup_failure() {
 }
 
 #[test]
-fn first_dial_rejects_superseded_connection_before_any_ssh_attempt() {
-    let f = Fixture::default();
-    let id = f.create(conn("one.test"));
-    let prior = rpc(&f, "get", json!({"id":id})).unwrap().1;
-    let next = f
-        .http(
-            "PUT",
-            &format!("/connections/{id}"),
-            json!({"connection":conn("two.test"),
-        "expectedUpdatedAt":prior["revision"]}),
-        )
-        .unwrap();
-    assert_eq!(next["status"], 200);
-    let request = json!({"id":id,"expectedUpdatedAt":prior["revision"]});
-    let (status, problem) = rpc(&f, "dial", request).unwrap();
-    assert_eq!(status, 409);
-    assert_eq!(problem["code"], "CONNECTIONS_TARGET_CHANGED");
-    assert!(f.attempts.borrow().is_empty());
-    for bad in [json!(-1), json!(true), Value::Null] {
-        assert_eq!(
-            rpc(&f, "dial", json!({"id":id,"expectedUpdatedAt":bad})),
-            Err(BAD)
-        );
-    }
-    assert!(f.attempts.borrow().is_empty());
-    let fresh = json!({"id":id,"expectedUpdatedAt":next["body"]["updatedAt"],"hostKeyFingerprint":pin('A')});
-    assert_eq!(rpc(&f, "dial", fresh).unwrap().0, 200);
-    assert_eq!(f.attempts.borrow().len(), 1);
-}
-
-fn begin(f: &Fixture, id: &str) -> Value {
-    let turn = dispatch(
-        f,
-        "rpc.handle",
-        json!({"method":"dial","input":{"id":id,"hostKeyFingerprint":pin('A')}}),
-    )
-    .unwrap();
-    assert!(turn["wait"].as_str().is_some_and(valid_id));
-    assert_eq!(turn, json!({"wait":turn["wait"]}));
-    turn
-}
-
-#[test]
-fn independent_edit_survives_a_later_trust_commit() {
-    let f = Fixture::default();
-    let target = f.create(conn("a.test"));
-    let other = f.create(conn("b.test"));
-    f.waiting.set(1);
-    let waiting = begin(&f, &target);
-    let reads = f.catalog_reads.get();
-    let more = dispatch(&f, "request.resume", json!({"id":waiting["wait"]})).unwrap();
-    assert_eq!(more, waiting);
-    assert_eq!(reads, f.catalog_reads.get());
-    let mut edited = conn("b.test");
-    edited["name"] = json!("other edit");
-    edited["tags"] = json!(["New group"]);
-    f.http(
-        "PUT",
-        &format!("/connections/{other}"),
-        json!({"connection":edited}),
-    )
-    .unwrap();
-    let while_waiting = f.list();
-    let result = drive(&f, more).unwrap();
-    assert_eq!(result["status"], 200);
-    assert_eq!(while_waiting, f.list());
-    assert_eq!(
-        f.http("GET", &format!("/connections/{other}"), Value::Null)
-            .unwrap()["body"]["name"],
-        "other edit"
-    );
-    assert_eq!(Database::load(&f).unwrap().target_pins[&target], pin('A'));
-    assert_eq!(f.closed_jobs.get(), 1);
-    assert!(dial::idle());
-}
-
-#[test]
-fn changed_or_removed_target_and_concurrent_pin_close_the_late_transport() {
-    for change in ["edit", "delete", "pin"] {
-        let f = Fixture::default();
-        let id = f.create(conn("a.test"));
-        let waiting = begin(&f, &id);
-        let path = format!("/connections/{id}");
-        match change {
-            "edit" => {
-                f.http("PUT", &path, json!({"connection":conn("moved.test")}))
-                    .unwrap();
-            }
-            "delete" => {
-                f.http("DELETE", &path, Value::Null).unwrap();
-            }
-            _ => {
-                let mut db = Database::load(&f).unwrap();
-                db.target_pins.insert(id.clone(), pin('C'));
-                db.store(&f).unwrap();
-            }
-        }
-        let before = f.list();
-        let result = drive(&f, waiting).unwrap();
-        assert_eq!(result["status"], 409);
-        assert_eq!(result["body"]["code"], "CONNECTIONS_TARGET_CHANGED");
-        assert_eq!(before, f.list());
-        assert_eq!(f.closed_jobs.get(), 1);
-        assert_eq!(*f.closed.borrow(), ["transport-1"]);
-        let actual = Database::load(&f).unwrap().target_pins.remove(&id);
-        assert_eq!(actual, (change == "pin").then(|| pin('C')));
-    }
-}
-
-#[test]
-fn a_draft_checks_jump_and_target_before_dialling_the_next_hop() {
-    for change_jump in [false, true] {
-        let f = Fixture::default();
-        let jump = f.create(conn("jump.test"));
-        let mut target = conn("a.test");
-        target["route"] = json!({"kind":"jump","connectionIds":[jump]});
-        let id = f.create(target.clone());
-        let waiting=dispatch(&f,"http.handle",json!({
-            "method":"POST","path":"/connections/test",
-            "body":{"connection":target,"connectionId":id,"jumpHostFingerprints":{&jump:pin('B')},
-                    "rememberJumpHosts":[jump],"targetFingerprint":pin('A')}
-        })).unwrap();
-        assert!(waiting["wait"].is_string());
-        let edit = if change_jump { &jump } else { &id };
-        f.http(
-            "PUT",
-            &format!("/connections/{edit}"),
-            json!({"connection":conn("moved.test")}),
-        )
-        .unwrap();
-        let result = drive(&f, waiting).unwrap();
-        assert_eq!(
-            result["body"]["result"]["issue"]["code"],
-            "CONNECTIONS_TARGET_CHANGED"
-        );
-        assert_eq!(f.attempts.borrow().len(), 1);
-        assert_eq!(*f.closed.borrow(), ["transport-1"]);
-        assert!(Database::load(&f).unwrap().jump_pins.is_empty());
-    }
-}
-
-#[test]
-fn cancel_and_stop_release_an_owned_jump_and_its_pending_successor_once() {
-    for stop in [false, true] {
-        let f = Fixture::default();
-        let jump = f.create(conn("jump.test"));
-        let mut target = conn("server.test");
-        target["route"] = json!({"kind":"jump","connectionIds":[jump]});
-        let id = f.create(target);
-        let pending=dispatch(&f,"rpc.handle",json!({
-            "method":"dial","input":{"id":id,"hostKeyFingerprint":pin('A'),"jumpHostFingerprints":{&jump:pin('B')}}
-        })).unwrap();
-        let ticket = &pending["wait"];
-        let next = dispatch(&f, "request.resume", json!({"id":ticket})).unwrap();
-        assert_eq!(next, pending);
-        assert_eq!(f.closed_jobs.get(), 1);
-        assert_eq!(f.attempts.borrow().len(), 2);
-        assert!(!dial::idle());
-        if stop {
-            dispatch(&f, "plugin.stop", json!({})).unwrap();
-        }
-        for _ in 0..2 {
-            dispatch(&f, "request.resume", json!({"id":ticket,"cancel":true})).unwrap();
-        }
-        assert!(dial::idle());
-        assert_eq!(f.closed_jobs.get(), 2);
-        assert_eq!(*f.closed.borrow(), ["transport-1"]);
-        assert_eq!(
-            dispatch(&f, "request.resume", json!({"id":ticket})),
-            Err(FAILED)
-        );
-        assert!(Database::load(&f).unwrap().target_pins.is_empty());
-    }
-}
-
-#[test]
-fn bounded_tickets_do_not_block_writes_or_cross_deliver() {
-    let f = Fixture::default();
-    let first = f.create(conn("first.test"));
-    let second = f.create(conn("second.test"));
-    let mut turns = vec![begin(&f, &first), begin(&f, &second)];
-    for _ in 2..32 {
-        turns.push(begin(&f, &first));
-    }
-    assert_eq!(
-        dispatch(
-            &f,
-            "rpc.handle",
-            json!({"method":"dial","input":{"id":first}})
-        ),
-        Err(Problem(503, "CONNECTIONS_OPERATION_FAILED"))
-    );
-    assert_eq!(f.attempts.borrow().len(), 32);
-    let third = f.create(conn("third.test"));
-    let second_result = drive(&f, turns.remove(1)).unwrap();
-    assert_eq!(second_result["body"]["connectionId"], second);
-    assert_eq!(second_result["body"]["handle"], "transport-2");
-    let first_result = drive(&f, turns.remove(0)).unwrap();
-    assert_eq!(first_result["body"]["connectionId"], first);
-    assert_eq!(first_result["body"]["handle"], "transport-1");
-    assert_eq!(
-        f.http("GET", &format!("/connections/{third}"), Value::Null)
-            .unwrap()["body"]["name"],
-        "third.test"
-    );
-    dispatch(&f, "plugin.stop", json!({})).unwrap();
-    assert!(dial::idle());
-    assert_eq!(f.closed_jobs.get(), 32);
-    assert!(f.closed.borrow().is_empty());
-}
-
-#[test]
-fn dial_classifies_failures_and_does_not_accept_arbitrary_provider_codes() {
-    let f = Fixture::default();
-    let id = f.create(conn("server.test"));
-    for (provider, source, reason, code) in [
-        (
-            "SSH_CHANNEL_FAILED",
-            "ssh",
-            "transient",
-            "SSH_CHANNEL_FAILED",
-        ),
-        (
-            "SSH_CONNECTION_TIMEOUT",
-            "ssh",
-            "transient",
-            "SSH_CONNECTION_TIMEOUT",
-        ),
-        (
-            "SSH_AUTHENTICATION_FAILED",
-            "ssh",
-            "credential",
-            "SSH_AUTHENTICATION_FAILED",
-        ),
-        (
-            "SSH_UNKNOWN",
-            "connections",
-            "failure",
-            "CONNECTIONS_DIAL_FAILED",
-        ),
-        (
-            "CREDENTIALS_NOT_FOUND",
-            "connections",
-            "failure",
-            "CONNECTIONS_DIAL_FAILED",
-        ),
-    ] {
-        f.ssh_error.set(Some(provider));
-        let (status, body) = rpc(&f, "dial", json!({"id":id})).unwrap();
-        assert_eq!(status, 409);
-        assert_eq!(body["source"], source);
-        assert_eq!(body["reason"], reason);
-        assert_eq!(body["code"], code);
-        assert!(body.get("detail").is_none());
-    }
-}
-
-#[test]
-fn dial_identity_is_independent_of_presentation_but_bound_to_the_actual_route() {
-    let f = Fixture::default();
-    let mut c = conn("server.test");
-    let id = f.create(c.clone());
-    let path = format!("/connections/{id}");
-    let dial = || {
-        rpc(&f, "dial", json!({"id":id,"hostKeyFingerprint":pin('A')}))
-            .unwrap()
-            .1
-    };
-    let first = dial();
-    c["name"] = json!("renamed");
-    c["notes"] = json!("new notes");
-    c["tags"] = json!(["docs"]);
-    f.http("PUT", &path, json!({"connection":c})).unwrap();
-    let second = dial();
-    for field in ["serverIdentity", "origin", "routeIdentity"] {
-        assert_eq!(first[field], second[field]);
-    }
-    c["route"] = json!({"kind":"proxy","protocol":"socks5","host":"proxy.test","port":1080});
-    f.http("PUT", &path, json!({"connection":c})).unwrap();
-    let third = dial();
-    assert_eq!(third["allowDirectTransfer"], false);
-    for field in ["serverIdentity", "origin", "routeIdentity"] {
-        assert_ne!(first[field], third[field]);
-    }
-}
-
-#[test]
 fn only_acknowledged_reservations_allow_writes_or_map_domain_errors() {
     let f = Fixture::default();
     let mut c = conn("server.test");
@@ -1739,47 +934,6 @@ fn only_acknowledged_reservations_allow_writes_or_map_domain_errors() {
 }
 
 #[test]
-fn auto_reconnect_rejects_a_replaced_credential_or_jump_before_opening() {
-    let f = Fixture::default();
-    let jump = f.create(conn("jump.test"));
-    let mut target = conn("server.test");
-    target["route"] = json!({"kind":"jump","connectionIds":[jump]});
-    let id = f.create(target.clone());
-    let (status, session) = rpc(
-        &f,
-        "dial",
-        json!({"id":id,"hostKeyFingerprint":pin('A'),"jumpHostFingerprints":{&jump:pin('B')}}),
-    )
-    .unwrap();
-    assert_eq!(status, 200);
-    let mut req = json!({"id":id,"expectedOrigin":session["origin"],"expectedRoute":session["routeIdentity"]});
-    req["expectedOrigin"]["manual"] = json!(false);
-    let attempts = f.attempts.borrow().len();
-    target["credentialId"] = json!(KEY_ONLY);
-    f.http(
-        "PUT",
-        &format!("/connections/{id}"),
-        json!({"connection":target}),
-    )
-    .unwrap();
-    assert_eq!(
-        rpc(&f, "dial", req.clone()).unwrap().1["code"],
-        "CONNECTIONS_CREDENTIAL_CHANGED"
-    );
-    f.http(
-        "PUT",
-        &format!("/connections/{jump}"),
-        json!({"connection":conn("other-jump.test")}),
-    )
-    .unwrap();
-    assert_eq!(
-        rpc(&f, "dial", req).unwrap().1["code"],
-        "CONNECTIONS_TARGET_CHANGED"
-    );
-    assert_eq!(f.attempts.borrow().len(), attempts);
-}
-
-#[test]
 fn inline_operation_must_never_confirm_a_proxy_reference() {
     let f = Fixture::default();
     let mut target = conn("server.test");
@@ -1790,4 +944,53 @@ fn inline_operation_must_never_confirm_a_proxy_reference() {
     assert_eq!(dispatch(&f, "plugin.tick", json!({})), Err(FAILED));
     assert_eq!(f.pending.borrow().as_deref(), Some(PROXY));
     assert!(f.refs.borrow().last().unwrap().get("snapshot").is_none());
+}
+
+#[test]
+fn trust_is_atomic_and_scoped_to_the_selected_route() {
+    let f = Fixture::default();
+    let jump = f.create(conn("jump.test"));
+    let mut target = conn("target.test");
+    target["notes"] = json!("private notes");
+    target["route"] = json!({"kind":"jump","connectionIds":[jump]});
+    let id = f.create(target);
+    let path = || rpc(&f, "ssh.route", json!({"id":id})).unwrap().1["hops"].clone();
+    let route = path();
+    assert_eq!(route[0]["id"], jump);
+    assert_eq!(route[1]["id"], id);
+    assert!(!route.to_string().contains("private notes"));
+    let make = |route: &Value| {
+        json!({"id":id,"hops":[
+            {"id":jump,"revision":route[0]["revision"],"expected":pin('B'),"remember":true},
+            {"id":id,"revision":route[1]["revision"],"expected":pin('A'),"remember":true}
+        ]})
+    };
+    let save = |v| rpc(&f, "ssh.trust", v);
+    let mut invalid = make(&route);
+    invalid["hops"][1]["expected"] = json!("bad");
+    assert_eq!(save(invalid), Err(BAD));
+    assert_eq!(path(), route);
+    let changed = || Problem(409, "CONNECTIONS_TARGET_CHANGED");
+    f.http(
+        "PUT",
+        &format!("/connections/{jump}"),
+        json!({"connection":conn("other.test")}),
+    )
+    .unwrap();
+    assert_eq!(save(make(&route)), Err(changed()));
+    let current = path();
+    let unrelated = f.create(conn("unrelated.test"));
+    f.reject.set(Some("catalog"));
+    assert_eq!(save(make(&current)), Err(FAILED));
+    f.reject.set(None);
+    assert_eq!(path(), current);
+    save(make(&current)).unwrap();
+    assert_eq!(path()[0]["pin"], pin('B'));
+    assert_eq!(path()[1]["pin"], pin('A'));
+    assert!(rpc(&f, "get", json!({"id":unrelated})).is_ok());
+    let mut stale = make(&current);
+    stale["hops"][1]["expected"] = json!(pin('C'));
+    assert_eq!(save(stale), Err(changed()));
+    assert_eq!(path()[1]["pin"], pin('A'));
+    assert!(!f.list().to_string().contains("SHA256:"));
 }

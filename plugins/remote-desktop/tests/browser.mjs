@@ -20,7 +20,9 @@ const catalogFile = process.env.NEXUS_TEST_CATALOG;
 assert.ok(catalogFile, 'Set NEXUS_TEST_CATALOG to the local catalog.json produced by package-all.sh');
 const host = resolve(import.meta.dirname, '../../../../host');
 const entries = JSON.parse(readFileSync(catalogFile)).filter((e) =>
-	['connections', 'credentials', 'remote-desktop', 'ssh'].includes(e.id.split('/').pop()),
+	['connections', 'credentials', 'document', 'desktop-tools', 'remote-desktop', 'ui', 'utils'].includes(
+		e.id.split('/').pop(),
+	),
 );
 const blobs = {};
 const server = createServer((req, res) => {
@@ -255,7 +257,7 @@ try {
 			credentialId: null,
 		},
 	});
-	assert.deepEqual(await request(plugin('remote-desktop') + '/modes'), { guacamole: true });
+	assert.deepEqual(await request(plugin('desktop-tools') + '/modes'), { guacamole: true });
 	// Hold only this fixture connection so the pending action can be measured and cancelled deterministically.
 	const mobile = await browser.newPage({
 		baseURL: origin,
@@ -352,7 +354,7 @@ try {
 
 	const requested = () =>
 		page.waitForRequest((req) =>
-			decodeURIComponent(new URL(req.url()).pathname).endsWith('/remote-desktop/sessions'),
+			decodeURIComponent(new URL(req.url()).pathname).endsWith('/desktop-tools/sessions'),
 		);
 
 	const firstRequest = requested();
@@ -424,7 +426,7 @@ try {
 		await applicationButton(page, 'Remote Desktop').click();
 		await page.getByRole('button', { name: mode, exact: true }).click();
 		const selected = page.waitForRequest((req) =>
-			decodeURIComponent(new URL(req.url()).pathname).endsWith('/remote-desktop/sessions'),
+			decodeURIComponent(new URL(req.url()).pathname).endsWith('/desktop-tools/sessions'),
 		);
 		await page.locator('[data-protocol=vnc]').filter({ hasText: original.name }).click();
 		assert.equal((await selected).postDataJSON().expectedUpdatedAt, saved.updatedAt);

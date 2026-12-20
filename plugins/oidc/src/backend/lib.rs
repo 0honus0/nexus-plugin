@@ -1,3 +1,4 @@
+use nexus_plugin::{LoginStatus, LOGIN_HANDLE, LOGIN_STATUS};
 mod authorization;
 mod transport;
 
@@ -13,13 +14,14 @@ const CALLBACK: &str = "/login/oidc/callback";
 const CONFIG: &str = "oidc.configuration";
 const DISCOVERY: &str = "/.well-known/openid-configuration";
 const ORIGIN: Problem = Problem(400, "OIDC_ORIGIN_MISMATCH");
-const FAILED: Problem = Problem(500, "OIDC_OPERATION_FAILED");
 const SECRET: Problem = Problem(500, "OIDC_SECRET_UNAVAILABLE");
+const CLIENT_SECRET: &str = "client-secret";
+const FAILED: Problem = Problem(500, "OIDC_OPERATION_FAILED");
 type Reply = Result<Value, Problem>;
 
 export_plugin!(
     "@nexus-terminal/oidc",
-    &["http.handle", "rpc.handle", "plugin.stop"],
+    &["http.handle", LOGIN_HANDLE, LOGIN_STATUS, "plugin.stop"],
     dispatch,
     reset = reset
 );
@@ -38,11 +40,8 @@ fn reset() -> bool {
 
 fn dispatch(host: &dyn Host, method: &str, input: Value) -> Reply {
     match method {
-        "rpc.handle" if input["method"] == "auth.status" => {
-            let origin = input["input"]["origin"].as_str().ok_or(INVALID)?;
-            if input != json!({"method":"auth.status","input":{"origin":origin}}) {
-                return Err(INVALID);
-            }
+        LOGIN_STATUS => {
+            let LoginStatus { origin } = serde_json::from_value(input).map_err(|_| INVALID)?;
             let ready = read(host).is_ok_and(|snapshot| {
                 snapshot
                     .config
@@ -54,7 +53,7 @@ fn dispatch(host: &dyn Host, method: &str, input: Value) -> Reply {
             *SERVICE.lock().map_err(|_| INTERNAL)? = None;
             Ok(json!({}))
         }
-        "http.handle" => {
+        "http.handle" | LOGIN_HANDLE => {
             let req = serde_json::from_value(input).map_err(|_| INVALID)?;
             let mut guard = SERVICE.lock().map_err(|_| INTERNAL)?;
             let service = guard.get_or_insert_with(|| Service::new(Transport::default()));
@@ -85,8 +84,9 @@ struct Configuration {
     origin: String,
     auth_method: AuthMethod,
     subject: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    encrypted_secret: String,
+    // A new secret exists only during binding. It is never part of the JSON record.
+    #[serde(skip)]
+    pending_secret: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -161,10 +161,7 @@ fn read(host: &dyn Host) -> Result<Snapshot, Problem> {
         });
     }
     let config: Configuration = serde_json::from_value(raw).map_err(|_| FAILED)?;
-    if !config.valid()
-        || !valid_subject(&config.subject)
-        || (config.auth_method == AuthMethod::None) != config.encrypted_secret.is_empty()
-    {
+    if !config.valid() || !valid_subject(&config.subject) {
         return Err(FAILED);
     }
     Ok(Snapshot {
@@ -174,13 +171,27 @@ fn read(host: &dyn Host) -> Result<Snapshot, Problem> {
 }
 
 impl Snapshot {
-    fn store(&self, host: &dyn Host, config: Option<Configuration>) -> Result<Self, Problem> {
+    fn store(
+        &self,
+        host: &dyn Host,
+        config: Option<Configuration>,
+        secret: Option<String>,
+    ) -> Result<Self, Problem> {
         let revision = self.revision.checked_add(1).ok_or(FAILED)?;
         let mut record = config
             .as_ref()
             .map_or_else(|| json!({}), |item| json!(item));
         record["revision"] = json!(revision);
-        host.storage().set(CONFIG, &record).map_err(|_| FAILED)?;
+        host.storage()
+            .commit(
+                CONFIG,
+                &record,
+                nexus_plugin::SecretChange {
+                    id: CLIENT_SECRET.to_owned(),
+                    value: secret,
+                },
+            )
+            .map_err(|_| FAILED)?;
         Ok(Self { config, revision })
     }
 
@@ -212,12 +223,7 @@ impl Snapshot {
     }
 }
 
-fn secret(result: Result<String, Problem>) -> Result<String, Problem> {
-    result.ok().filter(|s| !s.is_empty()).ok_or(SECRET)
-}
-
 fn binding(
-    host: &dyn Host,
     body: Value,
     origin: &str,
     previous: Option<&Configuration>,
@@ -230,7 +236,7 @@ fn binding(
         origin: input.origin,
         auth_method: input.auth_method,
         subject: String::new(),
-        encrypted_secret: String::new(),
+        pending_secret: None,
     };
     if !config.valid() || input.client_secret.len() > 4096 {
         return Err(INVALID);
@@ -239,19 +245,15 @@ fn binding(
         return Err(ORIGIN);
     }
     if config.auth_method != AuthMethod::None {
-        config.encrypted_secret = if !input.client_secret.is_empty() {
-            secret(host.crypto().seal(&input.client_secret))?
-        } else {
-            previous
-                .filter(|c| {
-                    c.issuer == config.issuer
-                        && c.client_id == config.client_id
-                        && !c.encrypted_secret.is_empty()
-                })
-                .ok_or(Problem(400, "OIDC_SECRET_REQUIRED"))?
-                .encrypted_secret
-                .clone()
-        };
+        if !input.client_secret.is_empty() {
+            config.pending_secret = Some(input.client_secret);
+        } else if !previous.is_some_and(|c| {
+            c.issuer == config.issuer
+                && c.client_id == config.client_id
+                && c.auth_method != AuthMethod::None
+        }) {
+            return Err(Problem(400, "OIDC_SECRET_REQUIRED"));
+        }
     }
     Ok(config)
 }
@@ -272,14 +274,14 @@ impl<C: SyncHttpClient> Service<C> {
                     return Err(INVALID);
                 }
                 if req.method == "DELETE" {
-                    let cleared = current.store(host, None)?;
+                    let cleared = current.store(host, None, None)?;
                     self.clear();
                     return Ok(cleared.status());
                 }
                 Ok(current.status())
             }
             ("POST", "/binding/start") => {
-                let config = binding(host, req.body, &req.origin, current.config.as_ref())?;
+                let config = binding(req.body, &req.origin, current.config.as_ref())?;
                 self.start(req.session, current, config, Some(host.uuid()?))
             }
             ("POST", "/auth/start") => {

@@ -54,6 +54,9 @@ impl Host for Fixture {
     }
 
     fn invoke(&self, method: &CStr, input: Value) -> Result<Value, Problem> {
+        if method == c"plugin.call" && input["pluginId"] == "@nexus-terminal/document" {
+            return nexus_document_client::test_rpc(input);
+        }
         if method == c"storage.get" {
             return Ok(json!({"value": self.get(input["key"].as_str().unwrap())?}));
         }
@@ -116,22 +119,6 @@ impl Host for Fixture {
                 }
                 Ok(json!({"value":*self.refs.borrow()}))
             }
-            b"plugin.call" => {
-                assert_eq!(input["pluginId"], "@nexus-terminal/ssh");
-                assert_eq!(input["method"], "key.validate");
-                let key = &input["input"];
-                assert!(key
-                    .as_object()
-                    .unwrap()
-                    .keys()
-                    .all(|k| matches!(k.as_str(), "privateKey" | "passphrase")));
-                Ok(match key["privateKey"].as_str().unwrap() {
-                    "fixture-key" => json!({"status":200}),
-                    "missing" => json!({"status":400,"body":{"code":"SSH_PRIVATE_KEY_REQUIRED"}}),
-                    "unavailable" => json!({"status":503}),
-                    _ => json!({"status":400,"body":{"code":"SSH_PRIVATE_KEY_INVALID"}}),
-                })
-            }
             _ => panic!("unknown callback"),
         }
     }
@@ -146,7 +133,7 @@ impl Fixture {
     }
 
     fn seed(&self, data: Value) {
-        let (_, doc) = nexus_document::Document::load::<Value>(self, "vault").unwrap();
+        let (_, doc) = nexus_document_client::Document::load::<Value>(self, "vault").unwrap();
         doc.write(self, "vault", &data).unwrap();
     }
 
@@ -227,20 +214,16 @@ fn metadata_order_updates_and_deletion() {
 }
 
 #[test]
-fn key_validation_and_replacement() {
+fn private_key_is_opaque_and_replaceable() {
     let f = Fixture::default();
     let m = f.create("A");
     let path = &format!("/{}", m["id"].as_str().unwrap());
     let patch = |value| f.request("PATCH", path, json!({"patch":value}));
     assert_eq!(patch(json!({"type":"privateKey"})), Err(BAD));
-    for (key, problem) in [
-        ("invalid", Problem(400, "CREDENTIALS_KEY_INVALID")),
-        ("missing", Problem(400, "CREDENTIALS_PRIVATE_KEY_REQUIRED")),
-        ("unavailable", FAILED),
-    ] {
+    for key in ["".to_owned(), "x".repeat(65537)] {
         assert_eq!(
             patch(json!({"type":"privateKey","privateKey":key})),
-            Err(problem)
+            Err(BAD)
         );
     }
     let update = patch(
@@ -248,6 +231,9 @@ fn key_validation_and_replacement() {
     )
     .unwrap();
     assert_eq!(update["body"]["hasPassphrase"], true);
+    let stored = f.rpc("resolve", json!({"id":m["id"]})).unwrap();
+    assert_eq!(stored["privateKey"], "fixture-key");
+    assert_eq!(stored["passphrase"], "fixture-phrase");
     assert_eq!(
         dispatch(
             &f,

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { privateKeyMaxBytes } from '../../../../shared/browser/credentials/private-key.js';
+import { privateKeyMaxBytes } from './private-key-limits.js';
 
 const PrivateKeySchema = z
 	.string()

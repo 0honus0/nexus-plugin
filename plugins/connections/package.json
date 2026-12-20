@@ -15,8 +15,10 @@
       "backend": "native/backend.so"
     },
     "dependsOn": {
-      "@nexus-terminal/credentials": "~0.0.1",
-      "@nexus-terminal/ssh": "~0.0.1"
+      "@nexus-terminal/document": "~0.0.1",
+      "@nexus-terminal/ui": "~0.0.1",
+      "@nexus-terminal/utils": "~0.0.1",
+      "@nexus-terminal/credentials": "~0.0.1"
     },
     "i18n": {
       "zh-CN": {

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { WorkspaceSessionPresentationSchema } from './workspace-layout-types';
 
-import { HostConfirmationSchema } from '../../../../shared/browser/connections/ssh-host-trust.js';
+import { HostConfirmationSchema } from '@nexus-terminal/connections/ssh-host-trust';
 
 export const SessionSchema = z.object({
 	id: z.uuid(),
@@ -67,6 +67,13 @@ export const TerminalControlSchema = z.discriminatedUnion('type', [
 ]);
 
 const confirmHost = HostConfirmationSchema.extend({ state: z.literal('confirm-host') });
+
+export const SessionTestResultSchema = z.strictObject({
+	result: z.discriminatedUnion('state', [
+		z.strictObject({ state: z.literal('tested'), durationMs: z.number().int().nonnegative() }),
+		confirmHost,
+	]),
+});
 
 export const SessionCreateResultSchema = z.strictObject({
 	result: z.discriminatedUnion('state', [

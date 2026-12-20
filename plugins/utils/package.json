@@ -1,0 +1,23 @@
+{
+  "name": "@nexus-terminal/utils",
+  "version": "0.0.1",
+  "type": "module",
+  "displayName": "Browser Utilities",
+  "description": "Format network addresses for browser plugins",
+  "peerDependencies": {
+    "nexus-terminal": "~0.0.1"
+  },
+  "nexus": {
+    "kind": "extension",
+    "icon": "wrench",
+    "entry": {
+      "frontend": "dist/browser/index.js"
+    },
+    "i18n": {
+      "zh-CN": {
+        "displayName": "基础工具",
+        "description": "为浏览器插件提供网络地址格式化能力"
+      }
+    }
+  }
+}

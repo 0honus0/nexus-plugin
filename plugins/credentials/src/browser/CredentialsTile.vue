@@ -49,7 +49,7 @@
 	</UiActionCard>
 </template>
 
-<style src="../../../../shared/browser/styles/app-tile.css"></style>
+<style src="./app-tile.css"></style>
 
 <style scoped>
 	.credentials-tile {

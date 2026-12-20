@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
 import { createRenderer, ref, shallowRef } from 'vue';
+import { inputScaleService } from '../../ui/tests/input-scale-service.mjs';
+import { workspaceServicesKey } from '../src/browser/workspace-services.ts';
 import { useTerminalInteractions } from '../src/browser/terminal/use-terminal-interactions.ts';
 
 const renderer = createRenderer({
@@ -114,6 +116,7 @@ beforeEach((t) => {
 			return () => null;
 		},
 	});
+	app.provide(workspaceServicesKey, shallowRef({ ui: inputScaleService }));
 	app.mount({});
 	t.after(() => {
 		app.unmount();

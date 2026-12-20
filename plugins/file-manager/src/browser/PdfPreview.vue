@@ -21,7 +21,7 @@
 		PDFLinkService,
 		PDFViewer,
 	} from 'pdfjs-dist/web/pdf_viewer.mjs';
-	import { localized } from '../../../../shared/browser/i18n/messages.js';
+	import { localized } from './locale.js';
 	import { messages } from './messages.js';
 	import PreviewSearchBar from './PreviewSearchBar.vue';
 

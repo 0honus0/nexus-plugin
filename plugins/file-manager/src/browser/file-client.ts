@@ -8,7 +8,7 @@ import {
 	type PluginBrowserLogInput,
 	type PluginContextApi,
 } from 'nexus-terminal/browser';
-import { describeWorkspaceError } from '../../../../shared/browser/workspace/workspace-error.js';
+import { describeFileError } from './file-manager-error.js';
 
 function isHttpRequestCanceled(cause: unknown): boolean {
 	return cause instanceof DOMException && cause.name === 'AbortError';
@@ -111,7 +111,7 @@ export class FileClient {
 
 	readonly report = (cause: unknown, retry?: PluginBrowserLogInput['retry']) => {
 		if (this.signal.aborted || isHttpRequestCanceled(cause)) return;
-		const error = describeWorkspaceError(cause, 'request', 'WORKSPACE_OPERATION_FAILED', 'file-manager');
+		const error = describeFileError(cause, 'request', 'WORKSPACE_OPERATION_FAILED');
 		const code = typeof error.code === 'string' ? error.code : 'WORKSPACE_OPERATION_FAILED';
 		this.ctx.app.log.report({ level: 'error', code, userVisible: true, ...(retry && { retry }) });
 	};

@@ -17,6 +17,7 @@ export interface CredentialPickerProps {
 	readonly signal: AbortSignal;
 	readonly types: readonly Credential['type'][];
 	readonly currentId?: string;
+	readonly createOnly?: boolean;
 }
 
 export type CredentialPickerEvents = {
@@ -24,6 +25,18 @@ export type CredentialPickerEvents = {
 };
 
 export interface CredentialsClientApi {
+	credentialLabels(items: readonly Credential[]): ReadonlyMap<string, string>;
+	inlineCredentialInput(
+		type: CredentialInput['type'],
+		draft: { name: string; username: string; password: string; privateKey: string; passphrase: string },
+		defaultName: string,
+	): CredentialInput | undefined;
+	usePrivateKeyUpload(
+		file: Readonly<Ref<HTMLInputElement | undefined>>,
+		signal: AbortSignal,
+		draft: Readonly<Ref<{ privateKey: string }>>,
+		report: (cause: unknown) => void,
+	): { readingKey: Readonly<Ref<boolean>>; upload(): Promise<void> };
 	readonly items: Readonly<Ref<readonly Credential[]>>;
 	readonly loaded: Readonly<Ref<boolean>>;
 	refresh(signal?: AbortSignal): Promise<void>;

@@ -70,7 +70,7 @@ test('transfer uncertainty requires an explicit outcome code', () => {
 		'WORKSPACE_TRANSFER_UNKNOWN',
 		'OPERATION_OUTCOME_UNKNOWN',
 		'WORKSPACE_TRANSFER_ROLLBACK_FAILED',
-		'REMOTE_TOOLS_TRANSFER_CLEANUP',
+		'SSH_TOOLS_TRANSFER_CLEANUP',
 	]) {
 		assert.equal(isUncertainTransferError(code), true);
 	}
@@ -634,7 +634,7 @@ test('transfer events carry direct methods and omitted ZIP paths cannot trigger 
 				...task,
 				kind: 'compress',
 				state: 'failed',
-				error: { source: 'file-manager', operation: 'compress', code: 'REMOTE_TOOLS_ARCHIVE_TOOL_MISSING' },
+				error: { source: 'file-manager', operation: 'compress', code: 'SSH_TOOLS_ARCHIVE_TOOL_MISSING' },
 			},
 		],
 	});
@@ -651,7 +651,7 @@ test('transfer events carry direct methods and omitted ZIP paths cannot trigger 
 	receive({ ...changed, tasks: [{ ...missing, id: randomUUID(), sessionIds: [randomUUID()] }] });
 	assert.deepEqual(
 		reports.filter(({ userVisible }) => userVisible).map(({ code }) => code),
-		['REMOTE_TOOLS_ARCHIVE_TOOL_MISSING'],
+		['SSH_TOOLS_ARCHIVE_TOOL_MISSING'],
 	);
 	assert.equal(transferLabel({ ...partial, kind: 'compress', label: 'all.zip' }, i18n), 'all.zip');
 	const archive = { ...partial, kind: 'download', archive: true, state: 'failed', paths: [] };

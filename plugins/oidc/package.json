@@ -14,7 +14,12 @@
       "frontend": "dist/browser/index.js",
       "backend": "native/backend.so"
     },
-    "authMethods": true,
+    "login": {
+      "id": "oidc",
+      "start": "start",
+      "finish": "finish",
+      "redirect": true
+    },
     "i18n": {
       "zh-CN": {
         "description": "使用 OpenID Connect 身份提供方登录",

@@ -1,6 +1,7 @@
 import { globSync, readFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve, sep } from 'node:path';
 import vue from '@vitejs/plugin-vue';
+import { Features } from 'lightningcss';
 import { build } from 'vite';
 
 // These modules share the host's runtime and are provided by its browser import map.
@@ -18,7 +19,23 @@ for (const file of globSync('plugins/*/package.json').sort()) {
 		define: { 'process.env.NODE_ENV': JSON.stringify('production') },
 		publicDir: false,
 		logLevel: 'warn',
-		plugins: [vue()],
+		plugins: [
+			vue(),
+			{
+				name: 'plugin-entry-stylesheet',
+				enforce: 'post',
+
+				generateBundle(_, bundle) {
+					if (!bundle['index.css']) return;
+					for (const chunk of Object.values(bundle)) {
+						if (chunk.type === 'chunk' && chunk.isEntry)
+							chunk.code += "\nexport const stylesheet = new URL('index.css', import.meta.url).href;\n";
+					}
+				},
+			},
+		],
+		// Plugins inherit color-scheme, never the host minifier's private theme variables.
+		css: { lightningcss: { exclude: Features.LightDark } },
 		build: {
 			target: 'es2022',
 			outDir: resolve(root, 'dist/browser'),

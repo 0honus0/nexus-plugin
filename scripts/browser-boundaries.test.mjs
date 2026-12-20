@@ -66,7 +66,6 @@ test('boundary checks include external Vue blocks and CSS imports', () => {
 
 function allowsContract(paths, manifest, { id, typeOnly }) {
 	if (!Object.hasOwn(paths, id)) return false;
-	if (!manifest) return typeOnly;
 	const provider = id.split('/').slice(0, 2).join('/');
 	return (
 		Object.hasOwn(manifest.nexus.dependsOn ?? {}, provider) ||
@@ -74,7 +73,7 @@ function allowsContract(paths, manifest, { id, typeOnly }) {
 	);
 }
 
-test('shared code and optional consumers can only import public contract types', () => {
+test('optional consumers can only import public contract types', () => {
 	const provider = '@nexus-terminal/provider';
 	const id = provider + '/api';
 	const paths = { [id]: ['./api.ts'] };
@@ -98,16 +97,14 @@ test('shared code and optional consumers can only import public contract types',
 	);
 	assert.equal(types.length, 2);
 	assert.equal(runtime.length, 5);
-	for (const manifest of [undefined, optional]) {
-		for (const item of [typeImport, ...types]) assert.equal(allowsContract(paths, manifest, item), true);
-		for (const item of [sideEffect, ...runtime]) assert.equal(allowsContract(paths, manifest, item), false);
-		assert.equal(allowsContract(paths, manifest, { id: provider + '/private', typeOnly: true }), false);
-	}
+	for (const item of [typeImport, ...types]) assert.equal(allowsContract(paths, optional, item), true);
+	for (const item of [sideEffect, ...runtime]) assert.equal(allowsContract(paths, optional, item), false);
+	assert.equal(allowsContract(paths, optional, { id: provider + '/private', typeOnly: true }), false);
 	assert.equal(allowsContract(paths, { nexus: {} }, typeImport), false);
 	assert.equal(allowsContract(paths, required, runtime[1]), true);
 });
 
-test('browser imports stay inside the plugin, its declared contracts and shared browser code', async () => {
+test('browser imports stay inside the plugin and its declared contracts', async () => {
 	const {
 		compilerOptions: { paths },
 	} = await json('tsconfig.json');
@@ -126,9 +123,8 @@ test('browser imports stay inside the plugin, its declared contracts and shared 
 					const to = relative(root, resolve(dirname(file), id))
 						.split(sep)
 						.join('/');
-					if (to.startsWith('shared/browser/')) continue;
-					if (manifest && (to.startsWith(folder + '/browser/') || to.startsWith(folder + '/shared/')))
-						continue;
+
+					if (to.startsWith(folder + '/browser/') || to.startsWith(folder + '/shared/')) continue;
 				} else if (id.startsWith('@nexus-terminal/')) {
 					if (allowsContract(paths, manifest, item)) continue;
 				} else if (!isBuiltin(id) && !id.startsWith('node:') && !id.startsWith('/')) continue;
@@ -137,7 +133,6 @@ test('browser imports stay inside the plugin, its declared contracts and shared 
 		}
 	}
 
-	await scan('shared/browser');
 	for await (const file of glob('plugins/*/package.json', { cwd: root })) {
 		await scan(dirname(file).split(sep).join('/') + '/src', await json(file));
 	}

@@ -7,14 +7,14 @@
 	import type { SessionInfo } from '../shared/workspace-types';
 	import type { WorkspaceI18n } from './workspace-i18n';
 	import { useSshRecovery } from './use-ssh-recovery';
-	import WorkspaceHostTrust from '../../../../shared/browser/connections/SshHostTrust.vue';
-	import type { ServerAddress } from '../../../../shared/browser/connections/connection-view-types.js';
+	import WorkspaceHostTrust from './connections/SshHostTrust.vue';
+	import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import { useSessionTransport } from './use-session-transport';
 	import { TerminalInput } from './terminal/terminal-input';
 	import WorkspaceSurface from './presentation/WorkspaceSurface.vue';
 	const props = defineProps<{
 		session: SessionInfo;
-		address?: ServerAddress;
+		connections?: ConnectionsClientApi;
 		active: boolean;
 		ctx: PluginContextApi;
 		view: PluginWindowApi;
@@ -52,7 +52,7 @@
 	const recovery = useSshRecovery(props.ctx, props.session.id, props.view.signal, selected, transport, available);
 	const identity = computed(() => {
 		const host = props.active ? recovery.host.value : undefined;
-		return host && { ...host, address: props.address };
+		return host && { ...host, address: props.session.endpoint };
 	});
 	const input = new TerminalInput(transport);
 	onScopeDispose(() => input.dispose());
@@ -88,12 +88,21 @@
 <template>
 	<WorkspaceSurface
 		:context="{
-			...props,
-			host: address?.host,
+			session,
+			active,
+			ctx,
+			view,
+			i18n,
+			host: session.endpoint.host,
 			transport,
 			recovery,
 			input,
 		}"
 	/>
-	<WorkspaceHostTrust :host="identity" :i18n="i18n" @confirm="recovery.confirm" @cancel="recovery.cancel" />
+	<WorkspaceHostTrust
+		:host="identity"
+		:i18n="i18n"
+		@confirm="recovery.confirm(connections)"
+		@cancel="recovery.cancel"
+	/>
 </template>

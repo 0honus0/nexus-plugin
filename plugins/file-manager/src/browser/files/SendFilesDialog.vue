@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { useFileManagerServices } from '../file-manager-services.js';
 	import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue';
 	import {
 		ArrowUp,
@@ -20,9 +21,8 @@
 		UiInput,
 		UiScrollArea,
 		UiSelect,
-		UiTabs,
 	} from 'nexus-terminal/browser/ui';
-	import SshHostTrust from '../../../../../shared/browser/connections/SshHostTrust.vue';
+	import SshHostTrust from '../connections/SshHostTrust.vue';
 	import { RemotePathSchema } from '../../shared/workspace-file-types';
 	import { SendMethodSchema } from '../../shared/workspace-transfer-types';
 	import type { FileManagerI18n } from '../file-manager-i18n';
@@ -30,6 +30,7 @@
 	import SendTargetPicker from './SendTargetPicker.vue';
 	import type { FileOperations } from './use-file-operations';
 
+	const UiTabs = useFileManagerServices().ui.getUiTabs();
 	const props = defineProps<{ operations: FileOperations; busy: boolean; i18n: FileManagerI18n }>();
 	const { operations, i18n } = props;
 	const { t, n } = i18n;
@@ -366,7 +367,7 @@
 								<div v-if="reading" class="workspace-send-directory-feedback">
 									<LoaderCircle
 										:size="18"
-										class="workspace-connection-spinner"
+										class="file-catalog-connection-spinner"
 										role="status"
 										:aria-label="t('loadingFiles')"
 									/>

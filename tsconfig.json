@@ -11,21 +11,25 @@
     "skipLibCheck": true,
     "noEmit": true,
     "paths": {
+      "@nexus-terminal/ui/ui-api": ["./plugins/ui/src/browser/ui-api.ts"],
+      "@nexus-terminal/utils/network-api": ["./plugins/utils/src/browser/network-api.ts"],
       "@nexus-terminal/connections/connections-client-api": [
         "./plugins/connections/src/browser/connections-client-contract.ts"
       ],
-      "@nexus-terminal/remote-tools/remote-tools-types": ["./plugins/remote-tools/src/shared/remote-tools-types.ts"],
+      "@nexus-terminal/ssh-tools/ssh-tools-types": ["./plugins/ssh-tools/src/shared/ssh-tools-types.ts"],
       "@nexus-terminal/credentials/credentials-client-api": [
         "./plugins/credentials/src/browser/credentials-client-contract.ts"
       ],
-      "@nexus-terminal/file-manager/file-manager-api": ["./plugins/file-manager/src/browser/file-manager-api.ts"]
+      "@nexus-terminal/file-manager/file-manager-api": ["./plugins/file-manager/src/browser/file-manager-api.ts"],
+      "@nexus-terminal/connections/ssh-host-trust": ["./plugins/connections/src/shared/ssh-host-trust.ts"],
+      "@nexus-terminal/desktop-tools/desktop-api": ["./plugins/desktop-tools/src/browser/desktop-api.ts"]
     }
   },
   "include": [
     "plugins/*/src/**/*.ts",
     "plugins/*/src/**/*.vue",
     "plugins/*/vite.config.ts",
-    "shared/browser/**/*.ts",
-    "shared/browser/**/*.vue"
+    "plugins/ui/tests/**/*.ts",
+    "plugins/ui/vitest.config.ts"
   ]
 }

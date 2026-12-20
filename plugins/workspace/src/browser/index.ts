@@ -1,5 +1,6 @@
-import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
-import { defineAsyncComponent, defineComponent, h, provide, type Component } from 'vue';
+import { workspaceServicesKey, type WorkspaceServices } from './workspace-services.js';
+
+import { defineAsyncComponent, defineComponent, h, nextTick, provide, shallowRef, type Component } from 'vue';
 import { SquareTerminal } from '@lucide/vue';
 
 import type { PluginModuleApi, PluginWindowProps } from 'nexus-terminal/browser';
@@ -12,7 +13,8 @@ import './workspace.css';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
 	registerWorkspaceNotices(context);
-	attachPluginStylesheet(context, import.meta.url);
+
+	const services = shallowRef<WorkspaceServices>();
 
 	function preload() {
 		context.signal.throwIfAborted();
@@ -90,9 +92,10 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 				setup(props: PluginWindowProps) {
 					const i18n = useWorkspaceI18n();
 
+					provide(workspaceServicesKey, services);
 					provide(workspaceSessionTabsKey, { component: terminalTabs, preload: preloadTerminalTabs });
 					provide(workspaceLayoutStateKey, layouts);
-					return () => h(App, { ...props, ctx: context, i18n });
+					return () => (services.value ? h(App, { ...props, ctx: context, i18n }) : null);
 				},
 			});
 		},
@@ -115,5 +118,17 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			},
 		],
 	});
-	context.self.readiness.set({ state: 'ready' });
+	context.use({ ui: ['@nexus-terminal/ui', 'catalog'], network: ['@nexus-terminal/utils', 'network'] }, (scope) => {
+		scope.signal.throwIfAborted();
+		scope.signal.addEventListener(
+			'abort',
+			() => {
+				services.value = undefined;
+			},
+			{ once: true },
+		);
+		scope.onDispose(() => nextTick());
+		services.value = scope.plugin;
+		context.self.readiness.set({ state: 'ready' });
+	});
 };

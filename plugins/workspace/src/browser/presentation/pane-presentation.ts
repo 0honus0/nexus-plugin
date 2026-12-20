@@ -1,5 +1,5 @@
 import { computed, inject, ref, type InjectionKey, type Ref } from 'vue';
-import { useInputScale } from '../../../../../shared/browser/composables/use-input-scale.mjs';
+import { useWorkspaceServices } from '../workspace-services.js';
 import type { WorkspacePane } from '../../shared/workspace-layout-types';
 
 export interface PaneMinimum {
@@ -45,7 +45,12 @@ export function usePanePresentation(target: Ref<HTMLElement | undefined>, defini
 			} else fallback.value = next;
 		},
 	});
-	const inputScale = useInputScale({ target, value: scale, ...definition.scale, precision: 2 });
+	const inputScale = useWorkspaceServices().ui.useInputScale({
+		target,
+		value: scale,
+		...definition.scale,
+		precision: 2,
+	});
 	const style = computed(() => ({
 		width: `${100 / scale.value}%`,
 		height: `${100 / scale.value}%`,

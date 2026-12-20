@@ -22,5 +22,5 @@ pub fn list(host: &dyn Host, vault: &Vault) -> Result<Value, Problem> {
             .collect(),
         revision: vault.revision,
     };
-    nexus_document::streams::reply(host, &list).map_err(|e| Problem(e.0, FAILED.1))
+    nexus_document_client::streams::reply(host, &list).map_err(|e| Problem(e.0, FAILED.1))
 }

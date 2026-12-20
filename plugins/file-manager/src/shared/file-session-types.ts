@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { HostConfirmationSchema } from '../../../../shared/browser/connections/ssh-host-trust.js';
+import { HostConfirmationSchema } from '@nexus-terminal/connections/ssh-host-trust';
 
 export const FileSessionIdentitySchema = z.object({
 	connectionId: z.uuid(),

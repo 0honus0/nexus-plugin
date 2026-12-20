@@ -297,12 +297,12 @@ impl Save {
         if info["uid"] != staged["uid"] || info["gid"] != staged["gid"] {
             s.call(
                 host,
-                "sftp.chown",
+                "file.chown",
                 json!({"path":tmp,"uid":info["uid"],"gid":info["gid"]}),
             )?;
         }
         let mode = info["mode"].as_u64().ok_or(FAILED)? & 0o777;
-        s.call(host, "sftp.chmod", json!({"path":tmp,"mode":mode}))?;
+        s.call(host, "file.chmod", json!({"path":tmp,"mode":mode}))?;
         let mut hash = Sha256::new();
         let mut pos = 0;
         while pos < size {

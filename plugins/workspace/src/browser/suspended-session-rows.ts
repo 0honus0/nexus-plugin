@@ -1,3 +1,4 @@
+import type { NetworkApi } from '@nexus-terminal/utils/network-api';
 import type { SessionInfo } from '../shared/workspace-types';
 
 export interface SuspendedSessionRow {
@@ -8,15 +9,15 @@ export interface SuspendedSessionRow {
 }
 
 /** Use the complete, creation-ordered list before hiding open tabs or applying search. */
-export function suspendedSessionRows(sessions: readonly SessionInfo[]): SuspendedSessionRow[] {
+export function suspendedSessionRows(
+	sessions: readonly SessionInfo[],
+	formatEndpoint: NetworkApi['formatEndpoint'],
+): SuspendedSessionRow[] {
 	const names = new Map<string, number>();
 	const endpoints = new Map<string, SuspendedSessionRow[]>();
 	const rows = sessions.map((session): SuspendedSessionRow => {
-		const {
-			name,
-			endpoint: { host, port },
-		} = session;
-		const address = (host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host) + ':' + port;
+		const { name, endpoint } = session;
+		const address = formatEndpoint(endpoint);
 		const row = { session, address, actionName: name };
 		names.set(name, (names.get(name) ?? 0) + 1);
 		const key = JSON.stringify([name, address]);
@@ -36,4 +37,19 @@ export function suspendedSessionRows(sessions: readonly SessionInfo[]): Suspende
 		}
 	}
 	return rows;
+}
+
+export function suspendedActions(session: SessionInfo, owned: boolean) {
+	const lost = session.terminal !== 'running';
+	const suspended = session.state === 'suspended';
+	return {
+		lost,
+		canResume: !lost && (suspended || owned),
+		canClose: suspended && !owned,
+		state: lost ? 'lost' : session.state,
+		label: lost ? 'suspendedSession.lost' : suspended ? 'suspendedSshSession' : 'suspendedSession.' + session.state,
+		openLabel: suspended ? 'resume' : 'suspendedSession.openSession',
+		closeLabel: lost ? 'suspendedSession.removeRecord' : 'closeSession',
+		closeHint: lost ? 'suspendedSession.removeHint' : 'closeSuspendedHint',
+	};
 }

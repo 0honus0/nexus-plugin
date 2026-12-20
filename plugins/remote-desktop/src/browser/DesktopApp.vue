@@ -38,35 +38,34 @@
 	} from 'nexus-terminal/browser/ui';
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
-	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
-	import ConnectionEndpoint from '../../../../shared/browser/connections/ConnectionEndpoint.vue';
-	import ConnectionGroups from '../../../../shared/browser/connections/ConnectionGroups.vue';
-	import { groupConnections } from '../../../../shared/browser/connections/group-connections.mjs';
-	import {
-		DesktopDisplaySchema,
-		type DesktopCertificate,
-		type DesktopDisplay,
-		type DesktopMode,
-		type DesktopProtocol,
-		type DesktopSessionInput,
-	} from '../shared/desktop-session';
+
+	import ConnectionEndpoint from './connections/ConnectionEndpoint.vue';
+	import ConnectionGroups from './connections/ConnectionGroups.vue';
 	import type {
-		NativeRemoteDesktopPeer,
+		DesktopApi,
+		DesktopCertificate,
+		DesktopDisplay,
+		DesktopMode,
+		DesktopProtocol,
+		DesktopSessionInput,
 		RemoteDesktopKey,
 		RemoteDesktopPeer,
 		RemoteDesktopPeerOptions,
 		RemoteDesktopState,
 		RemoteTouchMode,
-	} from './desktop-peer';
+	} from '@nexus-terminal/desktop-tools/desktop-api';
 	import FileClipboardDialog from './FileClipboardDialog.vue';
 	import RdpCertificateDialog from './RdpCertificateDialog.vue';
 	import TextClipboardDialog from './TextClipboardDialog.vue';
 	import CreateDesktopConnection from './CreateDesktopConnection.vue';
-	import { requestDesktopModes, requestDesktopSession } from './desktop-session-client';
+
 	import { messages } from './messages';
 
+	import { useNetwork } from './network.js';
+	const network = useNetwork();
 	const props = defineProps<
 		PluginWindowProps & {
+			desktop: DesktopApi;
 			connections: ConnectionsClientApi;
 			credentials: CredentialsClientApi;
 			dependencySignal: AbortSignal;
@@ -206,10 +205,10 @@
 	}
 
 	const groups = computed(() =>
-		groupConnections(
+		network.groupByTags(
 			connections.value.filter(({ id, name, host, port, tags }) => {
 				if (!query.value || (state.value === 'connecting' && id === connectionId.value)) return true;
-				return [name, `${displayHost(host)}:${port}`, ...tags].some((value) =>
+				return [name, network.formatEndpoint({ host, port }), ...tags].some((value) =>
 					value.toLocaleLowerCase().includes(query.value),
 				);
 			}),
@@ -235,10 +234,6 @@
 			.join(' · ');
 	});
 
-	function displayHost(host: string): string {
-		return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
-	}
-
 	function editCredential(id: string): void {
 		stop('idle');
 		connectionId.value = id;
@@ -256,7 +251,7 @@
 		if (queryingModes.value || lifetime.aborted) return;
 		queryingModes.value = true;
 		try {
-			const result = await requestDesktopModes(props.context.app.http, lifetime);
+			const result = await props.desktop.modes(lifetime);
 			if (lifetime.aborted) return;
 			guacamole.value = result.guacamole;
 			modeFailed.value = false;
@@ -302,10 +297,10 @@
 
 	function initialDisplay(id: string): DesktopDisplay {
 		try {
-			const stored = DesktopDisplaySchema.safeParse(
+			const stored = props.desktop.parseDisplay(
 				JSON.parse(localStorage.getItem('nexus.remote-desktop.display.' + id) ?? 'null'),
 			);
-			if (stored.success) return stored.data;
+			if (stored) return stored;
 		} catch {
 			// Fall back to the current viewport if the preference cannot be read.
 		}
@@ -345,7 +340,7 @@
 		editing.value = '';
 		if (mobileInput.value) mobileInput.value.value = '';
 		releaseVirtualKeys();
-		peer?.close();
+
 		peer?.element.remove();
 		peer = undefined;
 		fileClipboard.value = undefined;
@@ -391,24 +386,9 @@
 		const requested = initialDisplay(id);
 		sessionDisplay.value = requested;
 		try {
-			const result = await requestDesktopSession(
-				props.context.app.http,
-				{ connectionId: chosen.id, expectedUpdatedAt, mode: mode.value, display: requested, trust },
-				signal,
-			);
-			if (signal.aborted) return;
-			if (result.kind === 'certificate') {
-				clearTimeout(connectionTimer);
-				state.value = 'idle';
-				certificate.value = result;
-				return;
-			}
-			// Keep only the established peer’s display identity, never a ticket, login or mutable catalog row.
-			const protocol = result.kind === 'native' ? result.protocol : chosen.type;
+			const protocol = chosen.type;
 			if (protocol === 'ssh') return showFailure('DESKTOP_PROTOCOL_UNSUPPORTED');
-			activeSession.value = Object.freeze({ name: chosen.name, protocol, mode: result.kind });
-			const url = props.context.app.ws.url('/desktop');
-			const query = new URLSearchParams({ ticket: result.ticket }).toString();
+			const input = { connectionId: chosen.id, expectedUpdatedAt, mode: mode.value, display: requested, trust };
 			const options: RemoteDesktopPeerOptions = {
 				hasTouch,
 				fillViewport: protocol === 'rdp',
@@ -462,26 +442,17 @@
 					props.context.app.log.report({ code, level: 'warn' });
 				},
 			};
-			if (result.kind === 'guacamole') {
-				const { GuacamoleDesktop } = await import('./adapters/guacamole');
-				if (signal.aborted) return;
-				const gateway = new GuacamoleDesktop(options, url, protocol, requested);
-				peer = gateway;
-				textClipboard.value = gateway.textClipboard;
-				screen.value?.append(gateway.element);
-				gateway.connect(query);
-			} else {
-				const NativeDesktop =
-					result.protocol === 'rdp'
-						? (await import('./adapters/rdp-desktop')).RdpDesktop
-						: (await import('./adapters/vnc-desktop')).VncDesktop;
-				if (signal.aborted) return;
-				const native: NativeRemoteDesktopPeer = new NativeDesktop(options);
-				peer = native;
-				textClipboard.value = native.textClipboard;
-				fileClipboard.value = native.fileClipboard;
-				screen.value?.append(native.element);
-				native.connect({ ...result, socketUrl: url + '?' + query }, requested);
+			const prompt = await props.desktop.connect(input, protocol, options, signal, (client) => {
+				activeSession.value = Object.freeze({ name: chosen.name, protocol, mode: input.mode });
+				peer = client;
+				textClipboard.value = client.textClipboard;
+				fileClipboard.value = client.fileClipboard;
+				screen.value?.append(client.element);
+			});
+			if (prompt && !signal.aborted) {
+				clearTimeout(connectionTimer);
+				state.value = 'idle';
+				certificate.value = prompt;
 			}
 		} catch (cause) {
 			if (signal.aborted) return;
@@ -699,7 +670,16 @@
 		window.addEventListener('blur', releaseVirtualKeys, { signal: lifetime });
 		window.addEventListener('pagehide', rememberDisplay, { signal: lifetime });
 		const { log } = props.context.app;
-		if (!catalog.value.loaded) void readWithRetry(log, lifetime, 'DESKTOP_CATALOG_UNAVAILABLE', loadCatalog);
+		if (!catalog.value.loaded)
+			void loadCatalog().catch(() => {
+				if (!lifetime.aborted)
+					log.report({
+						level: 'error',
+						code: 'DESKTOP_CATALOG_UNAVAILABLE',
+						userVisible: true,
+						retry: { signal: lifetime, run: loadCatalog },
+					});
+			});
 		void loadModes();
 		await nextTick();
 		if (!lifetime.aborted && viewport.value) {
@@ -975,7 +955,7 @@
 									<span class="remote-desktop-target__body">
 										<strong :title="connection.name">{{ connection.name }}</strong>
 										<ConnectionEndpoint
-											:host="displayHost(connection.host)"
+											:host="network.formatHost(connection.host)"
 											:port="connection.port"
 										/>
 									</span>

@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { createRenderer, reactive, shallowRef } from 'vue';
+import { createRenderer, h, nextTick, onScopeDispose, reactive, shallowRef } from 'vue';
 import { createI18n } from 'vue-i18n';
+import { inputScaleService } from '../../ui/tests/input-scale-service.mjs';
+import { useFileManagerServices } from '../src/browser/file-manager-services.ts';
+import { useFileScale } from '../src/browser/files/file-scale.ts';
 import { FileManagerWindow } from '../src/browser/file-manager-window.ts';
 import { PreviewDocument } from '../src/browser/preview-document.ts';
 import { previewFormat } from '../src/browser/preview-formats.ts';
@@ -29,6 +32,7 @@ class Fixture {
 	live = [];
 	focused = 0;
 	active = shallowRef();
+	services = shallowRef({ ui: inputScaleService, network: {} });
 	connectionId = randomUUID();
 	catalog = shallowRef({ connections: [{ id: this.connectionId, host: 'alpha', port: 22, updatedAt: 10 }] });
 	requests = [];
@@ -109,8 +113,13 @@ class Fixture {
 				this.documents.push({ tab, remove });
 				return true;
 			},
-			shallowRef({ catalog: this.catalog }),
+			shallowRef({
+				catalog: this.catalog,
+
+				acceptHost: (_, host) => ({ hostKeyFingerprint: host.fingerprint }),
+			}),
 			{ track() {} },
+			this.services,
 		);
 		t.after(() => this.files.dispose());
 	}
@@ -136,27 +145,44 @@ class Fixture {
 	}
 }
 
-test('bound views forward declared props and scale events without leaking consumer attributes', (t) => {
-	const { files } = new Fixture(t);
+test('bound views forward declared props and scale events without leaking consumer attributes', async (t) => {
+	const { files, services } = new Fixture(t);
 	const renderer = createRenderer({
 		createComment: () => ({}),
+
+		parentNode: () => ({}),
+
+		nextSibling: () => null,
 
 		insert() {},
 
 		remove() {},
 	});
 
+	const mounted = new Map();
+	const target = new EventTarget();
+
 	// Keep Vue's prop and event handling, stopping at the lazy view before its DOM is mounted.
 	function childProps(component, input) {
 		let child;
+		const probe = {
+			setup() {
+				mounted.set(component, useFileManagerServices());
+				onScopeDispose(() => mounted.delete(component));
+				if (component === files.panel) useFileScale(shallowRef(target), () => child.scale, child.onScale);
+				return () => null;
+			},
+		};
 		const app = renderer.createApp(
 			{
 				...component,
 
 				setup(props, context) {
 					const render = component.setup(props, context);
-					child = render().props;
-					return () => null;
+					return () => {
+						child = render()?.props;
+						return child ? h(probe) : null;
+					};
 				},
 			},
 			input,
@@ -183,6 +209,33 @@ test('bound views forward declared props and scale events without leaking consum
 	const center = childProps(files.transferCenter, { narrow: true, class: 'consumer' });
 	assert.equal(center.narrow, true);
 	assert.equal(center.class, undefined);
+	assert.equal(mounted.get(files.panel), services.value);
+	assert.equal(mounted.get(files.transferCenter), services.value);
+
+	function touch(type, distance) {
+		const touches = [
+			{ clientX: 0, clientY: 0, target },
+			{ clientX: distance, clientY: 0, target },
+		];
+		return target.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { touches }));
+	}
+
+	await nextTick();
+	assert.equal(touch('touchstart', 10), false);
+	assert.equal(touch('touchmove', 12), false);
+	assert.deepEqual(onScale.mock.calls.at(-1).arguments, [1.5]);
+	services.value = undefined;
+	await nextTick();
+	assert.equal(mounted.size, 0);
+	assert.equal(touch('touchstart', 10), true);
+	services.value = { ui: inputScaleService, network: {} };
+	await nextTick();
+	assert.equal(mounted.get(files.panel), services.value);
+	assert.equal(mounted.get(files.transferCenter), services.value);
+	assert.equal(touch('touchmove', 12), true);
+	assert.equal(touch('touchstart', 10), false);
+	assert.equal(touch('touchmove', 8), false);
+	assert.deepEqual(onScale.mock.calls.at(-1).arguments, [1]);
 });
 
 test('a draft vetoes the owning tab and window, focuses its preview and leaves unrelated sessions alone', async (t) => {

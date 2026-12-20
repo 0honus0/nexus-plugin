@@ -9,8 +9,11 @@
 	container: status-content / size;
 	--status-text: var(--ui-text);
 	--status-muted: color-mix(in srgb, var(--ui-muted) 76%, var(--status-text));
-	--status-border: var(--ui-border);
-	--status-card: var(--ui-surface);
+	--status-border: light-dark(
+		color-mix(in srgb, var(--ui-primary) 12%, var(--ui-border)),
+		color-mix(in srgb, var(--ui-text) 10%, var(--ui-border))
+	);
+	--status-card: light-dark(color-mix(in srgb, var(--ui-primary) 3.5%, #f7f8fd), rgba(255, 255, 255, 0.04));
 	--status-track: color-mix(in srgb, var(--status-text) 8%, transparent);
 	--status-download: var(--ui-success);
 	--status-upload: var(--ui-primary);
@@ -186,8 +189,9 @@
 	align-items: center;
 	gap: 0.55em;
 	min-width: 0;
-	padding: calc(7px / var(--status-scale, 1)) min(0.7rem, 4cqw);
-	border-bottom: calc(1px / var(--status-scale, 1)) solid var(--workspace-panel-edge);
+	padding: calc(8px / var(--status-scale, 1)) min(0.75rem, 4cqw);
+	border-bottom: calc(1px / var(--status-scale, 1)) solid color-mix(in srgb, var(--ui-border) 68%, transparent);
+	background: light-dark(color-mix(in srgb, var(--ui-primary) 4%, #f8f9fd), rgba(255, 255, 255, 0.035));
 }
 .monitor-header > strong {
 	flex: none;
@@ -204,10 +208,10 @@
 	min-width: 0;
 	max-width: var(--status-badge-max-width, 100%);
 	margin-left: auto;
-	padding: calc(1px / var(--status-scale, 1)) calc(7px / var(--status-scale, 1));
+	padding: calc(2px / var(--status-scale, 1)) calc(8px / var(--status-scale, 1));
 	border: calc(1px / var(--status-scale, 1)) solid color-mix(in srgb, var(--status-online) 28%, transparent);
-	border-radius: calc(6px / var(--status-scale, 1));
-	background: color-mix(in srgb, var(--status-online) 10%, transparent);
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--status-online) 11%, transparent);
 	color: var(--status-online);
 	font: inherit;
 	font-size: 0.84em;
@@ -223,11 +227,11 @@ button.live-state {
 		border-color calc(120ms * var(--ui-motion-scale, 1)) ease;
 }
 .live-state.host-button {
-	gap: calc(3px / var(--status-scale, 1));
+	gap: calc(4px / var(--status-scale, 1));
 	min-block-size: calc(22px / var(--status-scale, 1));
 	min-height: calc(22px / var(--status-scale, 1));
-	padding: calc(1px / var(--status-scale, 1)) calc(4px / var(--status-scale, 1));
-	border-radius: calc(5px / var(--status-scale, 1));
+	padding: calc(1px / var(--status-scale, 1)) calc(7px / var(--status-scale, 1));
+	border-radius: 999px;
 	font-size: 0.68em;
 }
 button.live-state:hover,
@@ -291,24 +295,26 @@ button.live-state:focus-visible {
 	padding: min(0.38rem, 0.9cqh) min(0.55rem, 3.2cqw) min(0.4rem, 0.95cqh) min(0.6rem, 3.6cqw);
 	overflow: hidden;
 	border: calc(1px / var(--status-scale, 1)) solid var(--status-border);
-	border-radius: calc(8px / var(--status-scale, 1));
+	border-radius: calc(11px / var(--status-scale, 1));
 	background: var(--status-card);
-	box-shadow: none;
+	box-shadow: 0 1px 6px -3px light-dark(rgb(15 23 42 / 8%), rgb(0 0 0 / 26%));
 	color: inherit;
 	font: inherit;
 	text-align: left;
 	cursor: pointer;
 	transition:
 		background-color calc(120ms * var(--ui-motion-scale, 1)) ease,
-		border-color calc(120ms * var(--ui-motion-scale, 1)) ease;
+		border-color calc(120ms * var(--ui-motion-scale, 1)) ease,
+		box-shadow calc(120ms * var(--ui-motion-scale, 1)) ease;
 }
 .metric-row:hover {
-	border-color: color-mix(in srgb, var(--status-muted) 45%, var(--status-border));
-	background: color-mix(in srgb, var(--status-text) 4%, var(--status-card));
+	border-color: color-mix(in srgb, var(--metric-color) 42%, var(--status-border));
+	background: light-dark(rgb(255 255 255 / 88%), rgb(37 34 52 / 80%));
 }
 .metric-row.selected {
 	border-color: var(--ui-primary);
-	background: color-mix(in srgb, var(--ui-primary) 8%, var(--status-card));
+	background: color-mix(in srgb, var(--ui-primary) 9%, var(--status-card));
+	box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-primary) 24%, transparent);
 }
 .metric-row[data-status-metric='cpu'] {
 	--metric-color: #3b82f6;
@@ -347,7 +353,7 @@ button.live-state:focus-visible {
 	height: calc(26px / var(--status-scale, 1));
 	max-height: 100%;
 	min-height: 0;
-	border-radius: calc(6px / var(--status-scale, 1));
+	border-radius: calc(8px / var(--status-scale, 1));
 	background: color-mix(in srgb, currentColor 13%, transparent);
 	color: var(--metric-color);
 }
@@ -684,10 +690,10 @@ button.live-state:focus-visible {
 .range-tabs {
 	display: grid;
 	grid-template-columns: repeat(4, minmax(0, 1fr));
-	gap: calc(1px / var(--status-scale, 1));
+	gap: calc(2px / var(--status-scale, 1));
 	min-width: 0;
 	padding: calc(2px / var(--status-scale, 1));
-	border-radius: calc(6px / var(--status-scale, 1));
+	border-radius: 999px;
 	background: color-mix(in srgb, var(--history-accent) 9%, var(--status-card));
 	font-size: calc(9px / var(--status-scale, 1));
 	line-height: 1;
@@ -701,7 +707,7 @@ button.live-state:focus-visible {
 	min-height: calc(20px / var(--status-scale, 1));
 	padding: 0 calc(5px / var(--status-scale, 1));
 	border: 0;
-	border-radius: calc(6px / var(--status-scale, 1));
+	border-radius: 999px;
 	background: transparent;
 	color: var(--status-muted);
 	font: inherit;

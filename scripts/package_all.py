@@ -17,7 +17,6 @@ from urllib.parse import urlsplit
 
 from plugin_sources import PLUGINS, PREFIX, ROOT, dependencies, order, plugins
 
-BROWSER_OUTPUTS = ('dist/browser/index.css', 'dist/browser/third-party-licenses.md')
 FORBIDDEN_SUFFIXES = {'.map', '.ts', '.node', '.so', '.vue'}
 
 
@@ -27,18 +26,27 @@ def encode(data):
 
 def backend_packages(packages, names, include_dependencies=False):
     keys = {PREFIX + name for name in names}
+    browser_only = {key for key, package in packages.items() if 'backend' not in package['nexus']['entry']}
     if include_dependencies:
         # Consumers appear before their providers in reverse topological order.
         for key in reversed(order(packages)):
             if key in keys:
-                keys.update(dependencies(packages[key]))
+                keys.update(dependencies(packages[key]).keys() - browser_only)
     selected = {}
     for key in sorted(keys):
         if key not in packages or 'backend' not in packages[key]['nexus']['entry']:
             raise ValueError(f'{key}: missing native backend')
         package = deepcopy(packages[key])
+        if 'login' in package['nexus']:
+            raise ValueError(f'{key}: login requires a full package with a frontend')
         package['nexus']['entry'].pop('frontend', None)
+        package['nexus'].pop('prelogin', None)
         package['nexus'].pop('optionalServices', None)
+        # Native-only test packages cannot consume browser services.
+        for dep in dependencies(package).keys() & browser_only:
+            del package['nexus']['dependsOn'][dep]
+        if not dependencies(package):
+            package['nexus'].pop('dependsOn', None)
         selected[key] = package
     return selected
 
@@ -48,7 +56,9 @@ def required_files(directory, package):
     entries = package['nexus']['entry']
     required = set(entries.values())
     if 'frontend' in entries:
-        required.update(BROWSER_OUTPUTS)
+        required.add('dist/browser/third-party-licenses.md')
+        if package['nexus']['kind'] == 'application':
+            required.add('dist/browser/index.css')
     if (directory / 'NOTICE').is_file():
         required.add('NOTICE')
     spec = directory / 'required-files.txt'

@@ -3,8 +3,9 @@ import test from 'node:test';
 import { resolve } from 'node:path';
 import vue from '@vitejs/plugin-vue';
 import { createServer } from 'vite';
-import { createRenderer, nextTick, reactive, ssrContextKey } from 'vue';
+import { createRenderer, nextTick, reactive, shallowRef, ssrContextKey } from 'vue';
 import { createI18n } from 'vue-i18n';
+import { inputScaleService } from '../../ui/tests/input-scale-service.mjs';
 import { isDirty, openText, PreviewDocument } from '../src/browser/preview-document.ts';
 import { previewFormat } from '../src/browser/preview-formats.ts';
 
@@ -18,6 +19,7 @@ test('preview toolbar keeps the editor and protects drafts during mode changes, 
 	});
 	t.after(() => server.close());
 	const { default: FilePreview } = await server.ssrLoadModule('/src/browser/FilePreview.vue');
+	const { fileManagerServicesKey } = await server.ssrLoadModule('/src/browser/file-manager-services.ts');
 	const saveStarted = Promise.withResolvers();
 	const receipt = Promise.withResolvers();
 	const save = t.mock.fn((body, { expectedHash: hash }) => {
@@ -70,6 +72,7 @@ test('preview toolbar keeps the editor and protects drafts during mode changes, 
 	});
 	app.use(createI18n({ legacy: false, locale: 'en' }));
 	app.provide(ssrContextKey, {});
+	app.provide(fileManagerServicesKey, shallowRef({ ui: inputScaleService }));
 	app.mount({});
 	t.after(() => app.unmount());
 	assert.equal(preview.state.value, 'ready');

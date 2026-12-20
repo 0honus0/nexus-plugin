@@ -37,9 +37,9 @@ export const messages = {
 		all: '全部',
 		notices: {
 			CREDENTIALS_KEY_TYPE_UNSUPPORTED: '暂不支持此密钥类型。',
-			CREDENTIALS_PRIVATE_KEY_REQUIRED: '请选择一个有效的私钥文件。',
+
 			CREDENTIALS_INVALID_REQUEST: '请检查必填项与认证内容。',
-			CREDENTIALS_KEY_INVALID: '私钥格式或口令不正确，请检查后重试。',
+
 			CREDENTIALS_IN_USE: '该认证已被连接使用，请先在连接管理中更换或解除关联。',
 			CREDENTIALS_REENTRANT_WRITE: '另一项认证更新需要先完成。',
 			CREDENTIALS_NOT_FOUND: '该认证已被删除，请重新选择。',
@@ -91,9 +91,9 @@ export const messages = {
 		all: 'All',
 		notices: {
 			CREDENTIALS_KEY_TYPE_UNSUPPORTED: 'This key type is not supported.',
-			CREDENTIALS_PRIVATE_KEY_REQUIRED: 'Select a valid private key file.',
+
 			CREDENTIALS_INVALID_REQUEST: 'Check required fields and authentication details.',
-			CREDENTIALS_KEY_INVALID: 'Invalid private key or passphrase.',
+
 			CREDENTIALS_IN_USE: 'This credential is in use. Change or unlink it in Connections first.',
 			CREDENTIALS_REENTRANT_WRITE: 'Finish the current credential update before starting another.',
 			CREDENTIALS_NOT_FOUND: 'This credential was deleted. Select another one.',

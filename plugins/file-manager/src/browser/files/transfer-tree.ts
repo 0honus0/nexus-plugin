@@ -1,5 +1,5 @@
 import { isArchivePathComponent } from '../../shared/workspace-transfer-http-types';
-import { WorkspaceModuleError } from '../../../../../shared/browser/workspace/workspace-error.js';
+import { FileManagerError } from '../file-manager-error.js';
 
 export interface UploadTreeEntry {
 	readonly path: string;
@@ -16,7 +16,7 @@ type DroppedEntry = FileSystemEntry | File;
 
 function append(entries: UploadTreeEntry[], path: string, file?: File) {
 	if (path.length > 4096 || !path.split('/').every(isArchivePathComponent))
-		throw new WorkspaceModuleError('WORKSPACE_INVALID_REQUEST');
+		throw new FileManagerError('WORKSPACE_INVALID_REQUEST');
 	entries.push({ path, file });
 }
 

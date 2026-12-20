@@ -371,6 +371,36 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing native backend'):
             package_all.backend_packages(self.packages, ['fixture-viewer'])
 
+    def test_native_packages_respect_login_entrypoints(self):
+        nexus = self.packages[self.consumer]['nexus']
+        nexus['login'] = dict(id='sample', start='begin', finish='end')
+        with self.assertRaisesRegex(ValueError, 'login requires a full package'):
+            package_all.backend_packages(self.packages, ['fixture-consumer'])
+        del nexus['login']
+        nexus['prelogin'] = True
+        selected = package_all.backend_packages(self.packages, ['fixture-consumer'])
+        self.assertNotIn('prelogin', selected[self.consumer]['nexus'])
+        self.assertTrue(nexus['prelogin'])
+
+    def test_native_packages_exclude_browser_only_dependencies(self):
+        self.packages[self.consumer]['nexus']['dependsOn'][self.viewer] = '~1.2.3'
+        for graph in (True, False):
+            selected = package_all.backend_packages(self.packages, ['fixture-consumer'], include_dependencies=graph)
+            self.assertNotIn(self.viewer, selected)
+            self.assertEqual(selected[self.consumer]['nexus']['dependsOn'], {self.provider: '~1.2.3'})
+            self.assertIn(self.viewer, self.packages[self.consumer]['nexus']['dependsOn'])
+
+    def test_css_required_for_applications_and_opted_in_extensions(self):
+        package = self.packages[self.viewer]
+        directory = write_plugin(self.root, package)
+        css = 'dist/browser/index.css'
+        self.assertNotIn(css, package_all.required_files(directory, package))
+        (directory / 'required-files.txt').write_text(css)
+        self.assertIn(css, package_all.required_files(directory, package))
+        (directory / 'required-files.txt').unlink()
+        package['nexus']['kind'] = 'application'
+        self.assertIn(css, package_all.required_files(directory, package))
+
     def test_browser_only_build_follows_sources_without_rust(self):
         copy_scripts(self.root)
         package = self.packages[self.viewer]
@@ -391,18 +421,19 @@ class Release(unittest.TestCase):
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn('missing or empty dist/browser/worker.wasm', failed.stderr)
 
-    def test_auth_requires_boolean_and_both_sources(self):
+    def test_login_requires_valid_steps_and_both_sources(self):
         for key in self.packages:
             package = deepcopy(self.packages[key])
             directory = write_plugin(self.root, package)
-            for value in (True, 'yes', 1):
+            login = dict(id='sample', start='start', finish='complete')
+            for value in (login, dict(login, redirect=False), dict(login, redirect='no'), True, dict(login, id='password'), dict(login, start='complete'), dict(login, finish='../x')):
                 with self.subTest(plugin=key, value=value):
-                    package['nexus']['authMethods'] = value
+                    package['nexus']['login'] = value
                     (directory / 'package.json').write_bytes(encode(package))
-                    if key == self.consumer and value is True:
+                    if key == self.consumer and value in (login, dict(login, redirect=False)):
                         self.assertEqual(plugins(directory.parent)[key], package)
                     else:
-                        with self.assertRaisesRegex(ValueError, 'authMethods'):
+                        with self.assertRaisesRegex(ValueError, 'login'):
                             plugins(directory.parent)
             (directory / 'package.json').write_bytes(encode(self.packages[key]))
         root = self.root / 'plugins'

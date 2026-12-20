@@ -10,6 +10,7 @@ test('each editor owns one draft and one completion even across late catalog rea
 	const server = await createServer({
 		root: resolve(import.meta.dirname, '..'),
 		configFile: false,
+		resolve: { tsconfigPaths: true },
 		plugins: [vue()],
 		server: { middlewareMode: true, watch: null, hmr: false },
 		optimizeDeps: { noDiscovery: true },
@@ -42,6 +43,21 @@ test('each editor owns one draft and one completion even across late catalog rea
 	const original = { id: crypto.randomUUID(), name: 'same', username: 'user', type: 'password' };
 	const chosen = { ...original, id: crypto.randomUUID() };
 	const credentials = {
+		credentialLabels: (items) => new Map(items.map((item) => [item.id, item.name + ' · ' + item.id.slice(-8)])),
+
+		usePrivateKeyUpload: () => ({
+			readingKey: ref(false),
+
+			upload: async () => {},
+		}),
+
+		inlineCredentialInput: (type, draft, name) => ({
+			type,
+			name: draft.name || name,
+			username: draft.username.trim(),
+			password: draft.password,
+		}),
+
 		items: shallowRef([original]),
 		loaded: ref(true),
 
@@ -93,6 +109,15 @@ test('each editor owns one draft and one completion even across late catalog rea
 				},
 			},
 		},
+	});
+	client.ui.value = { getUiCombobox: () => ({ name: 'UiCombobox' }) };
+	const { activate } = await import('../../utils/src/browser/index.ts');
+	await activate({
+		provide(name, service) {
+			if (name === 'network') client.network.value = service;
+		},
+
+		self: { readiness: { set() {} } },
 	});
 	const renderer = createRenderer({
 		createComment: () => ({}),
@@ -165,15 +190,12 @@ test('each editor owns one draft and one completion even across late catalog rea
 	first.editor.draft.value.notes = 'untouched draft';
 	first.editor.draft.value.tags.push('unsaved');
 	first.editor.credentialId.value = original.id;
-	first.editor.picker.value = 'target';
 	credentials.items.value = [chosen, original];
-	first.editor.finishPicker();
-	for (const options of [first.editor.credentialOptions.value, first.editor.proxyCredentials.value]) {
-		const duplicates = options.filter(({ value }) => value !== 'none');
-		assert.equal(duplicates.length, 2);
-		assert.equal(new Set(duplicates.map(({ label }) => label)).size, 2);
-		for (const { label, value } of duplicates) assert.ok(label.includes(value.slice(-8)));
+	for (const options of [first.editor.credentialOptions, first.editor.proxyCredentials]) {
+		for (const { id } of [original, chosen])
+			assert.ok(options.value.find((option) => option.value === id).label.includes(id.slice(-8)));
 	}
+	assert.ok(!first.editor.credentialOptions.value.some((option) => option.value === 'create'));
 	assert.equal(first.editor.credentialId.value, original.id);
 	first.editor.route.value = {
 		kind: 'proxy',
@@ -182,14 +204,12 @@ test('each editor owns one draft and one completion even across late catalog rea
 		port: 1080,
 		credentialId: null,
 	};
-	first.editor.picker.value = 'proxy';
-	assert.deepEqual(first.editor.pickerTypes.value, ['password']);
-	first.editor.finishPicker(chosen);
+	first.editor.selectCredential('proxy', 'create');
+	first.editor.finishCreation(chosen);
 	assert.equal(first.editor.route.value.credentialId, chosen.id);
 	assert.equal(first.editor.credentialId.value, original.id);
 
-	second.editor.picker.value = 'target';
-	second.editor.finishPicker(chosen);
+	second.editor.selectCredential('target', chosen.id);
 	second.editor.draft.value.notes = 'latest';
 	const jumps = [crypto.randomUUID(), crypto.randomUUID()];
 	second.editor.route.value = { kind: 'jump', connectionIds: jumps };
@@ -271,7 +291,7 @@ test('each editor owns one draft and one completion even across late catalog rea
 		assert.equal(lost.inlineCredential.value.password, '');
 		await lost.save();
 		assert.equal(lost.requiresReview.value, true);
-		assert.equal(lost.picker.value, undefined);
+		assert.equal(lost.creatingFor.value, undefined);
 		assert.equal(writes, 2);
 		assert.equal(persisted.credentialId, credentials.items.value.at(-1).id);
 	});
@@ -304,8 +324,8 @@ test('each editor owns one draft and one completion even across late catalog rea
 		credentials.items.value = [original, chosen];
 		credentials.loaded.value = true;
 		assert.equal(pending.prepare(), undefined);
-		assert.equal(pending.picker.value, 'target');
-		pending.finishPicker(chosen);
+		assert.equal(pending.credentialOpen.value, true);
+		pending.selectCredential('target', chosen.id);
 		assert.equal(pending.prepare().connection.credentialId, chosen.id);
 		pending.credentialId.value = 'none';
 		credentials.loaded.value = false;

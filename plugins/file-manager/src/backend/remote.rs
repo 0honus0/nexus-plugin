@@ -1,8 +1,7 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 
-const CONNECTIONS: &str = "@nexus-terminal/connections";
-const REMOTE: &str = "@nexus-terminal/remote-tools";
+const REMOTE: &str = "@nexus-terminal/ssh-tools";
 const CONNECTION: Problem = Problem(409, "WORKSPACE_CONNECTION_REQUIRED");
 
 fn rpc(host: &dyn Host, id: &str, method: &str, input: Value) -> Response {
@@ -15,32 +14,34 @@ fn rpc(host: &dyn Host, id: &str, method: &str, input: Value) -> Response {
 // Expose only stable error identifiers and public metadata.
 fn issue(status: u16, body: &Value) -> Problem {
     match body["code"].as_str().unwrap_or("") {
-        "REMOTE_TOOLS_ARCHIVE_PASSWORD_INVALID" => {
-            Problem(status, "REMOTE_TOOLS_ARCHIVE_PASSWORD_INVALID")
+        "SSH_TOOLS_ARCHIVE_PASSWORD_INVALID" => {
+            Problem(status, "SSH_TOOLS_ARCHIVE_PASSWORD_INVALID")
         }
-        "REMOTE_TOOLS_ARCHIVE_PASSWORD_REQUIRED" => {
-            Problem(status, "REMOTE_TOOLS_ARCHIVE_PASSWORD_REQUIRED")
+        "SSH_TOOLS_ARCHIVE_PASSWORD_REQUIRED" => {
+            Problem(status, "SSH_TOOLS_ARCHIVE_PASSWORD_REQUIRED")
         }
-        "REMOTE_TOOLS_ARCHIVE_UNSAFE" => Problem(status, "REMOTE_TOOLS_ARCHIVE_UNSAFE"),
-        "REMOTE_TOOLS_ARCHIVE_TOOL_MISSING" => Problem(status, "REMOTE_TOOLS_ARCHIVE_TOOL_MISSING"),
+        "SSH_TOOLS_ARCHIVE_UNSAFE" => Problem(status, "SSH_TOOLS_ARCHIVE_UNSAFE"),
+        "SSH_TOOLS_ARCHIVE_TOOL_MISSING" => Problem(status, "SSH_TOOLS_ARCHIVE_TOOL_MISSING"),
         "OPERATION_OUTCOME_UNKNOWN" => UNKNOWN,
         // The adapter maps a lost SSH callback to this dependency error.
         "PLUGIN_DEPENDENCY_NOT_RUNNING" => REMOTE_UNAVAILABLE,
-        "REMOTE_TOOLS_ARCHIVE_FAILED" => Problem(status, "REMOTE_TOOLS_ARCHIVE_FAILED"),
-        "SSH_FILE_EXISTS" | "REMOTE_TOOLS_FILE_EXISTS" => EXISTS,
-        "SSH_PERMISSION_DENIED" | "REMOTE_TOOLS_PERMISSION_DENIED" => {
+        "SSH_TOOLS_ARCHIVE_FAILED" => Problem(status, "SSH_TOOLS_ARCHIVE_FAILED"),
+        "SSH_FILE_EXISTS" | "SSH_TOOLS_FILE_EXISTS" => EXISTS,
+        "SSH_PERMISSION_DENIED" | "SSH_TOOLS_PERMISSION_DENIED" => {
             Problem(403, "WORKSPACE_PERMISSION_DENIED")
         }
-        "SSH_FILE_NOT_FOUND" | "REMOTE_TOOLS_FILE_NOT_FOUND" if status == 404 => {
+        "SSH_FILE_NOT_FOUND" | "SSH_TOOLS_FILE_NOT_FOUND" if status == 404 => {
             Problem(404, "WORKSPACE_FILE_NOT_FOUND")
         }
-        "SSH_ATOMIC_SAVE_UNAVAILABLE" | "REMOTE_TOOLS_ATOMIC_SAVE_UNAVAILABLE" => {
+        "SSH_ATOMIC_SAVE_UNAVAILABLE" | "SSH_TOOLS_ATOMIC_SAVE_UNAVAILABLE" => {
             Problem(501, "WORKSPACE_ATOMIC_SAVE_UNAVAILABLE")
         }
         "SSH_TRANSFER_SAME_PATH" => Problem(409, "WORKSPACE_TRANSFER_SAME_PATH"),
+        "SSH_PRIVATE_KEY_REQUIRED" => Problem(status, "SSH_PRIVATE_KEY_REQUIRED"),
+        "SSH_PRIVATE_KEY_INVALID" => Problem(status, "SSH_PRIVATE_KEY_INVALID"),
         "SSH_TRANSFER_SOURCE_CHANGED" => SOURCE_CHANGED,
         "SSH_TRANSFER_SIZE_MISMATCH" => SIZE_MISMATCH,
-        "SSH_INVALID_OPTIONS" | "REMOTE_TOOLS_INVALID_REQUEST" => INVALID_FILE,
+        "SSH_INVALID_OPTIONS" | "SSH_TOOLS_INVALID_REQUEST" => INVALID_FILE,
         "SSH_CONNECTION_CLOSED" => Problem(409, "WORKSPACE_SESSION_DISCONNECTED"),
         _ => FAILED,
     }
@@ -116,7 +117,7 @@ pub fn dial(
 ) -> Result<Open, Problem> {
     let connection = text(&input["connectionId"])?;
     valid_id(connection)?;
-    let mut args = json!({"id":connection});
+    let mut args = json!({"connectionId":connection});
     for field in ["hostKeyFingerprint", "jumpHostFingerprints"] {
         if let Some(v) = input.get(field) {
             args[field] = v.clone();
@@ -139,8 +140,8 @@ pub fn dial(
         args["expectedOrigin"]["manual"] = json!(false);
     }
     let id = host.uuid()?;
-    let (status, res) = rpc(host, CONNECTIONS, "dial", args)?;
-    if status != 200 {
+    let (status, res) = rpc(host, REMOTE, "session.open", args)?;
+    if status != 200 || res["kind"] == "confirmation" {
         match res["code"].as_str() {
             Some("CONNECTIONS_TARGET_CHANGED") => return Err(TARGET_CHANGED),
             Some("CONNECTIONS_TARGET_HOST_KEY_CHANGED" | "CONNECTIONS_TARGET_HOST_KEY_CONFIRM")
@@ -185,7 +186,7 @@ pub fn dial(
     }
     // A successful dial transfers ownership. Use metadata from that exact
     // connection; a separate profile read can race a route or name change.
-    let Ok(handle) = text(&res["handle"]) else {
+    let Ok(handle) = text(&res["sessionId"]) else {
         *cleanup_unconfirmed = true;
         return Err(FAILED);
     };
@@ -222,7 +223,7 @@ pub fn dial(
 
 fn close_handle(host: &dyn Host, handle: &str) -> bool {
     matches!(
-        rpc(host, REMOTE, "ssh.close", json!({"handle":handle})),
+        rpc(host, REMOTE, "session.close", json!({"sessionId":handle})),
         Ok((200, _))
     )
 }
@@ -255,7 +256,7 @@ impl Session {
         if !input.is_object() {
             return Err(INVALID_FILE);
         }
-        input["handle"] = json!(self.handle);
+        input["sessionId"] = json!(self.handle);
         let (status, data) = rpc(host, REMOTE, method, input)?;
         if !(200..300).contains(&status) {
             return Err(issue(status, &data));
@@ -278,7 +279,7 @@ impl Session {
     }
 
     fn stat(&self, host: &dyn Host, p: &str, follow: bool) -> ResultValue {
-        let mut attrs = self.call(host, "sftp.stat", json!({"path":path(p)?,"follow":follow}))?;
+        let mut attrs = self.call(host, "file.stat", json!({"path":path(p)?,"follow":follow}))?;
         if attrs["path"] != p
             || !matches!(
                 attrs["kind"].as_str(),
@@ -304,7 +305,7 @@ impl Session {
     }
     pub fn resolved(&self, host: &dyn Host, p: &str) -> Result<String, Problem> {
         Ok(
-            path_value(&self.call(host, "sftp.realpath", json!({"path":path(p)?}))?["path"])?
+            path_value(&self.call(host, "file.realpath", json!({"path":path(p)?}))?["path"])?
                 .into(),
         )
     }
@@ -317,7 +318,7 @@ impl Session {
     ) -> Result<Vec<u8>, Problem> {
         let data = self.call(
             host,
-            "sftp.read",
+            "file.read",
             json!({"path":p,"offset":offset,"length":size}),
         )?;
         let chunk = STANDARD
@@ -338,7 +339,7 @@ impl Session {
     ) -> Result<(), Problem> {
         let out = self.call(
             host,
-            "sftp.write",
+            "file.write",
             json!({"path":p,"offset":offset,"data":STANDARD.encode(data),"exclusive":offset==0,"stage":stage && offset==0}),
         )?;
         if out["written"] != data.len() {
@@ -347,7 +348,7 @@ impl Session {
         Ok(())
     }
     pub fn stage_path(&self, host: &dyn Host, dir: &str, kind: &str) -> Result<String, Problem> {
-        let out = self.call(host, "sftp.stage.path", json!({"path":dir,"kind":kind}))?;
+        let out = self.call(host, "file.stage.path", json!({"path":dir,"kind":kind}))?;
         let path = path_value(&out["path"])?;
         if !path.starts_with('/')
             || path[1..].split('/').any(|s| matches!(s, "" | "." | ".."))
@@ -361,8 +362,8 @@ impl Session {
         let (status, data) = rpc(
             host,
             REMOTE,
-            "sftp.stage.close",
-            json!({"handle":self.handle,"path":path}),
+            "file.stage.close",
+            json!({"sessionId":self.handle,"path":path}),
         )?;
         if (200..300).contains(&status) || (status == 404 && data["code"] == "SSH_FILE_NOT_FOUND") {
             return Ok(());
@@ -378,7 +379,7 @@ impl Session {
     ) -> Result<(), Problem> {
         self.call(
             host,
-            "sftp.rename",
+            "file.rename",
             json!({"path":src,"destination":dst,"overwrite":overwrite}),
         )
         .map(|_| ())
@@ -389,11 +390,11 @@ impl Session {
         if matches!(filename(p), "" | "." | "..") {
             return Err(INVALID_FILE);
         }
-        self.call(host, "sftp.remove", json!({"path":p,"recursive":recursive}))
+        self.call(host, "file.remove", json!({"path":p,"recursive":recursive}))
             .map(|_| ())
     }
     pub fn close_listing(&self, host: &dyn Host, id: &str) {
-        let _ = self.call(host, "sftp.list.close", json!({"cursor":id}));
+        let _ = self.call(host, "file.list.close", json!({"cursor":id}));
     }
 
     pub fn list_page(
@@ -413,7 +414,7 @@ impl Session {
         let (page, more) = self
             .call(
                 host,
-                "sftp.list",
+                "file.list",
                 json!({"path":dir,"offset":cursor.offset,"cursor":cursor.id}),
             )
             .and_then(|page| {
@@ -463,7 +464,7 @@ impl Session {
                     return Err(INVALID_FILE);
                 }
                 browser_page(
-                    self.call(host, "sftp.search", json!({"path":p,"query":query}))?,
+                    self.call(host, "file.search", json!({"path":p,"query":query}))?,
                     true,
                 )?
             }
@@ -479,7 +480,7 @@ impl Session {
                 match text(&op["operation"])? {
                     "file" => self.write(host, p, 0, &[], false)?,
                     "mkdir" => {
-                        self.call(host, "sftp.mkdir", json!({"path":p}))?;
+                        self.call(host, "file.mkdir", json!({"path":p}))?;
                     }
                     "rename" => {
                         let dst = path_value(&op["destination"])?;
@@ -500,7 +501,7 @@ impl Session {
                 let mut targets = paths(body)?;
                 targets.sort_by_key(|v| std::cmp::Reverse(v.matches('/').count()));
                 for p in targets {
-                    self.call(host, "sftp.chmod", json!({"path":p,"mode":mode}))?;
+                    self.call(host, "file.chmod", json!({"path":p,"mode":mode}))?;
                 }
             }
             ["files", "remove"] => {

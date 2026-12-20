@@ -211,7 +211,7 @@ impl Session {
         }
         if req.method == "GET" {
             if self.directory.path.is_empty() {
-                return Err(Problem(409, "REMOTE_TOOLS_SHELL_UNAVAILABLE"));
+                return Err(Problem(409, "SSH_TOOLS_SHELL_UNAVAILABLE"));
             }
             return Ok(ok(json!({"path":self.directory.path})));
         }
@@ -225,8 +225,8 @@ impl Session {
         let (status, body) = call(
             host,
             TOOLS,
-            "sftp.stat",
-            json!({"handle":self.handle,"path":path,"follow":true}),
+            "file.stat",
+            json!({"sessionId":self.handle,"path":path,"follow":true}),
         );
         if status != 200 || body["kind"] != "directory" {
             return Err(Problem(409, "WORKSPACE_NOT_A_DIRECTORY"));

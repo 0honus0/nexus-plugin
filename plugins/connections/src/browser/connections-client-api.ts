@@ -1,3 +1,5 @@
+import type { CatalogUiApi } from '@nexus-terminal/ui/ui-api';
+import type { NetworkApi } from '@nexus-terminal/utils/network-api';
 import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 import { PluginHttpError, type PluginContextApi, type PluginViewApi } from 'nexus-terminal/browser';
 import {
@@ -14,14 +16,9 @@ import {
 	type PropType,
 } from 'vue';
 import { z } from 'zod';
-import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
-import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
-import {
-	ConnectionCatalogResponseSchema,
-	ConnectionTestResponseSchema,
-	type ConnectionSaveInput,
-	type ConnectionTestInput,
-} from '../shared/connection-http-types.js';
+
+import { raceSignal } from 'race-signal';
+import { ConnectionCatalogResponseSchema, type ConnectionSaveInput } from '../shared/connection-http-types.js';
 import {
 	ConnectionInputSchema,
 	ConnectionSchema,
@@ -30,7 +27,6 @@ import {
 	type ConnectionCatalog,
 	type ConnectionInput,
 } from '../shared/connection-types.js';
-import type { ConnectionTestResult } from '../shared/ssh-route-types.js';
 
 import type { BatchRow } from './connection-batch.js';
 import { credentialTarget } from './credential-target.js';
@@ -44,7 +40,6 @@ import type {
 	ConnectionEditorProps,
 	ConnectionEditorEvents,
 } from './connections-client-contract.js';
-import { testFailureCode } from './messages.js';
 
 function createRequestId(): string {
 	if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -62,6 +57,8 @@ export class ConnectionsClient {
 	readonly #requests = ref(0);
 	readonly #loaded = ref(false);
 	readonly #pendingCreates = new WeakMap<object, { payload: string; id: string }>();
+	readonly network = shallowRef<NetworkApi>();
+	readonly ui = shallowRef<CatalogUiApi>();
 	readonly #credentials = shallowRef<CredentialsClientApi>();
 	readonly catalog = shallowReadonly(this.#catalog);
 	readonly loaded = readonly(this.#loaded);
@@ -122,7 +119,7 @@ export class ConnectionsClient {
 				const load = async () => {
 					if (signal.aborted) return finish();
 					const [module] = await Promise.all([
-						waitForSharedRead(
+						raceSignal(
 							import('./ConnectionEditor.vue'),
 							AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
 						),
@@ -139,7 +136,7 @@ export class ConnectionsClient {
 					finish();
 				});
 				return () =>
-					current.value
+					current.value && this.#credentials.value && this.ui.value
 						? h(current.value.editor, {
 								connection: current.value.connection,
 								signal,
@@ -187,6 +184,14 @@ export class ConnectionsClient {
 	}
 
 	readonly service: ConnectionsClientApi = {
+		acceptHost(trust, host) {
+			if (!host.jump) return { ...trust, hostKeyFingerprint: host.fingerprint };
+			return {
+				...trust,
+				jumpHostFingerprints: { ...trust.jumpHostFingerprints, [host.jump.connectionId]: host.fingerprint },
+			};
+		},
+
 		catalog: computed(() =>
 			Object.freeze({
 				connections: Object.freeze(this.#catalog.value.connections.map((profile) => this.#summary(profile))),
@@ -197,6 +202,24 @@ export class ConnectionsClient {
 		refresh: this.refresh.bind(this),
 		create: this.create.bind(this),
 	};
+
+	async reload(signal: AbortSignal): Promise<void> {
+		if (signal.aborted) return;
+
+		const run = () => (signal.aborted ? undefined : this.refresh(signal));
+
+		try {
+			await run();
+		} catch {
+			if (!signal.aborted)
+				this.#context.app.log.report({
+					level: 'error',
+					code: 'CONNECTIONS_CATALOG_UNAVAILABLE',
+					userVisible: true,
+					retry: { signal, run },
+				});
+		}
+	}
 
 	async refresh(signal?: AbortSignal): Promise<void> {
 		this.#context.signal.throwIfAborted();
@@ -211,7 +234,7 @@ export class ConnectionsClient {
 				if (this.#revision !== undefined && (this.#snapshotRevision ?? -1) < this.#revision)
 					return this.refresh();
 			}));
-		return waitForSharedRead(reading, signal);
+		return raceSignal(reading, signal);
 	}
 
 	async #read(): Promise<void> {
@@ -223,10 +246,7 @@ export class ConnectionsClient {
 					this.#revision = revision;
 					if (this.#reading || revision === this.#snapshotRevision) return;
 					if (this.#loaded.value) {
-						const { app, signal } = this.#context;
-						void readWithRetry(app.log, signal, 'CONNECTIONS_CATALOG_UNAVAILABLE', () =>
-							this.refresh(signal),
-						);
+						void this.reload(this.#context.signal);
 					} else {
 						void this.refresh().catch((cause) => this.report(cause, undefined, false));
 					}
@@ -271,29 +291,6 @@ export class ConnectionsClient {
 					? cause.message
 					: 'CONNECTIONS_OPERATION_FAILED';
 		this.#context.app.log.report({ level: 'error', code, userVisible });
-	}
-
-	reportTest(
-		connection: Pick<ConnectionInput, 'type' | 'name'>,
-		result: ConnectionTestResult,
-		signal: AbortSignal,
-	): void {
-		if (this.#context.signal.aborted || signal.aborted) return;
-		if (result.ok) {
-			this.#context.app.log.report({
-				level: 'info',
-				code: connection.type === 'ssh' ? 'CONNECTION_TEST_SUCCEEDED' : 'CONNECTION_PORT_REACHABLE',
-				params: { name: connection.name, protocol: connection.type.toUpperCase(), ms: result.durationMs },
-				userVisible: true,
-			});
-		} else if (!result.issue.fingerprint) {
-			this.#context.app.log.report({
-				level: 'error',
-				code: testFailureCode(result.issue.code),
-				params: { name: connection.name, cause: result.issue.code },
-				userVisible: true,
-			});
-		}
 	}
 
 	async create(input: NewConnection, options?: ConnectionCreateOptions): Promise<ConnectionSummary | undefined> {
@@ -459,24 +456,6 @@ export class ConnectionsClient {
 				this.#context.app.log.report({ level: 'info', code: 'CONNECTION_SAVED', userVisible: true });
 				return result;
 			},
-			{ view, signal },
-		);
-	}
-
-	testConnection(
-		input: ConnectionTestInput,
-		{ view, signal }: Pick<ConnectionCreateOptions, 'view' | 'signal'> = {},
-	) {
-		return this.#context.app.tasks.run(
-			async (active) =>
-				(
-					await this.#context.app.http.json('/connections/test', ConnectionTestResponseSchema, {
-						method: 'POST',
-						signal: active,
-						headers: { 'content-type': 'application/json' },
-						body: JSON.stringify(input),
-					})
-				).result,
 			{ view, signal },
 		);
 	}

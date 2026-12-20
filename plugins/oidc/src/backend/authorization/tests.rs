@@ -21,7 +21,7 @@ const ISSUER: &str = "https://issuer.invalid";
 const SITE: &str = "https://localhost:4431";
 
 #[derive(Default)]
-struct Store(RefCell<Value>);
+struct Store(RefCell<Value>, RefCell<Value>);
 
 impl Store {
     fn get(&self, key: &str) -> Reply {
@@ -42,15 +42,17 @@ impl Host for Store {
         if method == c"storage.get" {
             return Ok(json!({"value": self.get(input["key"].as_str().unwrap())?}));
         }
-        if method == c"storage.set" {
+        if method == c"secret.get" {
+            assert_eq!(input["id"], CLIENT_SECRET);
+            return Ok(json!({"value":self.1.borrow().clone()}));
+        }
+        if method == c"storage.commit" {
+            assert_eq!(input["secret"]["id"], CLIENT_SECRET);
+            self.1.replace(input["secret"]["value"].clone());
             self.set(input["key"].as_str().unwrap(), &input["value"])?;
             return Ok(json!({}));
         }
-        match (method, input["value"].as_str()) {
-            (m, Some("fixture-only")) if m == c"crypto.seal" => Ok(json!({"value":"sealed"})),
-            (m, Some("sealed")) if m == c"crypto.open" => Ok(json!({"value":"fixture-only"})),
-            _ => Err(INTERNAL),
-        }
+        Err(INTERNAL)
     }
 
     fn uuid(&self) -> Result<String, Problem> {
@@ -227,13 +229,7 @@ fn post(
 }
 
 fn ready_at(host: &Store, origin: &str) -> bool {
-    dispatch(
-        host,
-        "rpc.handle",
-        json!({"method":"auth.status","input":{"origin":origin}}),
-    )
-    .unwrap()["body"]["ready"]
-        == true
+    dispatch(host, LOGIN_STATUS, json!({"origin":origin})).unwrap()["body"]["ready"] == true
 }
 
 #[test]
@@ -271,9 +267,10 @@ fn verified_binding_and_login() {
     assert!(ready_at(&host, ""));
     assert!(!ready_at(&host, "https://moved.example"));
     assert!(!ready_at(&host, "https://localhost:8443"));
-    assert!(!bound.to_string().contains("sealed"));
+    assert!(!bound.to_string().contains("fixture-only"));
     assert!(!bound.to_string().contains("Secret"));
-    assert_eq!(host.0.borrow()["encryptedSecret"], "sealed");
+    assert!(host.0.borrow().get("clientSecret").is_none());
+    assert_eq!(*host.1.borrow(), "fixture-only");
     assert!(post(&mut service, &host, "/binding/finish", "owner", finish).is_err());
     let denied = Err(Problem(401, "OIDC_LOGIN_FAILED"));
     for code in [
@@ -334,6 +331,7 @@ fn verified_binding_and_login() {
         )
         .unwrap();
     assert!(cleared["body"]["config"].is_null());
+    assert!(host.1.borrow().is_null());
     assert!(!ready_at(&host, SITE));
 }
 
@@ -353,10 +351,7 @@ fn public_client_and_secret_post() {
         let query = service.http.authorize(&response, "bind");
         let finish = json!({"transaction":response["body"]["transaction"],"query":query});
         post(&mut service, &host, "/binding/finish", "owner", finish).unwrap();
-        assert_eq!(
-            host.0.borrow()["encryptedSecret"].is_null(),
-            method == "none"
-        );
+        assert_eq!(host.1.borrow().is_null(), method == "none");
         assert!(ready_at(&host, SITE));
     }
 }
@@ -384,12 +379,12 @@ fn verified_configuration_only() {
     }
     assert_eq!(service.http.discoveries.get(), 0);
     let mut request = binding_body("client_secret_basic");
-    let previous = binding(&host, request.clone(), SITE, None).unwrap();
+    let previous = binding(request.clone(), SITE, None).unwrap();
     request["clientSecret"] = json!("");
-    assert!(binding(&host, request.clone(), SITE, Some(&previous)).is_ok());
+    assert!(binding(request.clone(), SITE, Some(&previous)).is_ok());
     request["clientId"] = json!("other");
     assert!(matches!(
-        binding(&host, request, SITE, Some(&previous)),
+        binding(request, SITE, Some(&previous)),
         Err(Problem(400, "OIDC_SECRET_REQUIRED"))
     ));
     host.0.replace(json!({"issuer":ISSUER}));
@@ -415,9 +410,11 @@ fn challenge_lifetime_and_ownership() {
         match case {
             "expired" => service.pending.get_mut(&state).unwrap().expires = Instant::now(),
             "changed" => {
-                let mut replacement = binding(&host, binding_body("none"), SITE, None).unwrap();
+                let mut replacement = binding(binding_body("none"), SITE, None).unwrap();
                 replacement.subject = "different owner".into();
-                Snapshot::default().store(&host, Some(replacement)).unwrap();
+                Snapshot::default()
+                    .store(&host, Some(replacement), None)
+                    .unwrap();
             }
             "issuer" => query.push_str("&iss=https%3A%2F%2Fother.invalid"),
             "error" => query.push_str("&error=access_denied"),
@@ -501,6 +498,7 @@ fn configuration_revision_tracks_edits_clears_and_restarts() {
     let cleared = service.handle(&host, remove("2")).unwrap();
     assert_eq!(cleared["body"]["revision"], "3");
     assert!(cleared["body"]["config"].is_null());
+    assert!(host.1.borrow().is_null());
     assert!(!ready_at(&host, SITE));
     service = Service::new(Issuer::new("none"));
     assert_eq!(service.handle(&host, read()).unwrap(), cleared);
@@ -516,7 +514,7 @@ fn configuration_revision_tracks_edits_clears_and_restarts() {
 fn configuration_requires_a_revision_before_mutation() {
     let host = Store::default();
     let mut service = Service::new(Issuer::new("none"));
-    let mut bound = binding(&host, binding_body("none"), SITE, None).unwrap();
+    let mut bound = binding(binding_body("none"), SITE, None).unwrap();
     bound.subject = "fixture-owner".into();
     host.set(CONFIG, &json!(bound)).unwrap();
     let request = |method: &str, path: &str| Request {
@@ -532,7 +530,7 @@ fn configuration_requires_a_revision_before_mutation() {
         Err(FAILED)
     );
     assert_eq!(host.get(CONFIG).unwrap(), json!(bound));
-    Snapshot::default().store(&host, Some(bound)).unwrap();
+    Snapshot::default().store(&host, Some(bound), None).unwrap();
     let original = host.get(CONFIG).unwrap();
     let first = service
         .handle(&host, request("GET", "/configuration"))

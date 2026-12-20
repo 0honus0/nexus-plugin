@@ -17,7 +17,9 @@
     "dependsOn": {
       "@nexus-terminal/connections": "~0.0.1",
       "@nexus-terminal/credentials": "~0.0.1",
-      "@nexus-terminal/remote-tools": "~0.0.1"
+      "@nexus-terminal/ssh-tools": "~0.0.1",
+      "@nexus-terminal/ui": "~0.0.1",
+      "@nexus-terminal/utils": "~0.0.1"
     },
     "i18n": {
       "zh-CN": {

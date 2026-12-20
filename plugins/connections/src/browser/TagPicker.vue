@@ -1,18 +1,7 @@
 <script setup lang="ts">
 	import { useI18n } from 'vue-i18n';
-	import { computed, ref, watchEffect, onMounted } from 'vue';
-	import {
-		ComboboxRoot,
-		ComboboxAnchor,
-		ComboboxInput,
-		ComboboxTrigger,
-		ComboboxContent,
-		ComboboxViewport,
-		ComboboxPortal,
-		ComboboxItem,
-		ComboboxItemIndicator,
-	} from 'reka-ui';
-	import { Check, ChevronDown, Plus, Trash2, X } from '@lucide/vue';
+	import { computed, ref, watchEffect } from 'vue';
+	import { Check, Plus, Trash2, X } from '@lucide/vue';
 	import { UiButton, UiDialog } from 'nexus-terminal/browser/ui';
 	import type { PluginWindowApi } from 'nexus-terminal/browser';
 	import type { Tag } from '../shared/connection-types';
@@ -37,35 +26,33 @@
 		pending = ref<Tag>(),
 		deleting = ref(false);
 	watchEffect(() => emit('overlayChange', open.value || !!pending.value));
-	const container = ref<HTMLElement>();
-	const portalTarget = ref<HTMLElement>();
-	onMounted(() => {
-		portalTarget.value = container.value?.closest<HTMLElement>('[role=dialog]') ?? document.body;
-	});
+	if (!client.ui.value) throw new Error('CONNECTIONS_CONTEXT_MISSING');
+	const UiCombobox = client.ui.value.getUiCombobox();
 
 	const normalize = (value: string) => value.normalize('NFKC').trim().toLowerCase();
 
-	const choices = computed(() => {
-		const saved = new Map(props.tags.map((tag) => [tag.name, tag]));
-		return [...new Set([...saved.keys(), ...selected.value])]
-			.filter((name) => normalize(name).includes(normalize(query.value)))
-			.map((name) => ({ name, tag: saved.get(name) }));
+	const saved = computed(() => new Map(props.tags.map((tag) => [tag.name, tag])));
+	const names = computed(() => [...new Set([...saved.value.keys(), ...selected.value])]);
+	const create = computed(() => {
+		const name = query.value.trim();
+		return name && name.length <= 40 && !names.value.some((value) => normalize(value) === normalize(name))
+			? name
+			: undefined;
 	});
-	const create = computed(
-		() =>
-			query.value.trim().length > 0 &&
-			query.value.trim().length <= 40 &&
-			![...props.tags.map((tag) => tag.name), ...selected.value].some(
-				(name) => normalize(name) === normalize(query.value),
-			),
-	);
+	const choices = computed(() => {
+		const options = names.value.map((name) => ({ value: name, label: name }));
+		if (create.value) options.push({ value: create.value, label: t('createTag', { name: create.value }) });
+		return options;
+	});
 
 	function updated() {
 		query.value = '';
 		open.value = false;
 	}
 
-	function confirmDelete(tag: Tag) {
+	function confirmDelete(name: string) {
+		const tag = saved.value.get(name);
+		if (!tag) return;
 		open.value = false;
 		pending.value = tag;
 	}
@@ -93,7 +80,7 @@
 	}
 </script>
 <template>
-	<div ref="container" class="connections-tag-picker">
+	<div class="connections-tag-picker">
 		<div v-if="selected.length" class="connections-tag-selection">
 			<span v-for="name in selected" :key="name" class="connections-tag"
 				>{{ name
@@ -107,76 +94,47 @@
 					<X :size="15" aria-hidden="true" /></button
 			></span>
 		</div>
-		<ComboboxRoot
+		<UiCombobox
 			v-model="selected"
 			v-model:open="open"
-			multiple
-			:ignore-filter="true"
+			v-model:query="query"
+			:input-id="inputId"
+			:described-by="inputDescribedBy"
+			:label="t('tags')"
+			:placeholder="t('tagPlaceholder')"
+			:maxlength="40"
+			:options="choices"
 			:disabled="disabled"
+			multiple
 			@update:model-value="updated"
 		>
-			<ComboboxAnchor class="connections-tag-anchor">
-				<ComboboxInput
-					v-model="query"
-					:id="inputId"
-					:aria-describedby="inputDescribedBy"
-					class="connections-tag-input"
-					:placeholder="t('tagPlaceholder')"
-					:maxlength="40"
-					@click="open = true"
-				/>
-				<ComboboxTrigger :aria-label="t('tags')" :data-ui-tooltip="t('tags')"
-					><ChevronDown :size="16"
-				/></ComboboxTrigger>
-			</ComboboxAnchor>
-			<ComboboxPortal :to="portalTarget" :disabled="!portalTarget">
-				<ComboboxContent
-					class="connections-tag-dropdown"
-					position="popper"
-					align="start"
-					:side-offset="6"
-					:collision-padding="12"
-					@escape-key-down="
-						(event) => {
-							event.preventDefault();
-							open = false;
-						}
-					"
+			<template #option="{ option }">
+				<Plus v-if="option.value === create" :size="15" aria-hidden="true" />
+				<span class="connections-tag-option" :class="{ 'connections-tag-create': option.value === create }">{{
+					option.label
+				}}</span>
+				<Check v-if="selected.includes(option.value)" :size="14" aria-hidden="true" />
+			</template>
+			<template #actions="{ option }">
+				<UiButton
+					v-if="saved.has(option.value)"
+					type="button"
+					tone="danger"
+					appearance="ghost"
+					density="compact"
+					icon-only
+					:aria-label="t('removeTag', { name: option.value })"
+					:title="t('removeTag', { name: option.value })"
+					@pointerdown.stop.prevent
+					@click.stop="confirmDelete(option.value)"
 				>
-					<ComboboxViewport>
-						<div v-if="!choices.length && !create" class="connections-tag-empty" role="status">
-							{{ t('noTags') }}
-						</div>
-						<div v-for="{ name, tag } in choices" :key="name" class="connections-tag-option-row">
-							<ComboboxItem :value="name" class="connections-tag-option"
-								><span>{{ name }}</span
-								><ComboboxItemIndicator><Check :size="14" /></ComboboxItemIndicator
-							></ComboboxItem>
-							<UiButton
-								v-if="tag"
-								type="button"
-								class="connections-tag-delete"
-								tone="danger"
-								appearance="ghost"
-								density="compact"
-								icon-only
-								:aria-label="t('removeTag', { name })"
-								:title="t('removeTag', { name })"
-								@pointerdown.stop.prevent
-								@click.stop="confirmDelete(tag)"
-								><Trash2 :size="14"
-							/></UiButton>
-						</div>
-						<ComboboxItem
-							v-if="create"
-							:value="query.trim()"
-							class="connections-tag-option connections-tag-create"
-							><Plus :size="15" />{{ t('createTag', { name: query.trim() }) }}</ComboboxItem
-						>
-					</ComboboxViewport>
-				</ComboboxContent>
-			</ComboboxPortal>
-		</ComboboxRoot>
+					<Trash2 :size="14" />
+				</UiButton>
+			</template>
+			<template #empty
+				><div class="connections-tag-empty" role="status">{{ t('noTags') }}</div></template
+			>
+		</UiCombobox>
 	</div>
 	<UiDialog
 		:open="!!pending"

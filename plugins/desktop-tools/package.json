@@ -1,0 +1,28 @@
+{
+  "name": "@nexus-terminal/desktop-tools",
+  "version": "0.0.1",
+  "type": "module",
+  "displayName": "Desktop Tools",
+  "description": "RDP and VNC sessions, certificate verification and browser clients",
+  "peerDependencies": {
+    "nexus-terminal": "~0.0.1"
+  },
+  "nexus": {
+    "kind": "extension",
+    "icon": "wrench",
+    "entry": {
+      "frontend": "dist/browser/index.js",
+      "backend": "native/backend.so"
+    },
+    "dependsOn": {
+      "@nexus-terminal/connections": "~0.0.1",
+      "@nexus-terminal/credentials": "~0.0.1"
+    },
+    "i18n": {
+      "zh-CN": {
+        "displayName": "桌面工具",
+        "description": "RDP、VNC 会话、证书验证与浏览器客户端"
+      }
+    }
+  }
+}

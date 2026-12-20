@@ -18,7 +18,7 @@ export_plugin!(
 );
 
 fn reset() -> bool {
-    nexus_document::streams::reset()
+    nexus_document_client::streams::reset()
 }
 
 const FAILED: Problem = Problem(500, "CREDENTIALS_OPERATION_FAILED");
@@ -44,7 +44,7 @@ struct Rpc {
 
 fn dispatch(host: &dyn Host, event: &str, input: Value) -> Result<Value, Problem> {
     match event {
-        "stream.handle" => nexus_document::streams::event(input).map_err(|_| FAILED),
+        "stream.handle" => nexus_document_client::streams::event(input).map_err(|_| FAILED),
         "plugin.stop" => reset().then(|| json!({})).ok_or(FAILED),
         "http.handle" => http(host, serde_json::from_value(input).map_err(|_| INVALID)?),
         "rpc.handle" => {

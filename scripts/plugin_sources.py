@@ -51,9 +51,17 @@ def manifest(directory):
             raise ValueError(f'{name}: expected a cdylib at src/backend/lib.rs')
     if not entries or nexus['entry'] != entries:
         raise ValueError(f'{name}: manifest entries do not match sources')
-    auth = nexus.get('authMethods', False)
-    if not isinstance(auth, bool) or (auth and set(entries) != {'frontend', 'backend'}):
-        raise ValueError(f'{name}: authMethods must be boolean and requires both entrypoints')
+    public = nexus.get('prelogin', False)
+    if not isinstance(public, bool) or (public and 'frontend' not in entries):
+        raise ValueError(f'{name}: prelogin must be boolean and requires a frontend')
+    if 'login' in nexus:
+        login = nexus['login']
+        if (not isinstance(login, dict) or set(login) - {'redirect'} != {'id', 'start', 'finish'}
+                or not isinstance(login.get('redirect', False), bool) or public or set(entries) != {'frontend', 'backend'}
+                or not all(isinstance(login[key], str) and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}', login[key])
+                           for key in ('id', 'start', 'finish'))
+                or login['id'] == 'password' or login['start'] == login['finish']):
+            raise ValueError(f'{name}: invalid login declaration or entrypoints')
     if 'optionalServices' in nexus:
         services = nexus['optionalServices']
         if 'frontend' not in entries or not isinstance(services, dict):

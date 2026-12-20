@@ -1,4 +1,4 @@
-import { errorNotices } from '../../../../shared/browser/i18n/messages.js';
+import { errorNotices } from './locale.js';
 import { useI18n } from 'vue-i18n';
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import { fileBrowserMessages as messages } from './file-browser-messages.js';

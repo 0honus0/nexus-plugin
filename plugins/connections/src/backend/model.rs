@@ -110,7 +110,7 @@ impl Profile {
         for field in [&mut p.name, &mut p.host, &mut p.username, &mut p.domain] {
             *field = field.trim().to_owned();
         }
-        // Desktop tests, TLS names and clients all consume the host separately from the port.
+        // Desktop TLS names and clients all consume the host separately from the port.
         if p.kind != Kind::Ssh && p.host.contains(['[', ']']) {
             let ip = p
                 .host

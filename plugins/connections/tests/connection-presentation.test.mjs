@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { connectionEndpoint, suggestedConnectionName } from '../src/browser/connection-presentation.ts';
+import { suggestedConnectionName } from '../src/browser/connection-presentation.ts';
 import { ConnectionInputSchema } from '../src/shared/connection-types.ts';
 
 test('a long host fits the suggested name without truncating the destination', () => {
@@ -19,12 +19,4 @@ test('copied names keep the localized suffix and intact surrogate pairs', () => 
 		assert.equal(name, stem + suffix);
 		assert.ok(name.isWellFormed());
 	}
-});
-
-test('confirmation retains host suffix, port and IPv6 boundaries', () => {
-	const host = 'h'.repeat(250);
-	for (const suffix of ['-01', '-02']) {
-		assert.equal(connectionEndpoint({ host: host + suffix, port: 65535 }), host + suffix + ':65535');
-	}
-	for (const host of ['::1', '[::1]']) assert.equal(connectionEndpoint({ host, port: 22 }), '[::1]:22');
 });

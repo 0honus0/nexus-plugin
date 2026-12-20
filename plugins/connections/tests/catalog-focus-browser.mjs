@@ -5,7 +5,6 @@ import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { chromium, expect } from '@playwright/test';
 import { GoHost } from '../../../../host/tests/fixtures/go-host.ts';
 
@@ -80,6 +79,13 @@ async function fillSave(page, scenario, name, editing = false) {
 		await dialog.getByRole('textbox', { name: 'Username', exact: true }).fill('fixture');
 		await dialog.locator('input[autocomplete="new-password"]').fill(randomUUID());
 	}
+	if (scenario.app === 'Credentials') {
+		const widths = await dialog
+			.locator('[data-ui-part="dialog-footer"] button')
+			.evaluateAll((buttons) => buttons.map((button) => button.offsetWidth));
+		assert.equal(widths.length, 2);
+		assert.ok(widths[0] > 0 && Math.abs(widths[0] - widths[1]) <= 1, 'credential actions share the footer equally');
+	}
 	await button(dialog, 'Save').press('Enter');
 	await expect(dialog).toHaveCount(0);
 }
@@ -118,69 +124,56 @@ async function batchOperations(page) {
 	const app = await open(page, scenarios[0]);
 	const pending = page.getByRole('dialog', { name: 'Import connections', exact: true });
 	const batch = page.getByRole('dialog', { name: 'Batch actions', exact: true });
-	const target = cc + '/connections/test';
-	let tests = 0;
-	await page.route('**' + target, async (route) => {
-		tests++;
-		await route.fulfill({ json: { result: { ok: true, durationMs: 12 } } });
+	await button(app, 'Import connections').click();
+	const source = pending.getByRole('textbox', { name: 'Paste JSON' });
+	await source.fill('[{}]');
+	await button(pending, 'Preview').click();
+	await expect(pending.getByRole('alert')).toContainText('item 1');
+	assert.equal((await request(page, cc + '/catalog')).connections.length, 0);
+	const profiles = [
+		{ type: 'ssh', host: 'first.invalid', name: 'Batch A', port: 22, tags: ['Primary', 'Also'] },
+		{ type: 'vnc', host: 'second.invalid', name: 'Batch B', port: 5900, tags: [] },
+	];
+	await pending.locator('input[type="file"]').setInputFiles({
+		name: 'connections.json',
+		mimeType: 'application/json',
+		buffer: Buffer.from(JSON.stringify(profiles)),
 	});
-	try {
-		await button(app, 'Import connections').click();
-		const source = pending.getByRole('textbox', { name: 'Paste JSON' });
-		await source.fill('[{}]');
-		await button(pending, 'Preview').click();
-		await expect(pending.getByRole('alert')).toContainText('item 1');
-		assert.equal((await request(page, cc + '/catalog')).connections.length, 0);
-		const profiles = [
-			{ type: 'ssh', host: 'first.invalid', name: 'Batch A', port: 22, tags: ['Primary', 'Also'] },
-			{ type: 'vnc', host: 'second.invalid', name: 'Batch B', port: 5900, tags: [] },
-		];
-		await pending.locator('input[type="file"]').setInputFiles({
-			name: 'connections.json',
-			mimeType: 'application/json',
-			buffer: Buffer.from(JSON.stringify(profiles)),
-		});
-		await expect(source).toHaveValue(JSON.stringify(profiles));
-		await button(pending, 'Preview').click();
-		await expect(pending.getByText(/Create 2 new profiles/u)).toBeVisible();
-		await button(pending, 'Import connections').click();
-		await expect(pending).toHaveCount(0);
-		await button(app, 'Batch actions').click();
-		await expect(batch.getByRole('checkbox')).toHaveCount(2);
-		await button(batch, 'Select all').click();
-		await batch.getByRole('textbox', { name: 'Add tag' }).fill('Team');
-		await button(batch, 'Preview').click();
-		await button(batch, 'Save').click();
-		await expect(batch).toHaveCount(0);
-		const updated = (await request(page, cc + '/catalog')).connections;
-		assert.equal(updated.length, 2);
-		assert.ok(updated.every((item) => item.tags.includes('Team')));
+	await expect(source).toHaveValue(JSON.stringify(profiles));
+	await button(pending, 'Preview').click();
+	await expect(pending.getByText(/Create 2 new profiles/u)).toBeVisible();
+	await button(pending, 'Import connections').click();
+	await expect(pending).toHaveCount(0);
+	await button(app, 'Batch actions').click();
+	await expect(batch.getByRole('checkbox')).toHaveCount(2);
+	await button(batch, 'Select all').click();
+	await batch.getByRole('textbox', { name: 'Add tag' }).fill('Team');
+	await button(batch, 'Preview').click();
+	await button(batch, 'Save').click();
+	await expect(batch).toHaveCount(0);
+	const updated = (await request(page, cc + '/catalog')).connections;
+	assert.equal(updated.length, 2);
+	assert.ok(updated.every((item) => item.tags.includes('Team')));
 
-		await button(app, 'Batch actions').click();
-		await batch.getByRole('combobox').first().click();
-		await page.getByRole('option', { name: 'Check profiles', exact: true }).click();
-		await button(batch, 'Select all').click();
-		await button(batch, 'Check profiles').click();
-		await expect(batch.getByText('Review credentials or jump hosts')).toBeVisible();
-		await expect(batch.getByText('Profile checks passed')).toBeVisible();
-		assert.equal(tests, 0);
-		await batch.getByRole('button', { name: /^Test connection · Batch B/u }).click();
-		await expect(batch.getByText('Port reachable · 12 ms')).toBeVisible();
-		assert.equal(tests, 1);
-		await button(batch, 'Back').click();
-		await batch.getByRole('combobox').first().click();
-		await page.getByRole('option', { name: 'Export profiles', exact: true }).click();
-		const download = page.waitForEvent('download');
-		await button(batch, 'Export profiles').click();
-		const file = await download;
-		assert.equal(file.suggestedFilename(), 'connections.json');
-		const exported = JSON.parse(await readFile(await file.path(), 'utf8'));
-		assert.equal(exported.length, 2);
-		for (const row of exported) assert.deepEqual(Object.keys(row).sort(), ['host', 'name', 'port', 'tags', 'type']);
-		await expect(batch).toHaveCount(0);
-	} finally {
-		await page.unroute('**' + target);
-	}
+	await button(app, 'Batch actions').click();
+	await batch.getByRole('combobox').first().click();
+	await page.getByRole('option', { name: 'Check profiles', exact: true }).click();
+	await button(batch, 'Select all').click();
+	await button(batch, 'Check profiles').click();
+	await expect(batch.getByText('Review credentials or jump hosts')).toBeVisible();
+	await expect(batch.getByText('Profile checks passed')).toBeVisible();
+	await expect(batch.getByRole('button', { name: /^Test connection/u })).toHaveCount(0);
+	await button(batch, 'Back').click();
+	await batch.getByRole('combobox').first().click();
+	await page.getByRole('option', { name: 'Export profiles', exact: true }).click();
+	const download = page.waitForEvent('download');
+	await button(batch, 'Export profiles').click();
+	const file = await download;
+	assert.equal(file.suggestedFilename(), 'connections.json');
+	const exported = JSON.parse(await readFile(await file.path(), 'utf8'));
+	assert.equal(exported.length, 2);
+	for (const row of exported) assert.deepEqual(Object.keys(row).sort(), ['host', 'name', 'port', 'tags', 'type']);
+	await expect(batch).toHaveCount(0);
 }
 
 async function retryCatalog(page, scenario, moveFocus) {
@@ -227,9 +220,9 @@ async function retryCatalog(page, scenario, moveFocus) {
 	}
 }
 
-async function credentialLabels(page, keyPath) {
+async function credentialLabels(page) {
 	const name = 'Shared fixture';
-	const privateKey = await readFile(keyPath, 'utf8');
+	const privateKey = 'opaque key material';
 	for (const [username, type] of [
 		['alpha', 'password'],
 		['beta', 'password'],
@@ -284,8 +277,6 @@ try {
 		}
 	}
 	artifacts.set('/catalog.json', JSON.stringify(entries));
-	const key = join(root, 'fixture_key');
-	execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key]);
 	browser = await chromium.launch();
 	for (const width of [320, 1440]) {
 		const host = new GoHost(join(root, String(width)));
@@ -314,6 +305,7 @@ try {
 				version: pack.versions[0].package.version,
 			});
 			assert.deepEqual(plan.blockers, []);
+			assert.ok(!JSON.stringify(plan).includes('@nexus-terminal/ssh-tools'));
 			const install = await request(page, market + '/manager/install', {
 				target: plan.target,
 				revision: plan.revision,
@@ -327,7 +319,7 @@ try {
 				await page.reload();
 			}
 			await batchOperations(page);
-			await credentialLabels(page, key);
+			await credentialLabels(page);
 			await request(page, cc + '/connections', {
 				connection: { type: 'ssh', name: 'Shared fixture', host: '127.0.0.1', port: 22 },
 			});

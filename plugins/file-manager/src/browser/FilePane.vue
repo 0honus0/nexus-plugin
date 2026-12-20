@@ -64,7 +64,6 @@
 	import { useWorkspaceFilesState } from './files/workspace-files-state';
 	import { FileClient } from './file-client';
 	import { useFiles } from './use-files';
-	import { usePinchZoom } from '../../../../shared/browser/composables/use-pinch-zoom.mjs';
 	const props = defineProps<{
 		ownerId: string;
 		sessionId: string;
@@ -119,16 +118,11 @@
 		searchDock = ref<HTMLElement>(),
 		searchExpanded = ref(false),
 		sort = ref<FileSort>({ field: 'name', direction: 'asc' });
-	const {
-		scale: fileScale,
-		style: fileScaleStyle,
-		inputScale,
-	} = useFileScale(
+	const { scale: fileScale, style: fileScaleStyle } = useFileScale(
 		surface,
 		() => props.scale,
 		(value) => emit('scale', value),
 	);
-	usePinchZoom(surface, inputScale.beginPinch, inputScale.pinch);
 	const textClipboard = useClipboard({ legacy: true });
 	const selected = shallowRef<string[]>([]),
 		anchor = ref(''),
@@ -1101,6 +1095,9 @@
 		position: relative;
 		container: file-pane / inline-size;
 		overflow: hidden;
+		background: transparent;
+	}
+	.workspace-files[data-files-only] {
 		background: var(--ui-surface);
 	}
 	.workspace-files[data-sheet] {
@@ -1112,17 +1109,17 @@
 		min-block-size: 84px;
 	}
 	:where(.workspace-file-header) {
-		--workspace-control-height: 32px;
-		--workspace-control-radius: 8px;
-		--workspace-panel-edge: color-mix(in srgb, var(--ui-border) 85%, transparent);
+		--workspace-control-height: 30px;
+		--workspace-control-radius: 9px;
+		--workspace-panel-edge: color-mix(in srgb, var(--ui-border) 68%, transparent);
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 		align-items: center;
 		gap: 6px;
 		box-sizing: border-box;
-		padding: 7px 9px;
+		padding: 8px 10px;
 		border-bottom: 1px solid var(--workspace-panel-edge);
-		background: color-mix(in srgb, var(--ui-window-header, var(--ui-surface)) 35%, var(--ui-surface));
+		background: light-dark(color-mix(in srgb, var(--ui-primary) 4%, #f8f9fd), rgba(255, 255, 255, 0.035));
 	}
 	.workspace-file-tools {
 		--workspace-file-action-size: var(--ui-control-height-compact, 28px);
@@ -1134,9 +1131,9 @@
 	}
 	.workspace-file-tools > :deep([data-ui='button']) {
 		--ui-button-height: var(--workspace-file-action-size);
-		--ui-button-radius: calc(var(--workspace-control-radius) - 2px);
+		--ui-button-radius: 8px;
 		--ui-button-border: light-dark(transparent, var(--workspace-panel-edge));
-		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 25%, var(--ui-border));
+		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 28%, var(--ui-border));
 		flex: none;
 	}
 	.workspace-file-tools > :deep([data-ui='button']:is([aria-expanded='true'], [aria-pressed='true'])) {

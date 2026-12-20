@@ -3,8 +3,8 @@ import type { CredentialCreation } from './credential-creation.js';
 import { PluginHttpError, type PluginContextApi, type PluginViewApi } from 'nexus-terminal/browser';
 import { computed, defineComponent, h, markRaw, readonly, ref, shallowRef, type PropType } from 'vue';
 import { z } from 'zod';
-import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
-import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
+
+import { raceSignal } from 'race-signal';
 import {
 	CredentialInputSchema,
 	CredentialSchema,
@@ -15,6 +15,9 @@ import {
 	type CredentialPatch,
 } from '../shared/credentials-types.js';
 
+import { credentialLabels } from './credential-labels.js';
+import { inlineCredentialInput } from './inline-credential.js';
+import { usePrivateKeyUpload } from './use-private-key-upload.js';
 import { useCredentialPicker } from './use-credential-picker.js';
 import type {
 	Credential as CredentialSummary,
@@ -64,7 +67,7 @@ export class CredentialsClient {
 				const { signal } = picker;
 				if (!signal.aborted) {
 					const loading = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-					void waitForSharedRead(import('./CredentialPicker.vue'), loading)
+					void raceSignal(import('./CredentialPicker.vue'), loading)
 						.then((module) => {
 							if (!signal.aborted) dialog.value = module.default;
 						})
@@ -84,6 +87,7 @@ export class CredentialsClient {
 					signal: { type: Object as PropType<AbortSignal>, required: true },
 					types: { type: Array as PropType<CredentialPickerProps['types']>, required: true },
 					currentId: String,
+					createOnly: Boolean,
 				},
 				emits: ['finish'],
 			},
@@ -91,12 +95,33 @@ export class CredentialsClient {
 	);
 
 	readonly service: CredentialsClientApi = {
+		credentialLabels,
+		inlineCredentialInput,
+		usePrivateKeyUpload,
 		items: computed(() => Object.freeze(this.#items.value.map(summarize))),
 		loaded: this.loaded,
 		refresh: this.refresh.bind(this),
 		picker: this.picker,
 		create: this.create.bind(this),
 	};
+
+	async reload(signal: AbortSignal): Promise<void> {
+		if (signal.aborted) return;
+
+		const run = () => (signal.aborted ? undefined : this.refresh(signal));
+
+		try {
+			await run();
+		} catch {
+			if (!signal.aborted)
+				this.#context.app.log.report({
+					level: 'error',
+					code: 'CREDENTIALS_CATALOG_UNAVAILABLE',
+					userVisible: true,
+					retry: { signal, run },
+				});
+		}
+	}
 
 	async refresh(signal?: AbortSignal): Promise<void> {
 		this.#context.signal.throwIfAborted();
@@ -111,7 +136,7 @@ export class CredentialsClient {
 				if (this.#revision !== undefined && (this.#snapshotRevision ?? -1) < this.#revision)
 					return this.refresh();
 			}));
-		return waitForSharedRead(reading, signal);
+		return raceSignal(reading, signal);
 	}
 
 	async #read(): Promise<void> {
@@ -123,10 +148,7 @@ export class CredentialsClient {
 					this.#revision = revision;
 					if (this.#reading || (this.#snapshotRevision ?? -1) >= revision) return;
 					if (this.#loaded.value) {
-						const { app, signal } = this.#context;
-						void readWithRetry(app.log, signal, 'CREDENTIALS_CATALOG_UNAVAILABLE', () =>
-							this.refresh(signal),
-						);
+						void this.reload(this.#context.signal);
 					} else {
 						void this.refresh().catch((cause) => this.report(cause, undefined, false));
 					}
@@ -174,10 +196,7 @@ export class CredentialsClient {
 		) {
 			// Refresh the catalog, never the stale draft or its precondition.
 			this.#generation++;
-			const lifetime = this.#context.signal;
-			void readWithRetry(this.#context.app.log, lifetime, 'CREDENTIALS_CATALOG_UNAVAILABLE', () =>
-				this.refresh(lifetime),
-			);
+			void this.reload(this.#context.signal);
 		}
 	}
 
@@ -259,10 +278,7 @@ export class CredentialsClient {
 				const catalogChanged = items !== this.#items.value || generation !== this.#generation;
 				this.#generation++;
 				if (catalogChanged) {
-					const { app, signal: lifetime } = this.#context;
-					void readWithRetry(app.log, lifetime, 'CREDENTIALS_CATALOG_UNAVAILABLE', () =>
-						this.refresh(lifetime),
-					);
+					void this.reload(this.#context.signal);
 				} else {
 					// A no-op PATCH publishes no new revision, so replacing a row must not reorder it.
 					const index = items.findIndex(({ id }) => id === item.id);

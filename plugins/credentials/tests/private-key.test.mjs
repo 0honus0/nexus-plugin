@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { effectScope, ref, shallowRef } from 'vue';
-import { usePrivateKeyUpload } from '../../../shared/browser/credentials/use-private-key-upload.ts';
-import { readPrivateKey } from '../../../shared/browser/credentials/private-key.ts';
+import { usePrivateKeyUpload } from '../src/browser/use-private-key-upload.ts';
+import { readPrivateKey } from '../src/browser/private-key.ts';
 import { PrivateKeySecretSchema } from '../src/shared/credentials-types.ts';
 
 test('private keys are checked by UTF-8 byte length and oversized uploads are rejected before reading', async () => {

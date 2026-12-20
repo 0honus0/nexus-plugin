@@ -2,7 +2,7 @@
 	import { computed, inject } from 'vue';
 	import { UiButton, UiEmptyState, UiLoadingTiles, UiTransition } from 'nexus-terminal/browser/ui';
 	import { FolderOpen } from '@lucide/vue';
-	import SshHostTrust from '../../../../shared/browser/connections/SshHostTrust.vue';
+	import SshHostTrust from './connections/SshHostTrust.vue';
 	import FilePane from './FilePane.vue';
 	import type { FileManagerI18n } from './file-manager-i18n.js';
 	import type { FileManagerPanelProps } from './file-manager-api.js';

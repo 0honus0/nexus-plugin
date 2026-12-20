@@ -3,7 +3,7 @@
 	import { UiButton, UiDialog, UiEmptyState, UiInput, UiLoadingTiles } from 'nexus-terminal/browser/ui';
 	import { computed, onMounted, ref } from 'vue';
 	import { useI18n } from 'vue-i18n';
-	import { credentialLabels } from '../../../../shared/browser/credentials/credential-labels.js';
+	import { credentialLabels } from './credential-labels.js';
 	import CredentialEditor from './CredentialEditor.vue';
 	import { messages } from './messages.js';
 	import type { CredentialsClient } from './credentials-client-api.js';
@@ -33,6 +33,7 @@
 
 <template>
 	<UiDialog
+		v-if="!createOnly"
 		:open="true"
 		size="md"
 		:title="t('pick')"
@@ -79,13 +80,13 @@
 		</template>
 	</UiDialog>
 	<CredentialEditor
-		v-if="creating"
+		v-if="createOnly || creating"
 		:types="types"
 		:view="view"
 		:runtime="runtime"
 		:signal="active"
 		@saved="finish"
-		@close="creating = false"
+		@close="createOnly ? finish() : (creating = false)"
 	/>
 </template>
 

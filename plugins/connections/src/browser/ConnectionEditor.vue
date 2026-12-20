@@ -1,13 +1,10 @@
 <script setup lang="ts">
-	import { credentialLabels } from '../../../../shared/browser/credentials/credential-labels.js';
-	import { usePrivateKeyUpload } from '../../../../shared/browser/credentials/use-private-key-upload.js';
 	import type { Credential, CredentialInput } from '@nexus-terminal/credentials/credentials-client-api';
 	import { useI18n } from 'vue-i18n';
 	import { computed, onScopeDispose, ref, toRaw, useId, watch } from 'vue';
 	import type { PluginWindowApi } from 'nexus-terminal/browser';
 	import { UiDialog, UiButton, UiInput, UiSelect, UiField } from 'nexus-terminal/browser/ui';
-	import { Activity, KeyRound, Save, Upload } from '@lucide/vue';
-	import type { ConnectionTestInput } from '../shared/connection-http-types.js';
+	import { Save, Upload } from '@lucide/vue';
 	import {
 		canUseAsSshJumpHost,
 		ConnectionInputSchema,
@@ -16,16 +13,13 @@
 		type Connection,
 		type ConnectionType,
 	} from '../shared/connection-types';
-	import { TestCredentialSchema, type SshRoute } from '../shared/ssh-route-types.js';
-	import { inlineCredentialInput } from '../../../../shared/browser/connections/inline-credential.js';
-	import { parseQuickAddress } from '../../../../shared/browser/connections/ssh-address.mjs';
-	import { connectionEndpoint, suggestedConnectionName } from './connection-presentation.js';
+	import type { SshRoute } from '../shared/ssh-route-types.js';
+	import { suggestedConnectionName } from './connection-presentation.js';
 	import { acceptsCredential, useCredentialSelection } from './credential-selection.js';
 	import { messages } from './messages.js';
 	import { useConnections } from './connections-view.js';
 	import TagPicker from './TagPicker.vue';
 	import ConnectionRouteFields from './ConnectionRouteFields.vue';
-	import ConnectionTest from './ConnectionTest.vue';
 
 	const props = defineProps<{
 		connection?: Connection;
@@ -53,10 +47,11 @@
 	});
 	const port = ref(String(defaults?.port ?? 22));
 	const route = ref<SshRoute>(structuredClone(toRaw(defaults?.route ?? { kind: 'direct' })));
-	const testing = ref<ConnectionTestInput>();
 	const saving = ref(false);
 	const requiresReview = ref(false);
-	const picker = ref<'target' | 'proxy'>();
+	type Destination = 'target' | 'proxy';
+	const creatingFor = ref<Destination>();
+	const credentialOpen = ref(false);
 	const lifetime = new AbortController();
 	const signal = AbortSignal.any([props.signal, lifetime.signal]);
 	onScopeDispose(() => lifetime.abort());
@@ -108,62 +103,66 @@
 			: t('credentialNamePlaceholder'),
 	);
 
-	const labels = computed(() => credentialLabels(credentials.value?.items.value ?? []));
+	const labels = computed(() => credentials.value?.credentialLabels(credentials.value.items.value));
 
 	function credentialOption({ id, name, username, type }: Credential) {
-		return { value: id, label: [labels.value.get(id) ?? name, username, t(type + 'Type')].join(' · ') };
+		return { value: id, label: [labels.value?.get(id) ?? name, username, t(type + 'Type')].join(' · ') };
 	}
 
+	const newCredential = computed(() => ({ value: 'create', label: t('createNewCredential') }));
 	const credentialOptions = computed(() => [
 		{ value: 'none', label: t('noCredential') },
+		...(draft.value.type === 'vnc' ? [newCredential.value] : []),
 		...(credentialCatalog.value ?? []).map(credentialOption),
 	]);
 	const proxyCredentials = computed(() => [
 		{ value: 'none', label: t('route.noProxyCredential') },
+		newCredential.value,
 		...(credentials.value?.items.value ?? [])
 			.filter(({ type }) => acceptsCredential('proxy', type))
 			.map(credentialOption),
 	]);
-	const pickerTypes = computed<Credential['type'][]>(() =>
-		picker.value === 'target' && draft.value.type === 'ssh' ? ['password', 'privateKey'] : ['password'],
-	);
-	const pickerId = computed(() =>
-		picker.value === 'proxy' && route.value.kind === 'proxy'
-			? (route.value.credentialId ?? undefined)
-			: credentialId.value === 'none'
-				? undefined
-				: credentialId.value,
-	);
 
-	function finishPicker(item?: Credential) {
-		const destination = picker.value;
-		picker.value = undefined;
-		if (!item || signal.aborted || !destination || saving.value) return;
-		if (destination === 'target' && acceptsCredential(draft.value.type, item.type)) {
-			credentialId.value = item.id;
-		} else if (destination === 'proxy' && route.value.kind === 'proxy' && acceptsCredential('proxy', item.type))
-			route.value.credentialId = item.id;
+	const proxyIssue = computed(() => {
+		const proxy = route.value;
+		if (draft.value.type !== 'ssh' || proxy.kind !== 'proxy' || !proxy.credentialId) return;
+		if (!credentials.value?.loaded.value) return 'CREDENTIALS_CATALOG_UNAVAILABLE';
+		const item = credentials.value.items.value.find(({ id }) => id === proxy.credentialId);
+		if (!item) return 'CREDENTIALS_NOT_FOUND';
+		if (!acceptsCredential('proxy', item.type)) return 'CONNECTIONS_PROXY_CREDENTIAL_INVALID';
+	});
+
+	function selectCredential(destination: Destination, id?: string) {
+		if (id === 'create') creatingFor.value = destination;
+		else if (destination === 'target') credentialId.value = id;
+		else if (route.value.kind === 'proxy') route.value.credentialId = id === 'none' ? null : (id ?? null);
+	}
+
+	function finishCreation(item?: Credential) {
+		const destination = creatingFor.value;
+		creatingFor.value = undefined;
+		if (!item || signal.aborted || saving.value || item.type !== 'password') return;
+		if (destination === 'target' && draft.value.type === 'vnc') credentialId.value = item.id;
+		if (destination === 'proxy' && route.value.kind === 'proxy') route.value.credentialId = item.id;
 	}
 
 	const jumpOptions = computed(() =>
 		catalog.value.connections
 			.filter((item) => canUseAsSshJumpHost(item) && (props.duplicate || item.id !== defaults?.id))
-			.map((item) => ({ value: item.id, label: item.name + ' · ' + connectionEndpoint(item) })),
+			.map((item) => ({ value: item.id, label: item.name + ' · ' + client.network.value?.formatEndpoint(item) })),
 	);
 	watch(
 		credentials,
 		(api) => {
-			picker.value = undefined;
+			creatingFor.value = undefined;
 			if (api && !api.loaded.value) void api.refresh(signal).catch((cause) => client.report(cause, signal));
 		},
 		{ immediate: true },
 	);
 
 	function applyQuickAddress(raw: string): boolean {
-		const parsed = parseQuickAddress(raw);
-		// URI userinfo can contain a password. Never copy it into a public
-		// username or the default credential name.
-		if (!parsed || parsed.username?.includes(':')) return false;
+		const parsed = client.network.value?.parseQuickAddress(raw);
+		if (!parsed) return false;
 		if (!inlineCredential.value.username.trim() || inlineCredential.value.username === addressUsername.value)
 			inlineCredential.value.username = parsed.username ?? '';
 		draft.value.host = parsed.host;
@@ -183,8 +182,11 @@
 		applyQuickAddress(draft.value.host);
 	}
 
-	const { readingKey, upload } = usePrivateKeyUpload(keyFileInput, signal, inlineCredential, (cause) =>
-		client.report(cause, signal),
+	const { readingKey, upload } = credentials.value!.usePrivateKeyUpload(
+		keyFileInput,
+		signal,
+		inlineCredential,
+		(cause) => client.report(cause, signal),
 	);
 
 	// A global tag deletion changes the persisted row even while its editor
@@ -230,7 +232,7 @@
 			return;
 		}
 		if (ambiguous.value) {
-			picker.value = 'target';
+			credentialOpen.value = true;
 			return;
 		}
 		const resolvedName = draft.value.name.trim() || suggestedConnectionName(draft.value.host.trim());
@@ -256,22 +258,9 @@
 			return;
 		}
 
-		const { route: preparedRoute, type } = baseCheck.data;
-		if (linkedId && !credentialCatalog.value?.some(({ id }) => id === linkedId)) {
-			client.report(
-				new Error(credentialCatalog.value ? 'CREDENTIALS_NOT_FOUND' : 'CREDENTIALS_CATALOG_UNAVAILABLE'),
-				signal,
-			);
-			return;
-		}
-		if (
-			preparedRoute?.kind === 'proxy' &&
-			preparedRoute.credentialId &&
-			!credentials.value?.items.value.some(
-				({ id, type }) => id === preparedRoute.credentialId && acceptsCredential('proxy', type),
-			)
-		) {
-			client.report(new Error('CONNECTIONS_PROXY_CREDENTIAL_INVALID'), signal);
+		const { type } = baseCheck.data;
+		if (proxyIssue.value) {
+			client.report(new Error(proxyIssue.value), signal);
 			return;
 		}
 		let credInput: CredentialInput | undefined;
@@ -281,30 +270,17 @@
 				client.report(new Error('CREDENTIALS_KEY_TYPE_UNSUPPORTED'), signal);
 				return;
 			}
-			credInput = inlineCredentialInput(cred.type, cred, autoCredentialName.value || resolvedName);
+			credInput = credentials.value?.inlineCredentialInput(
+				cred.type,
+				cred,
+				autoCredentialName.value || resolvedName,
+			);
 			if (!credInput) {
 				client.report(new Error('CREDENTIALS_INVALID_REQUEST'), signal);
 				return;
 			}
 		}
 		return { connection: baseCheck.data, credInput };
-	}
-
-	function testConnection() {
-		if (testing.value || saving.value || readingKey.value || signal.aborted) return;
-		const prepared = prepare();
-		if (!prepared) return;
-		const { connection, credInput } = prepared;
-		const credential = credInput && TestCredentialSchema.safeParse(credInput);
-		if (credential && !credential.success) {
-			client.report(new Error('CREDENTIALS_INVALID_REQUEST'), signal);
-			return;
-		}
-		testing.value = {
-			connection,
-			connectionId: props.duplicate ? undefined : defaults?.id,
-			credential: credential?.data,
-		};
 	}
 
 	async function save() {
@@ -370,10 +346,10 @@
 		:close-label="t('close')"
 		size="md"
 		:close-disabled="saving"
-		:close-on-escape="!tagOverlay && !picker"
+		:close-on-escape="!tagOverlay && !creatingFor"
 		:close-on-interact-outside="false"
 		@close-auto-focus="emit('closeAutoFocus', $event)"
-		@update:open="(value) => !value && !saving && !picker && emit('close')"
+		@update:open="(value) => !value && !saving && !creatingFor && emit('close')"
 	>
 		<form :id="formId" class="connections-form" @submit.prevent="save">
 			<div class="connections-form-address">
@@ -448,26 +424,22 @@
 						</button>
 					</div>
 				</div>
-				<div v-if="credentialMode === 'select' || !canInlineCreate" class="connections-credential">
-					<UiSelect
-						v-model="credentialId"
-						:placeholder="t(ambiguous ? 'chooseCredential' : 'noCredential')"
-						:invalid="ambiguous"
-						:options="credentialOptions"
-						:aria-label="t('credential')"
-						block
-						:disabled="saving"
-					/>
-					<UiButton
-						icon-only
-						appearance="soft"
-						:disabled="saving || !credentials"
-						:aria-label="t('pickCredential')"
-						@click="picker = 'target'"
-					>
-						<KeyRound :size="16" aria-hidden="true" />
-					</UiButton>
-				</div>
+				<UiSelect
+					v-if="credentialMode === 'select'"
+					v-model:open="credentialOpen"
+					:model-value="credentialId"
+					:placeholder="
+						selectionIssue
+							? t('notices.' + selectionIssue)
+							: t(ambiguous ? 'chooseCredential' : 'noCredential')
+					"
+					:invalid="ambiguous || !!selectionIssue"
+					:options="credentialOptions"
+					:aria-label="t('credential')"
+					block
+					:disabled="saving || !credentials"
+					@update:model-value="selectCredential('target', $event)"
+				/>
 				<div v-else class="connections-inline-cred" @input="chosenMode = 'create'">
 					<div class="connections-inline-cred__row">
 						<UiField :label="t('credentialUsername')" v-slot="field">
@@ -567,25 +539,12 @@
 				</div>
 			</div>
 			<section v-if="draft.type === 'ssh'" class="connections-ssh-route" :aria-label="t('route.title')">
-				<div class="connections-ssh-route__heading">
-					<h3>{{ t('route.title') }}</h3>
-					<UiButton
-						appearance="ghost"
-						density="compact"
-						:disabled="saving || readingKey"
-						:loading="!!testing"
-						loading-focusable
-						@click="testConnection"
-					>
-						<template #leading><Activity :size="15" /></template>{{ t('test.actionShort') }}
-					</UiButton>
-				</div>
 				<ConnectionRouteFields
 					v-model="route"
 					:jump-options="jumpOptions"
 					:proxy-credentials="proxyCredentials"
-					:can-pick="!!credentials"
-					@pick="picker = 'proxy'"
+					:proxy-issue="proxyIssue && t('notices.' + proxyIssue)"
+					@select-credential="selectCredential('proxy', $event)"
 					:disabled="saving"
 				/>
 			</section>
@@ -630,13 +589,12 @@
 		>
 	</UiDialog>
 	<component
-		v-if="picker && credentials"
+		v-if="creatingFor && credentials"
 		:is="credentials.picker"
 		:view="view"
 		:signal="signal"
-		:types="pickerTypes"
-		:current-id="pickerId"
-		@finish="finishPicker"
+		:types="['password']"
+		create-only
+		@finish="finishCreation"
 	/>
-	<ConnectionTest v-if="testing" :request="testing" :view="view" @close="testing = undefined" />
 </template>

@@ -14,7 +14,12 @@
       "frontend": "dist/browser/index.js",
       "backend": "native/backend.so"
     },
-    "authMethods": true,
+    "login": {
+      "id": "passkey",
+      "start": "options",
+      "finish": "verify",
+      "redirect": false
+    },
     "i18n": {
       "zh-CN": {
         "description": "管理通行密钥并用于登录",

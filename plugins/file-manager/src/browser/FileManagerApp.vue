@@ -5,22 +5,18 @@
 	import { PluginStatus, type PluginContextApi, type PluginWindowApi } from 'nexus-terminal/browser';
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
-	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
+
 	import { FileClient } from './file-client.js';
-	import { WorkspaceModuleError } from '../../../../shared/browser/workspace/workspace-error.js';
+	import { FileManagerError } from './file-manager-error.js';
 	import { workspaceUuid } from './workspace-uuid.js';
 	import type { FileManagerI18n } from './file-manager-i18n.js';
 	import { fileNavigationKey } from './file-navigation.js';
 	import type { FileManagerWindow } from './file-manager-window.js';
 	import { fileManagerTitle } from './messages.js';
 
-	const ConnectionDirectory = defineAsyncComponent(
-		() => import('../../../../shared/browser/connections/ConnectionDirectory.vue'),
-	);
-	const CreateSshConnection = defineAsyncComponent(
-		() => import('../../../../shared/browser/connections/CreateSshConnection.vue'),
-	);
-	const SshHostTrust = defineAsyncComponent(() => import('../../../../shared/browser/connections/SshHostTrust.vue'));
+	const ConnectionDirectory = defineAsyncComponent(() => import('./connections/ConnectionDirectory.vue'));
+	const CreateSshConnection = defineAsyncComponent(() => import('./connections/CreateSshConnection.vue'));
+	const SshHostTrust = defineAsyncComponent(() => import('./connections/SshHostTrust.vue'));
 
 	const props = defineProps<{
 		context: PluginContextApi;
@@ -92,7 +88,7 @@
 		const profile = saved.value.find(({ id }) => id === connectionId);
 		if (!profile) {
 			if (retry) void files.retry(owner);
-			else report(new WorkspaceModuleError('WORKSPACE_CONNECTION_REQUIRED'));
+			else report(new FileManagerError('WORKSPACE_CONNECTION_REQUIRED'));
 			return;
 		}
 		const missing = profile.credentialTarget;
@@ -126,7 +122,7 @@
 		() => opening.value?.state,
 		(state) => {
 			if (state === 'disconnected') {
-				if (opening.value?.session) report(new WorkspaceModuleError('WORKSPACE_SESSION_DISCONNECTED'));
+				if (opening.value?.session) report(new FileManagerError('WORKSPACE_SESSION_DISCONNECTED'));
 				cancelOpening();
 				return;
 			}
@@ -214,7 +210,8 @@
 			const controller = new AbortController();
 			onCleanup(() => controller.abort());
 			const signal = AbortSignal.any([props.view.signal, controller.signal]);
-			void readWithRetry(props.context.app.log, signal, 'WORKSPACE_CONNECTIONS_READ_FAILED', async () => {
+
+			const run = async () => {
 				failed.value = false;
 				try {
 					await api.refresh(signal);
@@ -222,6 +219,16 @@
 					if (!signal.aborted) failed.value = true;
 					throw cause;
 				}
+			};
+
+			void run().catch(() => {
+				if (!signal.aborted)
+					props.context.app.log.report({
+						level: 'error',
+						code: 'WORKSPACE_CONNECTIONS_READ_FAILED',
+						userVisible: true,
+						retry: { signal, run },
+					});
 			});
 		},
 		{ immediate: true },
@@ -248,7 +255,6 @@
 					:connecting="!!editing || opening?.state === 'opening'"
 					:selected="editing?.target ?? pending?.connectionId ?? ''"
 					:i18n="i18n"
-					files-only
 					@connect="connect($event)"
 					@cancel="cancelOpening"
 					@create="createOpen = true"
@@ -279,6 +285,7 @@
 	/>
 	<component :is="files.transferCenter" :narrow="compact" />
 	<CreateSshConnection
+		v-if="credentials"
 		v-model:open="createOpen"
 		:connections="connections"
 		:credentials="credentials"

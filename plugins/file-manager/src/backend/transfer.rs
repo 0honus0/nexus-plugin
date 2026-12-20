@@ -858,7 +858,7 @@ impl Copy {
                     });
                 }
                 if !merge {
-                    dst.call(host, "sftp.mkdir", json!({"path":to}))?;
+                    dst.call(host, "file.mkdir", json!({"path":to}))?;
                 }
                 t.view["method"] = json!("sftp");
                 load_children(&mut self.pending, host, src, Some(t), (from, to), None)?;
@@ -937,7 +937,7 @@ impl Copy {
             } else if staged["kind"] != "file" || staged["size"] != size {
                 return Err(SIZE_MISMATCH);
             } else if let Some(mode) = f.attrs["mode"].as_u64() {
-                dst.call(host, "sftp.chmod", json!({"path":f.tmp,"mode":mode&0o777}))?;
+                dst.call(host, "file.chmod", json!({"path":f.tmp,"mode":mode&0o777}))?;
             }
             f.stage_session(src, dst)
                 .rename(host, &f.tmp, &f.to, self.plan.overwrite)?;
@@ -996,7 +996,7 @@ fn load_children(
 }
 
 fn readlink(host: &dyn Host, s: &Session, p: &str) -> Result<String, Problem> {
-    let result = s.call(host, "sftp.readlink", json!({"path":p}))?;
+    let result = s.call(host, "file.readlink", json!({"path":p}))?;
     Ok(path_value(&result["target"])?.to_owned())
 }
 
@@ -1134,7 +1134,7 @@ impl PendingEntry {
             self.staged = true;
             dst.call(
                 host,
-                "sftp.symlink",
+                "file.symlink",
                 json!({"path":self.tmp,"target":link,"stage":true}),
             )?;
             self.link = Some(link);

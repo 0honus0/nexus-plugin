@@ -1,5 +1,5 @@
 use crate::{valid_id, Object, BAD, FAILED, MISSING};
-use nexus_document::Document;
+use nexus_document_client::Document;
 use nexus_plugin::{Host, Problem, Response, SecretChange};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

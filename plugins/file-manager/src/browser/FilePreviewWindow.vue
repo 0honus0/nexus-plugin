@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
+	import { computed, inject, onScopeDispose, ref, shallowRef, watch } from 'vue';
 	import { useEventListener } from '@vueuse/core';
 	import { useI18n } from 'vue-i18n';
 	import {
@@ -12,11 +12,12 @@
 		UiSelect,
 	} from 'nexus-terminal/browser/ui';
 	import type { PluginBrowserLogApi, PluginWindowApi } from 'nexus-terminal/browser';
+	import { fileManagerServicesKey } from './file-manager-services.js';
 	import type { FileManagerFile } from './file-document-types.js';
 	import { File, Settings2 } from '@lucide/vue';
 	import type { EditorPreferences } from './editor-preferences.js';
 	import { isDirty, type PreviewDocument } from './preview-document.js';
-	import { localized } from '../../../../shared/browser/i18n/messages.js';
+	import { localized } from './locale.js';
 	import { messages } from './messages.js';
 
 	const props = defineProps<{
@@ -29,6 +30,8 @@
 	const emit = defineEmits<{ close: [ids: readonly string[]]; open: [file: FileManagerFile] }>();
 	const { locale } = useI18n({ useScope: 'global' });
 	const copy = computed(() => localized(messages, locale.value));
+	// Keep tab state and the unsaved-changes guard alive while the preview body rebinds.
+	const services = inject(fileManagerServicesKey)!;
 	const preview = shallowRef<(typeof import('./FilePreview.vue'))['default']>();
 	const loadFailed = ref(false);
 	const visible = computed(() => props.view.state.value.mode !== 'minimized');
@@ -218,7 +221,7 @@
 
 <template>
 	<div class="file-preview-window">
-		<template v-if="preview">
+		<template v-if="preview && services">
 			<component
 				:is="preview"
 				v-for="tab in tabs"

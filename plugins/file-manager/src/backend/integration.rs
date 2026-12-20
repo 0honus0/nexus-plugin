@@ -79,12 +79,12 @@ impl Host for Fixture {
         let args = &v["input"];
         let method = text(&v["method"])?;
         let path = args["path"].as_str().unwrap_or_default();
-        let key = format!("{}{path}", args["handle"].as_str().unwrap_or_default());
+        let key = format!("{}{path}", args["sessionId"].as_str().unwrap_or_default());
         let mut files = self.files.borrow_mut();
         let missing = || reply(404, json!({"code":"SSH_FILE_NOT_FOUND"}));
         let mut out = match method {
-            "dial" if !args["expectedOrigin"].is_null() => {
-                assert_eq!(args["id"], CONNECTION);
+            "session.open" if !args["expectedOrigin"].is_null() => {
+                assert_eq!(args["connectionId"], CONNECTION);
                 assert!(args.get("hostKeyFingerprint").is_none());
                 assert_eq!(
                     args["expectedOrigin"],
@@ -104,21 +104,21 @@ impl Host for Fixture {
                         json!({"code":"CONNECTIONS_TARGET_HOST_KEY_CHANGED","fingerprint":PIN}),
                     ));
                 }
-                json!({"handle":"priv","connectionId":args["id"],"name":"renamed","serverIdentity":"b".repeat(64),"allowDirectTransfer":true,
+                json!({"sessionId":"priv","connectionId":args["connectionId"],"name":"renamed","serverIdentity":"b".repeat(64),"allowDirectTransfer":true,
                     "origin":{"host":"example","fingerprint":PIN,"port":if mode=="late-target"{23}else{22},
                     "binding":if mode=="late-login"{"b".repeat(64)}else{BINDING.to_owned()}}})
             }
-            "dial" if self.dial_mode.get() == "stale-profile" => {
+            "session.open" if self.dial_mode.get() == "stale-profile" => {
                 assert_eq!(args["expectedUpdatedAt"], 1234);
                 return Ok(reply(409, json!({"code":"CONNECTIONS_TARGET_CHANGED"})));
             }
-            "dial" if args["hostKeyFingerprint"] != PIN => {
+            "session.open" if args["hostKeyFingerprint"] != PIN => {
                 return Ok(reply(
                     409,
                     json!({"code":"CONNECTIONS_TARGET_HOST_KEY_CONFIRM","fingerprint":PIN}),
                 ))
             }
-            "dial" => {
+            "session.open" => {
                 let mode = self.dial_mode.get();
                 match mode {
                     "late" => self.canceled.set(true),
@@ -131,7 +131,7 @@ impl Host for Fixture {
                     }
                     _ => (),
                 };
-                let mut result = json!({"handle":"priv","connectionId":args["id"],"name":"server",
+                let mut result = json!({"sessionId":"priv","connectionId":args["connectionId"],"name":"server",
                     "serverIdentity":if mode=="jump" {"c".repeat(64)}else{"b".repeat(64)},
                     "allowDirectTransfer":mode!="jump",
                     "origin":{"host":"example","fingerprint":PIN,"port":22,"binding":BINDING,
@@ -146,15 +146,15 @@ impl Host for Fixture {
                 }
                 result
             }
-            "ssh.close" => {
+            "session.close" => {
                 self.closed.set(self.closed.get() + 1);
                 if self.fail_close.replace(false) {
                     return Err(INTERNAL);
                 }
                 json!({})
             }
-            "ssh.state" => json!({"state":"connected"}),
-            "sftp.stage.path" => {
+            "session.state" => json!({"state":"connected"}),
+            "file.stage.path" => {
                 assert!(matches!(args["kind"].as_str(), Some("upload" | "copy")));
                 if let Some(path) = self.candidate.get() {
                     json!({"path":path})
@@ -162,32 +162,29 @@ impl Host for Fixture {
                     json!({"path":join(path, &format!("candidate-{}-{}", text(&args["kind"])?, self.uuid()?))})
                 }
             }
-            "sftp.realpath" => json!({"path":path}),
+            "file.realpath" => json!({"path":path}),
             "archive.start" | "archive.append" => {
                 assert!(v.to_string().len() < 1 << 20);
                 if method == "archive.start" {
                     assert_eq!(args["operation"], "create");
                     if self.archive_mode.get() == "missing" {
-                        return Ok(reply(
-                            400,
-                            json!({"code":"REMOTE_TOOLS_ARCHIVE_TOOL_MISSING"}),
-                        ));
+                        return Ok(reply(400, json!({"code":"SSH_TOOLS_ARCHIVE_TOOL_MISSING"})));
                     }
                 } else {
-                    assert_eq!(args["id"], "zip-task");
+                    assert_eq!(args["operationId"], "zip-task");
                     assert!(args.get("password").is_none());
                 }
                 self.archive_items
                     .set(self.archive_items.get() + args["paths"].as_array().unwrap().len());
                 self.archive_batches.set(self.archive_batches.get() + 1);
-                json!({"id":"zip-task"})
+                json!({"operationId":"zip-task"})
             }
-            "archive.poll" => {
+            "operation.poll" if args["operationId"] == "zip-task" => {
                 self.polls.set(self.polls.get() + 1);
                 json!({"state":if self.polls.get()==1{"running"}else{"completed"},"bytes":11,"completedItems":1,"currentFile":"/dst/b.zip"})
             }
-            "archive.close" => {
-                assert_eq!(args, &json!({"id":"zip-task","handle":"priv"}));
+            "operation.close" if args["operationId"] == "zip-task" => {
+                assert_eq!(args, &json!({"operationId":"zip-task","sessionId":"priv"}));
                 self.archive_closes.set(self.archive_closes.get() + 1);
                 match self.archive_mode.get() {
                     "pending" => json!({"state":"pending"}),
@@ -198,9 +195,9 @@ impl Host for Fixture {
                 }
             }
             "transfer.start" => {
-                assert_eq!(args["handle"], "priv");
+                assert_eq!(args["sessionId"], "priv");
                 assert_eq!(
-                    args["targetHandle"],
+                    args["targetSessionId"],
                     if args["method"] == "local" {
                         "priv"
                     } else {
@@ -216,10 +213,13 @@ impl Host for Fixture {
                 assert!(self.direct_job.borrow().is_none());
                 self.direct_job.replace(Some(args.clone()));
                 self.polls.set(0);
-                return Ok(reply(202, json!({"state":"running","id":"operation"})));
+                return Ok(reply(
+                    202,
+                    json!({"state":"running","operationId":"operation"}),
+                ));
             }
-            "transfer.poll" | "transfer.close" => {
-                assert_eq!(args["id"], "operation");
+            "operation.poll" | "operation.close" => {
+                assert_eq!(args["operationId"], "operation");
                 let op = self.direct_job.borrow().clone().unwrap();
                 let method = if op["method"] == "auto" {
                     "rsync"
@@ -228,14 +228,14 @@ impl Host for Fixture {
                 };
                 let stage = format!(
                     "{}{}",
-                    text(&op["targetHandle"])?,
+                    text(&op["targetSessionId"])?,
                     text(&op["destination"])?
                 );
                 let from = format!("priv{}", op["path"].as_str().unwrap());
                 if method == "sftp" {
                     panic!("unexpected direct transport")
                 }
-                if v["method"] == "transfer.close" {
+                if v["method"] == "operation.close" {
                     self.direct_job.take();
                     if self.direct_mode.get() == "lost-handoff" {
                         return Err(INTERNAL);
@@ -268,11 +268,11 @@ impl Host for Fixture {
                     }
                 }
             }
-            "sftp.list.close" => {
+            "file.list.close" => {
                 self.listings.borrow_mut().remove(text(&args["cursor"])?);
                 json!({})
             }
-            "sftp.list" => {
+            "file.list" => {
                 let id = text(&args["cursor"])?;
                 let offset = args["offset"].as_u64().unwrap() as usize;
                 let entries: Vec<_> = if offset == 0 {
@@ -299,22 +299,22 @@ impl Host for Fixture {
                 }
                 page
             }
-            "sftp.symlink" => {
+            "file.symlink" => {
                 self.links
                     .borrow_mut()
                     .insert(key, text(&args["target"])?.to_owned());
                 json!({})
             }
-            "sftp.readlink" => json!({"target":self.links.borrow()[&key]}),
-            "sftp.stat" if self.links.borrow().contains_key(&key) => {
+            "file.readlink" => json!({"target":self.links.borrow()[&key]}),
+            "file.stat" if self.links.borrow().contains_key(&key) => {
                 json!({"path":path,"kind":"link","size":self.links.borrow()[&key].len(),"mode":511})
             }
-            "sftp.stat" => match files.get(&key) {
+            "file.stat" => match files.get(&key) {
                 None => return Ok(missing()),
                 Some(None) => json!({"kind":"directory","path":path,"mode":493}),
                 Some(Some(file)) => json!({"kind":"file","path":path,"size":file.len(),"mode":420}),
             },
-            "sftp.read" => {
+            "file.read" => {
                 if self.cancel_on_read.replace(false) {
                     self.canceled.set(true);
                 }
@@ -323,7 +323,7 @@ impl Host for Fixture {
                 let n = args["length"].as_u64().unwrap() as usize;
                 json!({"data":STANDARD.encode(&file[off..(off+n).min(file.len())])})
             }
-            "sftp.write" => {
+            "file.write" => {
                 self.relay_writes.set(self.relay_writes.get() + 1);
                 let bytes = STANDARD.decode(text_or_empty(&args["data"])).unwrap();
                 if args["exclusive"] == true {
@@ -351,19 +351,23 @@ impl Host for Fixture {
                 }
                 json!({"written":bytes.len()})
             }
-            "sftp.mkdir" => {
+            "file.mkdir" => {
                 files.insert(key, None);
                 if args["stage"] == true && self.lose_stage_mkdir_reply.replace(false) {
                     return Ok(reply(503, json!({"code":"PLUGIN_DEPENDENCY_NOT_RUNNING"})));
                 }
                 json!({})
             }
-            "sftp.rename" => {
+            "file.rename" => {
                 self.renames.set(self.renames.get() + 1);
                 if let Some(code) = self.rename_issue.take() {
                     return Ok(reply(501, json!({"code":code})));
                 }
-                let to = format!("{}{}", text(&args["handle"])?, text(&args["destination"])?);
+                let to = format!(
+                    "{}{}",
+                    text(&args["sessionId"])?,
+                    text(&args["destination"])?
+                );
                 if args["overwrite"] != true {
                     assert!(!files.contains_key(&to));
                 }
@@ -390,8 +394,8 @@ impl Host for Fixture {
                 }
                 json!({})
             }
-            "sftp.remove" | "sftp.stage.close" => {
-                if method == "sftp.stage.close" {
+            "file.remove" | "file.stage.close" => {
+                if method == "file.stage.close" {
                     self.stage_closes.set(self.stage_closes.get() + 1);
                     assert_eq!(args.as_object().unwrap().len(), 2);
                     assert!(
@@ -406,7 +410,7 @@ impl Host for Fixture {
                 if !files.contains_key(&key) && !self.links.borrow().contains_key(&key) {
                     return Ok(missing());
                 }
-                if method == "sftp.stage.close" || args["recursive"] == true {
+                if method == "file.stage.close" || args["recursive"] == true {
                     files.retain(|p, _| !p.starts_with(&format!("{key}/")));
                 } else {
                     assert!(!files.keys().any(|k| parent(k) == key));
@@ -415,14 +419,14 @@ impl Host for Fixture {
                 self.links.borrow_mut().remove(&key);
                 json!({})
             }
-            "sftp.chmod" => json!({}),
+            "file.chmod" => json!({}),
             _ => panic!("unexpected operation {method}"),
         };
-        if method == "sftp.stat" {
+        if method == "file.stat" {
             self.stat_revision.set(self.stat_revision.get() + 1);
             out["extra"] = json!(self.stat_revision.get());
         }
-        if method == "sftp.list" {
+        if method == "file.list" {
             out["internal"] = json!(true);
             for entry in out["entries"].as_array_mut().unwrap() {
                 entry["extra"] = json!("ignored");
@@ -1944,7 +1948,7 @@ fn archive_cancel_distinguishes_success_uncertainty_and_missing_tools() {
         if mode == "missing" {
             assert_eq!(
                 s.tasks[0].view["error"]["code"],
-                "REMOTE_TOOLS_ARCHIVE_TOOL_MISSING"
+                "SSH_TOOLS_ARCHIVE_TOOL_MISSING"
             );
         }
         assert_eq!(h.relay_writes.get(), 0);

@@ -26,7 +26,7 @@ impl Host for Source {
         }
         let req = &v["input"];
         let response = match v["method"].as_str() {
-            Some("sftp.stat") => {
+            Some("file.stat") => {
                 let size = if req["path"] == "/file" {
                     self.bytes
                 } else {
@@ -34,13 +34,13 @@ impl Host for Source {
                 };
                 json!({"kind":"file","path":req["path"],"size":size,"mode":420})
             }
-            Some("sftp.read") => {
+            Some("file.read") => {
                 assert_eq!(req["path"], "/file");
                 let n = req["length"].as_u64().unwrap() as usize;
                 assert!(n <= CHUNK as usize && n.is_multiple_of(2));
                 json!({"data":STANDARD.encode(b"\xd6\xd0".repeat(n/2))})
             }
-            Some("sftp.write") => {
+            Some("file.write") => {
                 let data = STANDARD.decode(req["data"].as_str().unwrap()).unwrap();
                 assert_eq!(req["offset"], self.written.get());
                 assert!(data.len() <= CHUNK as usize);
@@ -48,7 +48,7 @@ impl Host for Source {
                 self.written.set(self.written.get() + data.len());
                 json!({"written":data.len()})
             }
-            Some("sftp.rename") => {
+            Some("file.rename") => {
                 assert_eq!(req["destination"], "/file");
                 assert_eq!(self.written.get(), self.bytes);
                 json!({})

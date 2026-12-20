@@ -1,6 +1,6 @@
 //! The browser renders the terminal. Only control frames are JSON, remote
 //! output always uses binary WebSocket frames, in order before an end event.
-use crate::sessions::{call, string, Registry, Session, State, Terminal, DETACH, SSH, TOOLS};
+use crate::sessions::{call, string, Registry, Session, State, Terminal, DETACH, TOOLS};
 use crate::Reply;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use nexus_plugin::{Host, INVALID};
@@ -23,9 +23,9 @@ fn close(code: u16) -> Value {
 pub(super) fn resize(host: &dyn Host, handle: &str, shell: &str, cols: u32, rows: u32) -> bool {
     call(
         host,
-        SSH,
+        TOOLS,
         "shell.resize",
-        json!({"handle":handle,"shell":shell,"cols":cols,"rows":rows}),
+        json!({"sessionId":handle,"shell":shell,"cols":cols,"rows":rows}),
     )
     .0 == 200
 }
@@ -168,7 +168,7 @@ impl Registry {
                         let mut latency = Value::Null;
                         if !s.handle.is_empty() {
                             let (_, state) =
-                                call(host, SSH, "ssh.state", json!({"handle":s.handle}));
+                                call(host, TOOLS, "session.state", json!({"sessionId":s.handle}));
                             if state["state"] == "connected" {
                                 if let Some(n) = state["latencyMs"].as_f64().filter(|n| *n >= 0.) {
                                     latency = json!(n.round() as u64);
@@ -235,9 +235,9 @@ impl Session {
     pub fn write_input(&self, host: &dyn Host, text: &str) -> bool {
         call(
             host,
-            SSH,
+            TOOLS,
             "shell.input",
-            json!({"handle":self.handle,"shell":self.shell,"data":STANDARD.encode(text)}),
+            json!({"sessionId":self.handle,"shell":self.shell,"data":STANDARD.encode(text)}),
         )
         .0 == 200
     }
@@ -266,9 +266,9 @@ impl Session {
     pub fn poll(&mut self, host: &dyn Host, dirty: &mut bool) -> Value {
         let (status, body) = call(
             host,
-            SSH,
+            TOOLS,
             "shell.poll",
-            json!({"handle":self.handle,"shell":self.shell}),
+            json!({"sessionId":self.handle,"shell":self.shell}),
         );
         // A paused tick may lose its reply while the SSH handle remains valid.
         if status != 200 && host.request().cancelled() {
@@ -299,7 +299,12 @@ impl Session {
             }
         }
         if done {
-            let (status, state) = call(host, SSH, "ssh.state", json!({"handle":self.handle}));
+            let (status, state) = call(
+                host,
+                TOOLS,
+                "session.state",
+                json!({"sessionId":self.handle}),
+            );
             if status != 200
                 || state["state"] != "connected"
                 || body["code"] == -1
@@ -343,8 +348,13 @@ impl Session {
         }
         self.status_socket.clear();
         self.next_status = None;
-        self.cleanup_unconfirmed |=
-            call(host, TOOLS, "status.close", json!({"handle":self.handle})).0 != 200;
+        self.cleanup_unconfirmed |= call(
+            host,
+            TOOLS,
+            "status.close",
+            json!({"sessionId":self.handle}),
+        )
+        .0 != 200;
     }
 
     fn status(&mut self, host: &dyn Host, req: &Value) -> Value {
@@ -369,7 +379,7 @@ impl Session {
                     return json!({"pollAfterMs":ms});
                 }
                 let (status, mut sample) =
-                    call(host, TOOLS, "status.poll", json!({"handle":self.handle}));
+                    call(host, TOOLS, "status.read", json!({"sessionId":self.handle}));
                 if status == 202 {
                     const RETRY: Duration = Duration::from_millis(100);
                     self.next_status = Some(Instant::now() + RETRY);
@@ -378,7 +388,7 @@ impl Session {
                 self.next_status = Some(Instant::now() + Duration::from_secs(3));
                 if status != 200 || !sample["timestamp"].is_number() {
                     return frame(
-                        json!({"type":"error","error":{"source":"remote-tools","operation":"status","code":"WORKSPACE_STATUS_UNAVAILABLE"}}),
+                        json!({"type":"error","error":{"source":"ssh-tools","operation":"status","code":"WORKSPACE_STATUS_UNAVAILABLE"}}),
                     );
                 }
                 if let Some(map) = sample.as_object_mut() {

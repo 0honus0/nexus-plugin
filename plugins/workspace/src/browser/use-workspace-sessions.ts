@@ -3,18 +3,19 @@ import { PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
 import type { PluginWindowApi } from 'nexus-terminal/browser';
 import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
-import type { HostConfirmation } from '../../../../shared/browser/connections/connection-view-types.js';
 import {
 	SessionListResponseSchema,
 	SessionCreateResultSchema,
+	SessionTestResultSchema,
 	SessionSchema,
 	WorkspaceSessionsTopic,
 	type SessionInfo,
 } from '../shared/workspace-types';
-import { acceptHost, type HostTrust } from '../../../../shared/browser/connections/ssh-host-trust.js';
+import type { HostConfirmation, HostTrust } from '@nexus-terminal/connections/ssh-host-trust';
 import { WorkspaceClient } from './workspace-client';
 import type { WorkspaceSessionPresentation } from '../shared/workspace-layout-types';
-import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
+
+export type HostIdentity = HostConfirmation & { address?: Pick<Connection, 'host' | 'port'> };
 
 /** View navigation never releases a session. Only close, suspend or view disposal changes ownership. */
 export function useWorkspaceSessions(props: {
@@ -35,8 +36,11 @@ export function useWorkspaceSessions(props: {
 		suspending = ref<string>(),
 		marking = ref<string>(),
 		closingWindow = ref(false),
-		host = shallowRef<HostConfirmation>();
+		host = shallowRef<HostIdentity>();
 	let trust: HostTrust = {};
+	const testing = ref(false);
+	let rememberTarget = false;
+	const rememberJumpHosts = new Set<string>();
 	const controller = new AbortController(),
 		signal = AbortSignal.any([controller.signal, props.view.signal, props.ctx.signal]);
 	const client = new WorkspaceClient(props.ctx, signal);
@@ -226,7 +230,15 @@ export function useWorkspaceSessions(props: {
 		}
 
 		if (!client.loaded.value)
-			void readWithRetry(props.ctx.app.log, readSignal, 'WORKSPACE_CONNECTIONS_READ_FAILED', readConnections);
+			void readConnections().catch(() => {
+				if (!readSignal.aborted)
+					props.ctx.app.log.report({
+						level: 'error',
+						code: 'WORKSPACE_CONNECTIONS_READ_FAILED',
+						userVisible: true,
+						retry: { signal: readSignal, run: readConnections },
+					});
+			});
 	});
 
 	const stopCredentials = props.ctx.use({ credentials: ['@nexus-terminal/credentials', 'credentials'] }, (scope) => {
@@ -306,10 +318,13 @@ export function useWorkspaceSessions(props: {
 	const changingTabs = () =>
 		closingWindow.value || suspending.value || removingSuspended.value || suspendedClose.value;
 
-	function start(id: string) {
+	function start(id: string, testOnly = false) {
 		if (signal.aborted || connecting.value || changingTabs() || editing.value) return;
 		const connection = savedConnections.value.find((c) => c.id === id);
 		if (!connection) return;
+		testing.value = testOnly;
+		rememberTarget = false;
+		rememberJumpHosts.clear();
 		const missing = connection.credentialTarget;
 		if (missing) return editCredential(missing, id);
 		selection.value = connection;
@@ -338,7 +353,7 @@ export function useWorkspaceSessions(props: {
 			return;
 		const connection = savedConnections.value.find((item) => item.id === editor.target);
 		if (!connection || connection.credentialTarget === editor.id) return;
-		start(editor.target);
+		start(editor.target, testing.value);
 	}
 
 	function add(session: SessionInfo) {
@@ -361,16 +376,16 @@ export function useWorkspaceSessions(props: {
 		const requestSignal = AbortSignal.any([signal, attempt.signal]);
 		opening.value = attempt;
 		try {
-			const { result: value } = await new WorkspaceClient(props.ctx, requestSignal).request(
-				'sessions',
-				'POST',
-				{
-					connectionId,
-					expectedUpdatedAt: updatedAt,
-					...trust,
-				},
-				SessionCreateResultSchema,
-			);
+			const api = new WorkspaceClient(props.ctx, requestSignal);
+			const body = { connectionId, expectedUpdatedAt: updatedAt, ...trust };
+			const { result: value } = testing.value
+				? await api.request(
+						'sessions/test',
+						'POST',
+						{ ...body, rememberTarget, rememberJumpHosts: [...rememberJumpHosts] },
+						SessionTestResultSchema,
+					)
+				: await api.request('sessions', 'POST', body, SessionCreateResultSchema);
 			if (requestSignal.aborted) {
 				if (!signal.aborted && value.state === 'created')
 					await request('sessions/' + value.session.id + '/release', 'POST', {
@@ -385,10 +400,21 @@ export function useWorkspaceSessions(props: {
 			}
 			host.value = undefined;
 			trust = {};
+			if (value.state === 'tested') {
+				props.ctx.app.log.report({
+					level: 'info',
+					code: 'WORKSPACE_TEST_SUCCEEDED',
+					params: { name: connection.name, ms: value.durationMs },
+					userVisible: true,
+				});
+				return;
+			}
 			add(value.session);
 			if (tabIds.value.has(value.session.id)) owned.set(value.session.id, undefined);
 		} catch (cause) {
 			if (requestSignal.aborted) return;
+			host.value = undefined;
+			trust = {};
 			if (cause instanceof PluginHttpError && cause.code === 'WORKSPACE_RECONNECT_TARGET_CHANGED') {
 				cancelConnect();
 				report(cause);
@@ -415,9 +441,15 @@ export function useWorkspaceSessions(props: {
 		attempt?.abort();
 	}
 
-	function confirmHost() {
-		if (!host.value || connecting.value) return;
-		trust = acceptHost(trust, host.value);
+	function confirmHost(remember = false) {
+		if (!host.value || connecting.value || !connections.value) return;
+		if (testing.value) {
+			const jump = host.value.jump?.connectionId;
+			if (!jump) rememberTarget = remember;
+			else if (remember) rememberJumpHosts.add(jump);
+			else rememberJumpHosts.delete(jump);
+		}
+		trust = connections.value.acceptHost(trust, host.value);
 		void connect();
 	}
 
@@ -628,6 +660,7 @@ export function useWorkspaceSessions(props: {
 		report,
 		start,
 		add,
+		testing,
 		confirmHost,
 		confirmAttachment,
 		cancelConnect,

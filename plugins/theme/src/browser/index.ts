@@ -2,7 +2,7 @@ import { Palette } from '@lucide/vue';
 import { useStorage, useStyleTag } from '@vueuse/core';
 import type { PluginModuleApi, PluginWindowProps } from 'nexus-terminal/browser';
 import { computed, defineComponent, h } from 'vue';
-import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
+
 import { notices, themeMessages } from './messages.js';
 import ThemeApp from './ThemeApp.vue';
 import { defaultProfiles, modes, readProfiles, type ThemeProfiles } from './theme-preferences.js';
@@ -10,7 +10,6 @@ import { profileStyles, themeTokens } from './theme-styles.js';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
 	context.app.log.registerMessages(notices);
-	attachPluginStylesheet(context, import.meta.url);
 	const profiles = useStorage<ThemeProfiles>('nexus.theme.profiles', defaultProfiles, undefined, {
 		flush: 'sync',
 		writeDefaults: false,

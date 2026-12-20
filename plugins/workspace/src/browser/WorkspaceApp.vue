@@ -22,10 +22,11 @@
 	} from 'vue';
 
 	import { workspaceSessionTabsKey } from './workspace-session-tabs-key';
-	import WorkspaceHome from '../../../../shared/browser/connections/ConnectionDirectory.vue';
-	import WorkspaceHostTrust from '../../../../shared/browser/connections/SshHostTrust.vue';
-	import WorkspaceConnectionDialog from '../../../../shared/browser/connections/CreateSshConnection.vue';
-	import { suspendedSessionRows } from './suspended-session-rows';
+	import WorkspaceHome from './connections/ConnectionDirectory.vue';
+	import WorkspaceHostTrust from './connections/SshHostTrust.vue';
+	import WorkspaceConnectionDialog from './connections/CreateSshConnection.vue';
+	import { useWorkspaceServices } from './workspace-services.js';
+	import { suspendedActions, suspendedSessionRows } from './suspended-session-rows';
 	import WorkspaceSuspendedSessions from './WorkspaceSuspendedSessions.vue';
 	import WorkspaceRetainedOutput from './WorkspaceRetainedOutput.vue';
 	import { useWorkspaceSessions } from './use-workspace-sessions';
@@ -97,6 +98,7 @@
 		report,
 		start,
 		add,
+		testing,
 		confirmHost,
 		confirmAttachment,
 		cancelConnect,
@@ -135,14 +137,14 @@
 	const renameName = ref('');
 	const renaming = ref(false);
 	const historyTarget = ref<SessionInfo>();
-	const markedRows = computed(() => suspendedSessionRows(markedSessions.value));
+	const { network } = useWorkspaceServices();
+	const markedRows = computed(() => suspendedSessionRows(markedSessions.value, network.formatEndpoint));
 	const suspendedRows = computed(() => {
 		const ids = new Set(suspended.value.map(({ id }) => id));
 		return markedRows.value.filter(({ session }) => ids.has(session.id));
 	});
-	const suspendedCloseTitle = computed(() =>
-		t(suspendedClose.value?.terminal === 'lost' ? 'suspendedSession.removeRecord' : 'closeSession'),
-	);
+	const closeActions = computed(() => suspendedClose.value && suspendedActions(suspendedClose.value, false));
+	const suspendedCloseTitle = computed(() => (closeActions.value ? t(closeActions.value.closeLabel) : ''));
 
 	function resumeSuspended(session: SessionInfo) {
 		add(session);
@@ -305,19 +307,26 @@
 		}),
 	);
 
-	const windowTabs = computed(() => [
-		...tabs.value.map((tab, index) => {
-			const { key, tone, busy } = sessionTabStatus(tab, attachment.value[tab.id], suspending.value === tab.id);
-			return {
-				id: tab.id,
-				label: tabLabels.value[index],
-				closable: true,
-				status: { tone, busy, label: t('sessionStatus.' + key) },
-				menu: [suspendAction(tab)],
-			};
-		}),
-		...(active.value === 'home' ? [{ id: 'home', label: t('connection'), closable: tabs.value.length > 0 }] : []),
-	]);
+	const windowTabs = computed(() => {
+		if (!tabs.value.length) return [];
+		return [
+			...tabs.value.map((tab, index) => {
+				const { key, tone, busy } = sessionTabStatus(
+					tab,
+					attachment.value[tab.id],
+					suspending.value === tab.id,
+				);
+				return {
+					id: tab.id,
+					label: tabLabels.value[index],
+					closable: true,
+					status: { tone, busy, label: t('sessionStatus.' + key) },
+					menu: [suspendAction(tab)],
+				};
+			}),
+			...(active.value === 'home' ? [{ id: 'home', label: t('connection'), closable: true }] : []),
+		];
+	});
 	onScopeDispose(
 		props.view.registerTabs({
 			items: windowTabs,
@@ -361,12 +370,16 @@
 			:connecting="!!editing || connecting"
 			:i18n="i18n"
 			@connect="start"
+			@test="start($event, true)"
 			@cancel="cancelConnect"
 			@create="openCreate"
 		>
 			<template #suspended>
 				<section v-if="suspended.length" class="workspace-suspended" :aria-label="t('sessions')">
-					<h3>{{ t('sessions') }}</h3>
+					<div class="workspace-suspended__heading">
+						<h3>{{ t('sessions') }}</h3>
+						<span class="ui-count">{{ i18n.n(suspended.length) }}</span>
+					</div>
 					<WorkspaceSuspendedSessions
 						:rows="suspendedRows"
 						:owned="tabIds"
@@ -382,6 +395,7 @@
 		</WorkspaceHome>
 		<div v-if="sessionsOpened" v-show="active !== 'home'" class="workspace-sessions">
 			<WorkspaceSessionTabs
+				:connections="connections"
 				:tabs="tabs"
 				:active="active"
 				:ctx="ctx"
@@ -404,6 +418,7 @@
 	/>
 	<component v-if="fileWindow" :is="fileWindow.transferCenter" :narrow="compact" />
 	<WorkspaceConnectionDialog
+		v-if="credentials"
 		v-model:open="createOpen"
 		:connections="connections"
 		:credentials="credentials"
@@ -461,7 +476,7 @@
 		:open="!!suspendedClose"
 		:title="suspendedCloseTitle"
 		:description="
-			t(suspendedClose?.terminal === 'lost' ? 'suspendedSession.removeHint' : 'closeSuspendedHint', {
+			t(closeActions?.closeHint ?? 'closeSuspendedHint', {
 				name: suspendedClose?.actionName ?? '',
 			})
 		"
@@ -493,5 +508,12 @@
 			><UiButton tone="danger" @click="answer(true)">{{ t('continue') }}</UiButton></template
 		>
 	</UiDialog>
-	<WorkspaceHostTrust :host="host" :busy="connecting" :i18n="i18n" @confirm="confirmHost" @cancel="cancelConnect" />
+	<WorkspaceHostTrust
+		:testing="testing"
+		:host="host"
+		:busy="connecting"
+		:i18n="i18n"
+		@confirm="confirmHost"
+		@cancel="cancelConnect"
+	/>
 </template>

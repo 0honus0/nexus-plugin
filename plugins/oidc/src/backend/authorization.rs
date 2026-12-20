@@ -185,12 +185,23 @@ impl<C: SyncHttpClient> Service<C> {
             return Err(fail());
         }
         let code = callback.code.filter(|s| !s.is_empty()).ok_or_else(fail)?;
-        let client_secret = match config.auth_method {
-            AuthMethod::None => None,
-            _ => Some(ClientSecret::new(secret(
-                host.crypto().open(&config.encrypted_secret),
-            )?)),
+        let secret = if config.auth_method == AuthMethod::None {
+            None
+        } else {
+            let value = match config.pending_secret.take() {
+                Some(value) => value,
+                None => host
+                    .secret()
+                    .get(CLIENT_SECRET)
+                    .map_err(|_| SECRET)?
+                    .ok_or(SECRET)?,
+            };
+            if value.is_empty() || value.len() > 4096 {
+                return Err(SECRET);
+            }
+            Some(value)
         };
+        let client_secret = secret.clone().map(ClientSecret::new);
         let auth = match config.auth_method {
             AuthMethod::ClientSecretBasic => AuthType::BasicAuth,
             _ => AuthType::RequestBody,
@@ -222,7 +233,7 @@ impl<C: SyncHttpClient> Service<C> {
             return Ok(json!({"status":200,"body":{},"authenticated":true}));
         }
         config.subject = subject;
-        let saved = current.store(host, Some(config))?;
+        let saved = current.store(host, Some(config), secret)?;
         self.pending.clear();
         Ok(saved.status())
     }

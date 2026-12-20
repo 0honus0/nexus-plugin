@@ -1,0 +1,27 @@
+{
+  "name": "@nexus-terminal/ssh-tools",
+  "version": "0.0.1",
+  "type": "module",
+  "displayName": "SSH Tools",
+  "description": "Connect saved SSH profiles, manage remote files and read server status",
+  "peerDependencies": {
+    "nexus-terminal": "~0.0.1"
+  },
+  "nexus": {
+    "kind": "extension",
+    "icon": "wrench",
+    "entry": {
+      "backend": "native/backend.so"
+    },
+    "dependsOn": {
+      "@nexus-terminal/connections": "~0.0.1",
+      "@nexus-terminal/credentials": "~0.0.1"
+    },
+    "i18n": {
+      "zh-CN": {
+        "displayName": "SSH 工具",
+        "description": "连接已保存的 SSH 档案、管理远程文件和读取服务器状态"
+      }
+    }
+  }
+}

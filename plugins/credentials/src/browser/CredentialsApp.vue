@@ -1,24 +1,24 @@
 <script setup lang="ts">
-	import '../../../../shared/browser/styles/catalog.css';
+	import type { CatalogUiApi } from '@nexus-terminal/ui/ui-api';
 	import { ref, computed, onMounted, useId } from 'vue';
 	import { KeyRound, LockKeyhole, Pencil, Plus, Search, Trash2 } from '@lucide/vue';
-	import { UiInput, UiButton, UiCard, UiEmptyState, UiDialog, UiLoadingTiles } from 'nexus-terminal/browser/ui';
+	import { UiInput, UiButton, UiEmptyState, UiDialog, UiLoadingTiles } from 'nexus-terminal/browser/ui';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
-	import { useCatalogFocus } from '../../../../shared/browser/catalog/catalog-focus.js';
-	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
+
 	import { useI18n } from 'vue-i18n';
 	import { messages } from './messages.js';
 	import type { CredentialsClient } from './credentials-client-api.js';
 	import type { Credential } from '../shared/credentials-types';
-	import { credentialLabels } from '../../../../shared/browser/credentials/credential-labels.js';
+	import { credentialLabels } from './credential-labels.js';
 	import CredentialEditor from './CredentialEditor.vue';
-	const props = defineProps<PluginWindowProps & { runtime: CredentialsClient }>();
+	const props = defineProps<PluginWindowProps & { runtime: CredentialsClient; ui: CatalogUiApi }>();
 	const { t, locale } = useI18n({ useScope: 'local', messages });
 	const { items, loaded, pending: requests } = props.runtime;
 	const labels = computed(() => credentialLabels(items.value));
 	const deleteDetailsId = useId();
 	const deleteHintId = useId();
-	const { retry, rememberOpener, onDialogCloseFocus } = useCatalogFocus(props.view.signal);
+	const UiCard = props.ui.getUiCard();
+	const { retry, rememberOpener, onDialogCloseFocus } = props.ui.useCatalogFocus(props.view.signal);
 	const loading = computed(() => requests.value > 0);
 	const dateFormatter = computed(
 		() => new Intl.DateTimeFormat(locale.value, { year: 'numeric', month: '2-digit', day: '2-digit' }),
@@ -67,9 +67,7 @@
 	async function load() {
 		if (loaded.value) return;
 		const { signal } = props.view;
-		return readWithRetry(props.context.app.log, signal, 'CREDENTIALS_CATALOG_UNAVAILABLE', () =>
-			props.runtime.refresh(signal),
-		);
+		return props.runtime.reload(signal);
 	}
 
 	onMounted(() => void load());
@@ -147,13 +145,23 @@
 				:key="item.id"
 				class="credentials-card plugin-catalog__card"
 				:data-type="item.type"
-				:description="t(item.type + 'Type')"
 				:title="label"
 				:action-label="t('edit') + ' · ' + label + ' · ' + item.username + ' · ' + t(item.type + 'Type')"
 				:icon="item.type === 'password' ? LockKeyhole : KeyRound"
 				tone="primary"
 				@select="edit(item)"
 			>
+				<template #title-end>
+					<span class="credentials-card__badge">{{ t('tile.' + item.type) }}</span>
+				</template>
+				<template #description>
+					<span class="credentials-card__subtitle">
+						<span class="credentials-card__username" :title="item.username">{{ item.username }}</span>
+						<span v-if="(item.updatedAt || item.createdAt) > 0" class="credentials-card__updated">
+							· {{ dateFormatter.format(item.updatedAt || item.createdAt) }}
+						</span>
+					</span>
+				</template>
 				<template #actions>
 					<UiButton
 						appearance="subtle"
@@ -176,20 +184,6 @@
 					>
 						<Trash2 :size="15" aria-hidden="true" />
 					</UiButton>
-				</template>
-				<template #footer>
-					<dl class="credentials-card__meta">
-						<div>
-							<dt>{{ t('username') }}:</dt>
-							<dd class="credentials-card__username" :title="item.username">{{ item.username }}</dd>
-						</div>
-						<div v-if="(item.updatedAt || item.createdAt) > 0">
-							<dt>{{ t('updatedAt') }}:</dt>
-							<dd class="credentials-card__updated">
-								{{ dateFormatter.format(item.updatedAt || item.createdAt) }}
-							</dd>
-						</div>
-					</dl>
 				</template>
 			</UiCard>
 			<UiLoadingTiles v-if="!loaded && loading" class="plugin-catalog__empty" :label="t('loadingCredentials')" />

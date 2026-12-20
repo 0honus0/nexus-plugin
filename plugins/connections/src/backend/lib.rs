@@ -1,10 +1,10 @@
-//! Nexus connection profiles, credential reservations and transport ownership.
-mod dial;
+//! Nexus connection profiles, credential reservations and saved trust.
 mod model;
+mod route;
 mod storage;
 
 use model::valid_id;
-use nexus_document::streams;
+use nexus_document_client::streams;
 use nexus_plugin::{export_plugin, Host, Problem, Request, INVALID, NOT_FOUND};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -15,7 +15,6 @@ export_plugin!(
     &[
         "http.handle",
         "rpc.handle",
-        "request.resume",
         "stream.handle",
         "plugin.tick",
         "plugin.stop"
@@ -26,7 +25,7 @@ export_plugin!(
 
 fn reset() -> bool {
     storage::reset_sync();
-    streams::reset() && dial::idle()
+    streams::reset()
 }
 
 const BAD: Problem = Problem(400, "CONNECTIONS_INVALID_REQUEST");
@@ -34,7 +33,6 @@ const MISSING: Problem = Problem(404, "CONNECTIONS_NOT_FOUND");
 const PENDING: Problem = Problem(503, "CONNECTIONS_SAVE_PENDING");
 const FAILED: Problem = Problem(500, "CONNECTIONS_OPERATION_FAILED");
 const CREDENTIALS: &str = "@nexus-terminal/credentials";
-const SSH: &str = "@nexus-terminal/ssh";
 
 fn call(host: &dyn Host, plugin: &str, method: &str, input: Value) -> (u16, Value) {
     host.rpc()
@@ -57,11 +55,7 @@ fn dispatch(host: &dyn Host, event: &str, input: Value) -> Result<Value, Problem
             storage::tick(host)?;
             Ok(json!({}))
         }
-        "plugin.stop" => {
-            dial::stop(host)?;
-            reset().then(|| json!({})).ok_or(FAILED)
-        }
-        "request.resume" => dial::resume(host, input),
+        "plugin.stop" => reset().then(|| json!({})).ok_or(FAILED),
         "http.handle" => http(host, serde_json::from_value(input).map_err(|_| INVALID)?),
         "rpc.handle" => {
             let req: Rpc = serde_json::from_value(input).map_err(|_| INVALID)?;
@@ -105,7 +99,6 @@ fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
             db.publish(host);
             return streams::reply(host, &db.catalog).map_err(|e| Problem(e.0, FAILED.1));
         }
-        ("POST", "/connections/test") => return db.test_connection(host, req.body),
         ("POST", "/connections") => db.save(host, None, req.body),
         ("DELETE", path) if path.starts_with("/tags/") => {
             let id = &path["/tags/".len()..];
@@ -132,21 +125,22 @@ fn http(host: &dyn Host, req: Request) -> Result<Value, Problem> {
 }
 
 fn rpc(host: &dyn Host, method: &str, input: Value) -> Result<Value, Problem> {
-    if !matches!(method, "get" | "dial") {
+    if !matches!(method, "get" | "ssh.route" | "ssh.trust") {
         return Err(NOT_FOUND);
     }
     let id = input["id"].as_str().filter(|id| valid_id(id)).ok_or(BAD)?;
-    if method == "get" && input.as_object().is_none_or(|fields| fields.len() != 1) {
+    if method != "ssh.trust" && input.as_object().is_none_or(|fields| fields.len() != 1) {
         return Err(BAD);
     }
     let mut db = Database::load(host)?;
     db.ensure_ready(host, (method == "get").then_some(id))?;
     let i = db.find(id)?;
-    if method == "dial" {
-        return db.dial_saved(host, i, input);
+    if method == "ssh.route" {
+        return db.route(i).map(|value| reply((200, value)));
     }
-    // The native desktop consumer only needs a version and the
-    // selected endpoint. SSH has its own dial operation.
+    if method == "ssh.trust" {
+        return db.trust(host, i, input).map(|()| reply((200, json!({}))));
+    }
     let saved = &db.catalog.connections[i];
     let p = &saved.profile;
     let mut result = json!({"id":id,"type":p.kind,"revision":saved.updated_at});

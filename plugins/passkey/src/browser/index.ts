@@ -1,5 +1,5 @@
-import { localized } from '../../../../shared/browser/i18n/messages.js';
-import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
+import { localized } from './locale.js';
+
 import { Fingerprint } from '@lucide/vue';
 import type { PluginModuleApi } from 'nexus-terminal/browser';
 import { defineAsyncComponent } from 'vue';
@@ -7,7 +7,6 @@ import { messages, notices } from './messages.js';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
 	context.app.log.registerMessages(notices);
-	attachPluginStylesheet(context, import.meta.url);
 
 	const preload = () => import('./PasskeyApp.vue');
 

@@ -1,0 +1,22 @@
+{
+  "name": "@nexus-terminal/ui",
+  "version": "0.0.1",
+  "type": "module",
+  "displayName": "Shared UI",
+  "description": "Shared cards, tabs, comboboxes, catalog styles, keyboard focus and input scaling for browser plugins",
+  "peerDependencies": {
+    "nexus-terminal": "~0.0.1"
+  },
+  "nexus": {
+    "kind": "extension",
+    "entry": {
+      "frontend": "dist/browser/index.js"
+    },
+    "i18n": {
+      "zh-CN": {
+        "displayName": "公共界面",
+        "description": "提供卡片、页签、组合框、列表样式、键盘焦点管理和输入缩放"
+      }
+    }
+  }
+}

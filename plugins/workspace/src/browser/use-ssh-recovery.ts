@@ -3,12 +3,9 @@ import { PluginHttpError, type PluginContextApi } from 'nexus-terminal/browser';
 import { SessionReconnectResultSchema } from '../shared/workspace-types';
 import type { SessionTransport } from './use-session-transport';
 import { WorkspaceClient } from './workspace-client';
-import { describeWorkspaceError } from '../../../../shared/browser/workspace/workspace-error.js';
-import {
-	acceptHost,
-	type HostTrust,
-	type HostConfirmation,
-} from '../../../../shared/browser/connections/ssh-host-trust.js';
+import { terminalErrorCode } from './workspace-error.js';
+import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
+import type { HostTrust, HostConfirmation } from '@nexus-terminal/connections/ssh-host-trust';
 
 const retryDelays = [2000, 4000, 8000];
 
@@ -109,7 +106,7 @@ export function useSshRecovery(
 			// A fresh WebSocket snapshot confirms which shell actually owns the tab.
 		} catch (cause) {
 			if (pending !== attempt || !active()) return;
-			const code = String(describeWorkspaceError(cause, 'reconnect', 'WORKSPACE_OPERATION_FAILED').code);
+			const code = terminalErrorCode(cause);
 			failure.value = code;
 			phase.value = 'failed';
 			if (manual || !retryable(cause)) stopped.value = true;
@@ -133,10 +130,10 @@ export function useSshRecovery(
 		phase.value = 'failed';
 	}
 
-	function confirm() {
+	function confirm(connections: ConnectionsClientApi | undefined) {
 		const confirmation = host.value;
-		if (!confirmation || !active()) return;
-		trust = acceptHost(trust, confirmation);
+		if (!confirmation || !active() || !connections) return;
+		trust = connections.acceptHost(trust, confirmation);
 		host.value = undefined;
 		retry();
 	}

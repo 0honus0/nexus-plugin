@@ -23,9 +23,9 @@ export const presentationProfiles = {
 		primary: 'terminal',
 		direction: 'right',
 		positions: {
-			status: { reference: 'terminal', direction: 'left', width: 0.3 },
-			commands: { reference: 'status', direction: 'below', height: 0.5 },
-			files: { reference: 'terminal', direction: 'below', height: 0.4 },
+			status: { reference: 'terminal', direction: 'left', width: 0.27 },
+			commands: { reference: 'status', direction: 'below', height: 0.48 },
+			files: { reference: 'terminal', direction: 'below', height: 0.36 },
 		},
 		tools: {
 			themes: { presentation: 'sheet', defaultOpen: false },

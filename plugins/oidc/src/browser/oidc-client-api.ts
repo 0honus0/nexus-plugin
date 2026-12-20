@@ -6,7 +6,7 @@ import {
 	type PluginWindowApi,
 } from 'nexus-terminal/browser';
 import { z } from 'zod';
-import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
+import { raceSignal } from 'race-signal';
 import {
 	EmptySchema,
 	OidcAuthorizationSchema,
@@ -56,7 +56,7 @@ export async function withOidcDeadline<T>(
 	const timer = setTimeout(() => deadline.abort(new OidcFailure('OIDC_REQUEST_TIMEOUT')), 30_000);
 	try {
 		active.throwIfAborted();
-		const result = await waitForSharedRead(operation(active), active);
+		const result = await raceSignal(operation(active), active);
 		active.throwIfAborted();
 		return result;
 	} catch (cause) {

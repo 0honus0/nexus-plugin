@@ -47,7 +47,11 @@ function setup(t) {
 		updatedAt: 123,
 	};
 	const catalog = ref({ connections: [item] });
-	state.connections.value = { catalog };
+	state.connections.value = {
+		catalog,
+
+		acceptHost: (_, host) => ({ hostKeyFingerprint: host.fingerprint }),
+	};
 
 	const change = () => {
 		catalog.value = { connections: [{ ...item, host: 'beta', updatedAt: 456 }] };

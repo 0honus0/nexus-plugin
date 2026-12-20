@@ -1,10 +1,11 @@
-import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
+import { fileManagerServicesKey, type FileManagerServices } from './file-manager-services.js';
+
 import type { FileManagerFile, FileManagerOpenFile } from './file-document-types.js';
 import type { FileManagerApi } from './file-manager-api.js';
 import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 import { FolderOpen } from '@lucide/vue';
-import { defineComponent, h, onScopeDispose, reactive, shallowRef, watch } from 'vue';
+import { defineComponent, h, nextTick, onScopeDispose, provide, reactive, shallowRef, watch } from 'vue';
 
 import type { PluginModuleApi, PluginScopeApi, PluginWindowApi, PluginWindowProps } from 'nexus-terminal/browser';
 import FileManagerApp from './FileManagerApp.vue';
@@ -19,7 +20,6 @@ import { FilePreferences } from './file-preferences.js';
 import { useFileManagerI18n, registerFileNotices } from './file-manager-i18n.js';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
-	attachPluginStylesheet(context, import.meta.url);
 	registerFileNotices(context);
 
 	const editorPreferences = new EditorPreferences();
@@ -58,6 +58,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 
 	const preferences = new FilePreferences(context);
 	const resume = new FileManagerResume(context);
+	const services = shallowRef<FileManagerServices>();
 	const connections = shallowRef<ConnectionsClientApi>();
 	const credentials = shallowRef<CredentialsClientApi>();
 	context.use(
@@ -89,6 +90,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 				openFile,
 				connections,
 				resume,
+				services,
 			);
 			const removePluginCleanup = context.onDispose(dispose);
 			const removeViewCleanup = view.onDispose(dispose);
@@ -104,12 +106,12 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			return window;
 		},
 	} satisfies FileManagerApi;
-	context.provide('files', api);
 
 	const component = defineComponent({
 		props: ['context', 'view'],
 
 		setup(props: PluginWindowProps) {
+			provide(fileManagerServicesKey, services);
 			const { view } = props;
 			const batch = pending.shift();
 			if (!batch) {
@@ -117,14 +119,16 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 				const files = api.bindWindow(view, view);
 
 				return () =>
-					h(FileManagerApp, {
-						context,
-						view,
-						i18n,
-						connections: connections.value,
-						credentials: credentials.value,
-						files,
-					});
+					services.value
+						? h(FileManagerApp, {
+								context,
+								view,
+								i18n,
+								connections: connections.value,
+								credentials: credentials.value,
+								files,
+							})
+						: null;
 			}
 
 			const tabs = shallowRef(batch.documents);
@@ -160,23 +164,25 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			}
 
 			return () =>
-				h(FilePreviewWindow, {
-					tabs: tabs.value,
-					view,
-					log: context.app.log,
-					active: active.value,
-					editorPreferences,
+				services.value
+					? h(FilePreviewWindow, {
+							tabs: tabs.value,
+							view,
+							log: context.app.log,
+							active: active.value,
+							editorPreferences,
 
-					'onUpdate:active': (id) => {
-						active.value = id;
-					},
+							'onUpdate:active': (id) => {
+								active.value = id;
+							},
 
-					onClose: close,
+							onClose: close,
 
-					onOpen: (file: FileManagerFile) => {
-						add(reactive(new PreviewDocument(file, previewFormat(file.name))));
-					},
-				});
+							onOpen: (file: FileManagerFile) => {
+								add(reactive(new PreviewDocument(file, previewFormat(file.name))));
+							},
+						})
+					: null;
 		},
 	});
 
@@ -195,5 +201,18 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			},
 		],
 	});
-	context.self.readiness.set({ state: 'ready' });
+	context.use({ ui: ['@nexus-terminal/ui', 'catalog'], network: ['@nexus-terminal/utils', 'network'] }, (scope) => {
+		scope.signal.throwIfAborted();
+		scope.signal.addEventListener(
+			'abort',
+			() => {
+				services.value = undefined;
+			},
+			{ once: true },
+		);
+		scope.onDispose(() => nextTick());
+		services.value = scope.plugin;
+		scope.provide('files', api);
+		context.self.readiness.set({ state: 'ready' });
+	});
 };

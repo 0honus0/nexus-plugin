@@ -1,6 +1,6 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use sessions::{ok, string, State, Terminal, SSH, TOOLS};
+use sessions::{ok, string, State, Terminal, TOOLS};
 use std::cell::{Cell, RefCell};
 use std::ffi::CStr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,6 +39,9 @@ impl Host for Local {
         ))
     }
     fn invoke(&self, method: &CStr, input: Value) -> Reply {
+        if method == c"plugin.call" && input["pluginId"] == "@nexus-terminal/document" {
+            return nexus_document_client::test_rpc(input);
+        }
         match method.to_bytes() {
             b"request.cancelled" => return Ok(json!({"cancelled":self.cancelled.get()})),
             b"state.publish" => {
@@ -51,23 +54,23 @@ impl Host for Local {
         }
         let body = &input["input"];
         let response = match (string(&input["pluginId"]), string(&input["method"])) {
-            (SSH, "shell.poll" | "shell.input" | "shell.resize") if self.cancelled.get() => {
+            (TOOLS, "shell.poll" | "shell.input" | "shell.resize") if self.cancelled.get() => {
                 return Err(FAILED)
             }
-            (SSH, "shell.input" | "shell.resize") if self.disconnected.get() => {
+            (TOOLS, "shell.input" | "shell.resize") if self.disconnected.get() => {
                 return Ok(json!({"status":502}))
             }
-            (SSH, "shell.poll") => {
+            (TOOLS, "shell.poll") => {
                 json!({"data":STANDARD.encode(self.output.take()),"done":self.disconnected.get()})
             }
-            (SSH, "shell.input") => {
+            (TOOLS, "shell.input") => {
                 let data = STANDARD.decode(string(&body["data"])).unwrap();
                 self.input
                     .borrow_mut()
                     .push_str(std::str::from_utf8(&data).unwrap());
                 json!({})
             }
-            (SSH, "shell.resize") => {
+            (TOOLS, "shell.resize") => {
                 self.resizes.borrow_mut().push(body.clone());
                 if self.cancel_after_resize.get() {
                     self.cancelled.set(true);
@@ -77,28 +80,28 @@ impl Host for Local {
                 }
                 json!({})
             }
-            (SSH, "ssh.close") => {
+            (TOOLS, "session.close") => {
                 self.closed.set(self.closed.get() + 1);
                 if self.fail_close.replace(false) {
                     return Err(FAILED);
                 }
                 json!({})
             }
-            (SSH, "ssh.state") => {
+            (TOOLS, "session.state") => {
                 json!({"latencyMs":12,"state":if self.disconnected.get() {"closed"} else {"connected"}})
             }
             (TOOLS, "status.close") => {
-                assert_eq!(body["handle"], HANDLE);
+                assert_eq!(body["sessionId"], HANDLE);
                 self.status_closed.set(self.status_closed.get() + 1);
                 json!({})
             }
-            (TOOLS, "status.poll") => {
+            (TOOLS, "status.read") => {
                 if self.pending.replace(false) {
                     return Ok(json!({"status":202}));
                 }
-                json!({"timestamp":123,"cpuPercent":23,"handle":HANDLE})
+                json!({"timestamp":123,"cpuPercent":23,"sessionId":HANDLE})
             }
-            (TOOLS, "sftp.stat") => json!({"kind":"directory"}),
+            (TOOLS, "file.stat") => json!({"kind":"directory"}),
             _ => panic!("unknown RPC: {input:?}"),
         };
         Ok(ok(response))
@@ -108,15 +111,26 @@ impl Host for Local {
 // Model the host RPC outside the workspace call. Local::invoke deliberately
 // rejects any synchronous connections or credentials lookup.
 fn complete(host: &Local, plan: Value) -> Value {
-    assert_eq!(plan["rpc"]["pluginId"], "@nexus-terminal/connections");
-    assert_eq!(plan["rpc"]["method"], "dial");
+    assert_eq!(plan["rpc"]["pluginId"], "@nexus-terminal/ssh-tools");
+    assert_eq!(
+        plan["rpc"]["method"],
+        if plan["state"]["kind"] == "test" {
+            "connection.test"
+        } else {
+            "session.open"
+        }
+    );
     assert_eq!(
         plan["discard"],
-        json!({"pluginId":SSH,"method":"ssh.close"})
+        json!({"pluginId":TOOLS,"method":"session.close"})
     );
     let input = &plan["rpc"]["input"];
-    assert_eq!(input["id"], CONNECTION);
-    assert_eq!(input["terminal"]["term"], "xterm-256color");
+    assert_eq!(input["connectionId"], CONNECTION);
+    if plan["state"]["kind"] == "test" {
+        assert!(input.get("terminal").is_none());
+    } else {
+        assert_eq!(input["terminal"]["term"], "xterm-256color");
+    }
     if plan["state"]["kind"] == "create" {
         assert_eq!(
             input["terminal"],
@@ -126,16 +140,18 @@ fn complete(host: &Local, plan: Value) -> Value {
     let expected = &input["expectedOrigin"];
     let binding = format!("{:064x}", host.revision.get());
     let reply = if input["hostKeyFingerprint"] != PIN && expected["fingerprint"] != PIN {
-        json!({"status":409,"body":{"source":"connections","stage":"target","reason":"hostKey","code":"CONNECTIONS_TARGET_HOST_KEY_CONFIRM","fingerprint":PIN,"private":HANDLE}})
+        json!({"status":200,"body":{"kind":"confirmation","source":"connections","stage":"target","reason":"hostKey","code":"CONNECTIONS_TARGET_HOST_KEY_CONFIRM","fingerprint":PIN,"private":HANDLE}})
     } else if host.changed.get() {
         json!({"status":409,"body":{"source":"connections","stage":"target","reason":"failure","code":"CONNECTIONS_TARGET_CHANGED"}})
     } else if expected["manual"] == false && expected["binding"] != binding {
         json!({"status":409,"body":{"source":"connections","stage":"target","reason":"failure","code":"CONNECTIONS_CREDENTIAL_CHANGED"}})
+    } else if plan["state"]["kind"] == "test" {
+        ok(json!({"kind":"tested","connectionId":CONNECTION}))
     } else {
         host.disconnected.set(false);
         ok(
             json!({"shell":"fixture-shell","connectionId":CONNECTION,"name":"fixture","routeIdentity":ROUTE,
-          "handle":HANDLE,"origin":{"binding":binding,"fingerprint":PIN,"host":"fixture","port":22,"extra":HANDLE}}),
+          "sessionId":HANDLE,"origin":{"binding":binding,"fingerprint":PIN,"host":"fixture","port":22,"extra":HANDLE}}),
         )
     };
     json!({"state":plan["state"],"reply":reply})
@@ -841,7 +857,7 @@ fn reconnect_reconciles_the_latest_resize_before_handoff() {
     r.resume(&host, complete(&host, plan)).unwrap();
     assert_eq!(
         host.resizes.take(),
-        vec![json!({"handle":HANDLE,"shell":"fixture-shell","cols":130,"rows":48})]
+        vec![json!({"sessionId":HANDLE,"shell":"fixture-shell","cols":130,"rows":48})]
     );
     let snapshot = frame(&poll(&mut r, &host, "ws"));
     assert_eq!(snapshot["cols"], 130);
@@ -1090,4 +1106,39 @@ fn cross_device_checkpoint_replays_only_contiguous_output_from_the_attached_owne
         1000
     );
     assert!(host.input.borrow().is_empty());
+}
+
+#[test]
+fn ssh_test_uses_only_a_saved_connection_and_closes_the_handle() {
+    let mut registry = Registry::default();
+    let host = Local::default();
+    for invalid in [
+        json!({"connectionId":CONNECTION,"password":"unused"}),
+        json!({"connectionId":CONNECTION,"rememberTarget":true}),
+        json!({"connectionId":CONNECTION,"rememberJumpHosts":[CONNECTION]}),
+        json!({"connectionId":CONNECTION,"terminal":{}}),
+    ] {
+        assert_eq!(
+            request(&mut registry, &host, "POST", "/sessions/test", invalid),
+            Err(INVALID)
+        );
+    }
+    let body = json!({"connectionId":CONNECTION,"hostKeyFingerprint":PIN,"expectedUpdatedAt":19});
+    for cancel in [false, true] {
+        let plan = begin(&mut registry, &host, "/sessions/test", body.clone());
+        assert_eq!(plan["rpc"]["input"]["rememberTarget"], false);
+        assert_eq!(plan["rpc"]["input"]["expectedUpdatedAt"], 19);
+        let reply = complete(&host, plan);
+        host.cancelled.set(cancel);
+        let outcome = registry.resume(&host, reply);
+        if cancel {
+            assert!(outcome.is_err())
+        } else {
+            let value = outcome.unwrap();
+            assert_eq!(value["body"]["result"]["state"], "tested");
+            assert!(!value.to_string().contains(HANDLE));
+        }
+        assert!(registry.items.is_empty());
+    }
+    assert_eq!(host.closed.get(), 0);
 }

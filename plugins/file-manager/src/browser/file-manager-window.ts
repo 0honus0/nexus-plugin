@@ -9,12 +9,12 @@ import {
 	shallowReactive,
 	watch,
 	type PropType,
+	type ShallowRef,
 	type Ref,
 } from 'vue';
 import type { PluginContextApi, PluginWindowApi } from 'nexus-terminal/browser';
-import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
-import type { HostConfirmation } from '../../../../shared/browser/connections/connection-view-types.js';
-import { waitForSharedRead } from '../../../../shared/browser/async/wait-for-shared-read.mjs';
+import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
+import { raceSignal } from 'race-signal';
 
 import { z } from 'zod';
 import { useFileManagerI18n } from './file-manager-i18n.js';
@@ -39,12 +39,15 @@ import { WorkspaceFilesState, workspaceFilesStateKey } from './files/workspace-f
 import { WorkspacePreviewFile } from './files/workspace-preview-file.js';
 import { WorkspaceTransfers, workspaceTransfersKey } from './transfers/workspace-transfers.js';
 import { filePreferencesKey, type FilePreferences } from './file-preferences.js';
-import { acceptHost, type HostTrust } from '../../../../shared/browser/connections/ssh-host-trust.js';
+import type { HostConfirmation, HostTrust } from '@nexus-terminal/connections/ssh-host-trust';
+import { fileManagerServicesKey, type FileManagerServices } from './file-manager-services.js';
 import type { FileManagerResume } from './file-manager-resume.js';
 
 const FileManagerPanel = defineAsyncComponent(() => import('./FileManagerPanel.vue'));
 
 const TransferCenter = defineAsyncComponent(() => import('./transfers/TransferCenter.vue'));
+
+export type HostIdentity = HostConfirmation & { address?: Pick<Connection, 'host' | 'port'> };
 
 interface FileWindowSession {
 	readonly controller: AbortController;
@@ -58,7 +61,7 @@ interface FileWindowSession {
 	panelBusy: boolean;
 	state: 'opening' | 'confirm-host' | 'connected' | 'disconnected';
 	trust: HostTrust;
-	host?: HostConfirmation;
+	host?: HostIdentity;
 	connectionHost?: string;
 	session?: FileSessionInfo;
 	attachmentId?: string;
@@ -91,6 +94,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		private readonly openPreview: FileManagerOpenFile,
 		private readonly connections: Readonly<Ref<ConnectionsClientApi | undefined>>,
 		resume: FileManagerResume,
+		services: Readonly<ShallowRef<FileManagerServices | undefined>>,
 	) {
 		this.#signal = AbortSignal.any([context.signal, view.signal, ownerSignal, this.#lifetime.signal]);
 		this.#signal.throwIfAborted();
@@ -137,18 +141,21 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			defineComponent<FileManagerPanelProps, FileManagerPanelEvents>(
 				(props, { emit }) => {
 					const i18n = useFileManagerI18n();
+					provide(fileManagerServicesKey, services);
 
 					provide(filePreferencesKey, preferences);
 					provide(workspaceFilesStateKey, window.#files);
 					provide(workspaceTransfersKey, window.#transfers);
 					return () =>
-						h(FileManagerPanel, {
-							...props,
-							window,
-							i18n,
+						services.value
+							? h(FileManagerPanel, {
+									...props,
+									window,
+									i18n,
 
-							onScale: (value: number) => emit('scale', value),
-						});
+									onScale: (value: number) => emit('scale', value),
+								})
+							: null;
 				},
 				{
 					inheritAttrs: false,
@@ -168,8 +175,12 @@ export class FileManagerWindow implements FileManagerWindowApi {
 			defineComponent<FileTransferCenterProps>(
 				(props) => {
 					const i18n = useFileManagerI18n();
+					provide(fileManagerServicesKey, services);
 
-					return () => h(TransferCenter, { transfers: window.#transfers, i18n, narrow: props.narrow });
+					return () =>
+						services.value
+							? h(TransferCenter, { transfers: window.#transfers, i18n, narrow: props.narrow })
+							: null;
 				},
 				{
 					inheritAttrs: false,
@@ -256,8 +267,8 @@ export class FileManagerWindow implements FileManagerWindowApi {
 
 	confirm(id: string): void {
 		const entry = this.#entries.get(id);
-		if (!entry?.host || entry.opening) return;
-		entry.trust = acceptHost(entry.trust, entry.host);
+		if (!entry?.host || entry.opening || !this.connections.value) return;
+		entry.trust = this.connections.value.acceptHost(entry.trust, entry.host);
 		this.#open(id, entry);
 	}
 
@@ -334,7 +345,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 		);
 		try {
 			if (!candidates.length) return;
-			const live = await waitForSharedRead(readSessions(), signal);
+			const live = await raceSignal(readSessions(), signal);
 			const { foreground, online } = this.context.app.lifecycle.state.value;
 			if (signal.aborted || !foreground || !online) return;
 			let refresh = false;

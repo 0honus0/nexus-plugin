@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { ErrorDetailSchema } from '../../../../shared/browser/workspace/workspace-diagnostic-types.js';
-import { HostConfirmationSchema } from '../../../../shared/browser/connections/ssh-host-trust.js';
+import { ErrorDetailSchema } from './diagnostic-types.js';
+import { HostConfirmationSchema } from '@nexus-terminal/connections/ssh-host-trust';
 import { FileSessionIdentitySchema } from './file-session-types.js';
 
 export const TransferKindSchema = z.enum(['upload', 'download', 'copy', 'move', 'compress', 'extract']);
@@ -100,4 +100,4 @@ export const isUncertainTransferError = (code: string | number) =>
 	code === 'WORKSPACE_TRANSFER_UNKNOWN' ||
 	code === 'OPERATION_OUTCOME_UNKNOWN' ||
 	code === 'WORKSPACE_TRANSFER_ROLLBACK_FAILED' ||
-	code === 'REMOTE_TOOLS_TRANSFER_CLEANUP';
+	code === 'SSH_TOOLS_TRANSFER_CLEANUP';

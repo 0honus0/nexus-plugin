@@ -4,7 +4,7 @@
 	import { useI18n } from 'vue-i18n';
 	import { UiActionCard } from 'nexus-terminal/browser/ui';
 	import type { PluginApplicationTileProps } from 'nexus-terminal/browser';
-	import { readWithRetry } from '../../../../shared/browser/async/read-with-retry.mjs';
+
 	import { ConnectionTypeSchema } from '../shared/connection-types';
 	import type { ConnectionsClient } from './connections-client-api.js';
 	import { messages } from './messages.js';
@@ -49,9 +49,7 @@
 	onMounted(() => {
 		if (loaded.value) return;
 		const { signal } = props.view;
-		void readWithRetry(props.context.app.log, signal, 'CONNECTIONS_CATALOG_UNAVAILABLE', () =>
-			props.runtime.refresh(signal),
-		);
+		void props.runtime.reload(signal);
 	});
 </script>
 
@@ -208,12 +206,12 @@
 	}
 
 	.connections-tile {
-		--_cover-edge: #adc6e8;
-		--_ring-surface: #e8f2ff;
-		--_ring-track: #b4ccec;
-		--_ssh: #8152c9;
-		--_rdp: #216dcb;
-		--_vnc: #087f76;
+		--_cover-edge: light-dark(#adc6e8, #446597);
+		--_ring-surface: light-dark(#e8f2ff, #20385a);
+		--_ring-track: light-dark(#b4ccec, #415f89);
+		--_ssh: light-dark(#8152c9, #c49aff);
+		--_rdp: light-dark(#216dcb, #76baff);
+		--_vnc: light-dark(#087f76, #57d8c7);
 		--ui-action-card-background: linear-gradient(
 			150deg,
 			light-dark(#eff7ff, #1d304e),
@@ -251,15 +249,6 @@
 		);
 		--_ink: light-dark(#273444, #ecf2f9);
 		--_muted: light-dark(#5c6b7c, #b2c3d8);
-	}
-
-	:where([data-ui-mode='dark']:not([data-ui-theme-mode='light']), [data-ui-theme-mode='dark']) .connections-tile {
-		--_cover-edge: #446597;
-		--_ring-surface: #20385a;
-		--_ring-track: #415f89;
-		--_ssh: #c49aff;
-		--_rdp: #76baff;
-		--_vnc: #57d8c7;
 	}
 
 	.connections-tile :deep([data-ui-part='action-card-content']) {

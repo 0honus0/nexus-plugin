@@ -156,7 +156,7 @@ try {
 	}
 
 	const edit = page.getByRole('dialog', { name: 'Edit connection' });
-	const picker = page.getByRole('dialog', { name: 'Choose a credential' });
+	const credentialSelect = edit.getByRole('combobox', { name: 'Credential', exact: true });
 
 	async function verifyBackgroundMotion() {
 		const frame = page.frameLocator('.workspace-terminal-frame .workspace-background-frame').locator('body');
@@ -203,7 +203,31 @@ try {
 			animation: true,
 			preset: 'preset:neonCubes',
 		});
-		await open('Remote Terminal');
+		await page.goto('/');
+		await applicationButton(page, 'Remote Terminal').click();
+		const testButton = page.getByRole('button', { name: /^Test connection · Local Fixture ·/u });
+		const fixtureCard = page.locator('[data-ui="card"]').filter({ has: testButton });
+		const connect = fixtureCard.locator('[data-ui-part="card-title-end"]');
+		await expect(connect).toBeVisible();
+		await expect(testButton).toHaveAttribute('data-appearance', 'ghost');
+		const testBounds = await testButton.boundingBox();
+		const connectBounds = await connect.boundingBox();
+		assert.ok(testBounds.x + testBounds.width < connectBounds.x);
+		await testButton.click();
+		await expect(page.locator('.fingerprint-rows code')).toHaveAttribute('aria-label', fixture.fingerprint);
+		await expect(page.getByRole('button', { name: 'Always trust' })).toBeVisible();
+		const tested = page.waitForResponse(
+			(r) => r.url().endsWith('/sessions/test') && r.request().method() === 'POST',
+		);
+		await page.getByRole('button', { name: 'Trust once' }).click();
+		assert.equal((await (await tested).json()).result.state, 'tested');
+		await expect(testButton).toBeEnabled();
+		const notice = page.locator('.ui-toast__message').filter({ hasText: 'SSH test passed for Local Fixture' });
+		await expect(notice).toBeVisible();
+		await page.keyboard.press('Escape');
+		await expect(notice).toHaveCount(0);
+		assert.equal((await request(plugin('workspace') + '/sessions')).items.length, 0);
+		await connect.click();
 		await expect(page.locator('.fingerprint-rows code')).toHaveAttribute('aria-label', fixture.fingerprint);
 		await page.getByRole('button', { name: 'Trust and connect' }).click();
 		await expect(page.locator('.xterm-rows')).toContainText('fixture$');
@@ -290,10 +314,10 @@ try {
 		await page.getByText('Without key', { exact: true }).filter({ visible: true }).click();
 		await expect(edit).toBeVisible();
 		await expect(page.locator('.application-window:visible')).toHaveCount(1);
-		await edit.getByRole('button', { name: 'Find or create a credential' }).click();
-		await expect(picker).toBeVisible();
-		await picker.getByRole('button', { name: 'Cancel', exact: true }).click();
-		await expect(picker).toHaveCount(0);
+		await credentialSelect.click();
+		await expect(page.getByRole('listbox')).toBeVisible();
+		await page.keyboard.press('Escape');
+		await expect(page.getByRole('listbox')).toHaveCount(0);
 		await expect(edit.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Without key');
 		await edit.getByRole('button', { name: 'Cancel', exact: true }).click();
 		await expect(edit).toHaveCount(0);
@@ -351,8 +375,8 @@ try {
 		await expect(edit).toHaveCount(0);
 		await expect(page.locator('.file-manager-app')).toBeVisible();
 		await page.getByText('Without key', { exact: true }).first().click();
-		await edit.getByRole('button', { name: 'Find or create a credential' }).click();
-		await picker.getByRole('button', { name: /Fixture/ }).click();
+		await credentialSelect.click();
+		await page.getByRole('option', { name: /Fixture/ }).click();
 		await edit.getByRole('button', { name: 'Save', exact: true }).click();
 		await expect(edit).toHaveCount(0);
 		const trust = page.getByRole('button', { name: 'Trust and connect', exact: true });
@@ -365,6 +389,26 @@ try {
 		await expect(readme).toBeVisible();
 		await expect(page.locator('.application-window:visible')).toHaveCount(1);
 		console.log('Credential selection, save and automatic SFTP continuation verified');
+		const pathInput = page.getByRole('combobox', { name: 'Remote path' });
+		const current = await pathInput.inputValue();
+		assert.ok(current);
+		await pathInput.click();
+		const entry = page.getByRole('option', { name: current, exact: true });
+		await expect(entry).toBeVisible();
+		await entry.click({ button: 'right' });
+		const remove = page.getByRole('menuitem', { name: 'Remove from history' });
+		await expect(remove).toBeVisible();
+		await remove.click();
+		await expect(pathInput).toBeFocused();
+		await expect(entry).toHaveCount(0);
+		// The save toast handles Escape before a focused control.
+		await expect(page.getByText('Connection saved.', { exact: true })).toHaveCount(0, { timeout: 8000 });
+		await pathInput.fill('/draft');
+		await pathInput.press('Escape');
+		await expect(pathInput).toHaveValue(current);
+		await expect(pathInput).toHaveAttribute('aria-expanded', 'false');
+		await expect(readme).toBeVisible();
+		console.log('Path history removal keeps focus and Escape restores the remote path');
 		await openFile('Nexus');
 		await expect(page.locator('.file-preview__save')).toBeDisabled();
 		await expect(page.locator('.file-preview__encoding')).toBeVisible();
@@ -820,6 +864,47 @@ try {
 		console.log('Closing a rejected concurrent resume leaves the actual terminal attached');
 	}
 
+	async function verifyQuickCredentials() {
+		await page.goto('/');
+		await applicationButton(page, 'Remote Terminal').click();
+		await page.getByRole('button', { name: 'Add connection', exact: true }).click();
+		const dialog = page.getByRole('dialog', { name: 'Add SSH connection' });
+
+		const action = (name) => dialog.getByRole('button', { name, exact: true });
+
+		const saved = dialog.getByRole('combobox', { name: 'Credential', exact: true });
+		await dialog.getByRole('textbox', { name: 'Host', exact: true }).fill('fixture.test');
+		await action('Use existing').click();
+		await saved.click();
+		await page.getByRole('option', { name: /Fixture/ }).click();
+		await action('New credential').click();
+		const user = dialog.getByRole('textbox', { name: 'Username', exact: true });
+		await user.fill('inline-user');
+		await dialog.getByLabel('Password', { exact: true }).fill(randomUUID());
+		await action('Private key').click();
+		const key = dialog.getByRole('textbox', { name: 'Private key', exact: true });
+		await key.fill('draft-only');
+		await action('Use existing').click();
+		await expect(saved).toContainText('Fixture');
+		await action('New credential').click();
+		await expect(user).toHaveValue('inline-user');
+		await expect(key).toHaveValue('draft-only');
+		await action('Password').click();
+		const savedConnection = page.waitForResponse(
+			(r) => r.request().method() === 'POST' && r.url().endsWith('/connections'),
+		);
+		await action('Save').click();
+		const response = await savedConnection;
+		assert.ok(response.ok());
+		const { connection, inlineCredential } = response.request().postDataJSON();
+		assert.equal(connection.credentialId, null);
+		assert.equal(inlineCredential.type, 'password');
+		assert.equal(inlineCredential.username, 'inline-user');
+		assert.ok(!('privateKey' in inlineCredential));
+		await expect(dialog).toHaveCount(0);
+		console.log('Quick SSH creation retains drafts and submits only the active credential');
+	}
+
 	await pendingSearch();
 
 	await terminalInput();
@@ -827,6 +912,7 @@ try {
 	await concurrentResume();
 	await fileEditing();
 	await mobileTerminal();
+	await verifyQuickCredentials();
 	assert.deepEqual(errors, []);
 } finally {
 	peer?.kill();

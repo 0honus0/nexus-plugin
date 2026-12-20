@@ -1,9 +1,10 @@
 <script setup lang="ts">
-	import { WorkspaceModuleError } from '../../../../../shared/browser/workspace/workspace-error.js';
+	import { useWorkspaceServices } from '../workspace-services.js';
+	import { WorkspaceModuleError } from '../workspace-error.js';
 
 	import { computed, getCurrentScope, ref, watch, useId } from 'vue';
 	import { Palette, Plus, Upload, Download, Pencil, Trash2, Check, Code, Search } from '@lucide/vue';
-	import { UiButton, UiInput, UiDialog, UiField, UiEmptyState, UiTabs } from 'nexus-terminal/browser/ui';
+	import { UiButton, UiInput, UiDialog, UiField, UiEmptyState } from 'nexus-terminal/browser/ui';
 	import {
 		terminalColorKeys,
 		TerminalColorsSchema,
@@ -15,6 +16,7 @@
 	import { readTerminalThemeFile } from './terminal-theme-file';
 	import { useWorkspaceCatalog } from '../catalog/workspace-catalog';
 	import type { WorkspaceI18n } from '../workspace-i18n';
+	const UiTabs = useWorkspaceServices().ui.getUiTabs();
 	const props = defineProps<{ i18n: WorkspaceI18n }>();
 	const { t } = props.i18n;
 	const catalog = useWorkspaceCatalog();

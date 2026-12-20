@@ -14,12 +14,12 @@ try {
 	const page = await context.newPage();
 	page.setDefaultTimeout(8000);
 	const login = page.getByRole('button', { name: 'OpenID Connect', exact: true });
-	const app = page.getByRole('region', { name: 'OpenID Connect', exact: true });
+	const app = page.getByRole('region', { name: 'OIDC', exact: true });
 	await page.goto(origin);
 	await page.getByLabel('Username', { exact: true }).fill(username);
 	await page.getByLabel('Password', { exact: true }).fill(password);
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-	await login.click();
+	await page.getByRole('button', { name: 'OIDC', exact: true }).click();
 	await app.getByLabel('Issuer URL', { exact: true }).fill(issuer);
 	await app.getByLabel('Client ID', { exact: true }).fill('fixture-client');
 	const save = app.getByRole('button', { name: 'Verify and save', exact: true });
@@ -69,8 +69,8 @@ try {
 	const second = await context.newPage();
 	second.setDefaultTimeout(8000);
 	await second.goto(origin);
-	await second.getByRole('button', { name: 'OpenID Connect', exact: true }).click();
-	const current = second.getByRole('region', { name: 'OpenID Connect', exact: true });
+	await second.getByRole('button', { name: 'OIDC', exact: true }).click();
+	const current = second.getByRole('region', { name: 'OIDC', exact: true });
 	await current.getByRole('combobox').click();
 	const method = 'Client secret in request body';
 	await second.getByRole('option', { name: method, exact: true }).click();

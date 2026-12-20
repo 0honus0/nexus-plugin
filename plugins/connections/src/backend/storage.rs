@@ -3,7 +3,7 @@ use crate::{
     model::{valid_id, Connection, Kind, Profile, Route, Tag},
     BAD, CREDENTIALS, FAILED, MISSING, PENDING,
 };
-use nexus_document::Document;
+use nexus_document_client::Document;
 use nexus_plugin::{Host, Problem, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -230,16 +230,9 @@ impl Database {
                 Err(FAILED)
             }
             200 if body.is_object() => Ok(()),
-            400 if reserve => match body["code"].as_str() {
-                Some("CREDENTIALS_PRIVATE_KEY_REQUIRED") => {
-                    Err(Problem(400, "CREDENTIALS_PRIVATE_KEY_REQUIRED"))
-                }
-                Some("CREDENTIALS_KEY_INVALID") => Err(Problem(400, "CREDENTIALS_KEY_INVALID")),
-                Some("CREDENTIALS_INVALID_REQUEST") => {
-                    Err(Problem(400, "CREDENTIALS_INVALID_REQUEST"))
-                }
-                _ => Err(FAILED),
-            },
+            400 if reserve && body["code"] == "CREDENTIALS_INVALID_REQUEST" => {
+                Err(Problem(400, "CREDENTIALS_INVALID_REQUEST"))
+            }
             404 if reserve && body["code"] == "CREDENTIALS_NOT_FOUND" => {
                 Err(Problem(409, "CREDENTIALS_NOT_FOUND"))
             }

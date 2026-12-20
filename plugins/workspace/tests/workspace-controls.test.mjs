@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { createServer } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { expandCommand } from '../src/browser/commands/command-expansion.ts';
-import { createRenderer, h, ref, ssrContextKey } from 'vue';
+import { createRenderer, h, ref, shallowRef, ssrContextKey } from 'vue';
 
 test('workspace controls handle delayed command and editor receipts', async (t) => {
 	// Load real SFC setup functions and their injection keys in the same Vue module graph.
@@ -22,6 +22,7 @@ test('workspace controls handle delayed command and editor receipts', async (t) 
 	const { default: QuickCommands } = await load('commands/QuickCommands.vue');
 	const { default: TerminalThemes } = await load('appearance/TerminalThemes.vue');
 	const { default: TerminalBackgrounds } = await load('appearance/TerminalBackgrounds.vue');
+	const { workspaceServicesKey } = await load('workspace-services.ts');
 	const { workspaceCatalogKey } = await load('catalog/workspace-catalog.ts');
 	const { workspaceBackgroundKey, provideBackgroundView } = await load('appearance/workspace-background.ts');
 	const { commandTargetsKey } = await load('commands/command-targets.ts');
@@ -91,7 +92,9 @@ test('workspace controls handle delayed command and editor receipts', async (t) 
 				});
 		},
 	});
+	const getUiTabs = t.mock.fn(() => ({ name: 'UiTabs' }));
 	app.provide(ssrContextKey, {});
+	app.provide(workspaceServicesKey, shallowRef({ ui: { getUiTabs } }));
 	app.provide(workspaceCatalogKey, catalog);
 	app.provide(workspaceBackgroundKey, background);
 	app.provide(commandTargetsKey, targets);
@@ -100,6 +103,8 @@ test('workspace controls handle delayed command and editor receipts', async (t) 
 	t.after(() => {
 		if (mounted) app.unmount();
 	});
+
+	assert.equal(getUiTabs.mock.callCount(), 1);
 
 	const enter = (extra = {}) =>
 		quick.keydown({

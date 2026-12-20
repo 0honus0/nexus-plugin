@@ -12,12 +12,15 @@ crate-type = ["cdylib"]
 [dependencies]
 anstyle-parse = { version = "1", default-features = false }
 base64 = "0.22"
-nexus-document = { path = "../../shared/rust/document" }
+nexus-document-client = { path = "../document/src/shared" }
 nexus-plugin = { path = "../../../host/sdk/rust" }
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", default-features = false }
+
+[dev-dependencies]
+nexus-document-client = { path = "../document/src/shared", features = ["test-host"] }
 
 [profile.release]
 opt-level = "z"

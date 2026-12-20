@@ -1,7 +1,7 @@
 import { terminalScreen } from './terminal-screen';
 import { onMounted, onScopeDispose, ref, watch, type Ref } from 'vue';
 import { useClipboard, useEventListener, useResizeObserver, useDocumentVisibility } from '@vueuse/core';
-import { useInputScale } from '../../../../../shared/browser/composables/use-input-scale.mjs';
+import { useWorkspaceServices } from '../workspace-services.js';
 import { consume, useInputGestures, type InputPoint as Point } from '../input/input-gesture-api.js';
 import type { IDisposable, Terminal } from '@xterm/xterm';
 import { defaultTerminalFontSize } from '../../shared/workspace-terminal-types';
@@ -113,7 +113,7 @@ export function useTerminalInteractions(options: {
 		}
 	}
 
-	const scale = useInputScale({
+	const scale = useWorkspaceServices().ui.useInputScale({
 		target: options.root,
 		// 在 xterm 将滚轮解释成远端输入前处理本地字号。
 		capture: true,

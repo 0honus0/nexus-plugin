@@ -49,6 +49,9 @@ impl Store {
 
 impl Host for Store {
     fn invoke(&self, method: &CStr, input: Value) -> Reply {
+        if method == c"plugin.call" && input["pluginId"] == "@nexus-terminal/document" {
+            return nexus_document_client::test_rpc(input);
+        }
         if method == c"storage.get" {
             return Ok(json!({"value": self.get(input["key"].as_str().unwrap())?}));
         }

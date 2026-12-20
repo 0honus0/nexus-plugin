@@ -4,6 +4,7 @@
 	import type { SessionInfo } from '../shared/workspace-types';
 	import type { WorkspaceI18n } from './workspace-i18n';
 	import { provideWorkspaceDisplay } from './catalog/workspace-catalog';
+	import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type SessionPane from './SessionPane.vue';
 	const props = defineProps<{
 		tabs: readonly SessionInfo[];
@@ -12,6 +13,7 @@
 		view: PluginWindowApi;
 		i18n: WorkspaceI18n;
 		terminalPane: typeof SessionPane;
+		connections?: ConnectionsClientApi;
 	}>();
 	const emit = defineEmits<{
 		attachment: [id: string, value: AttachmentStatus];
@@ -32,7 +34,7 @@
 		<component
 			:is="terminalPane"
 			:session="tab"
-			:address="tab.endpoint"
+			:connections="connections"
 			:active="active === tab.id"
 			:ctx="ctx"
 			:view="view"

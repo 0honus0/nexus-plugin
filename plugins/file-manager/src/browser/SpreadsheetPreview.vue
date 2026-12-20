@@ -13,7 +13,7 @@
 		UiSelect,
 	} from 'nexus-terminal/browser/ui';
 	import SpreadsheetWorker from './spreadsheet-preview.worker?worker';
-	import { localized } from '../../../../shared/browser/i18n/messages.js';
+	import { localized } from './locale.js';
 	import { messages } from './messages.js';
 	import PreviewSearchBar from './PreviewSearchBar.vue';
 	import {

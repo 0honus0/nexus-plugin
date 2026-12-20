@@ -3,7 +3,7 @@
 	import { computed, onMounted, ref } from 'vue';
 	import { useI18n } from 'vue-i18n';
 	import { UiButton, UiInput } from 'nexus-terminal/browser/ui';
-	import { localized } from '../../../../shared/browser/i18n/messages.js';
+	import { localized } from './locale.js';
 	import { messages } from './messages.js';
 
 	const props = defineProps<{

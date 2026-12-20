@@ -1,17 +1,19 @@
 <script setup lang="ts">
+	import { useFileManagerServices } from '../file-manager-services.js';
 	import { computed, nextTick, provide, ref, shallowRef, useId, useTemplateRef, watch } from 'vue';
 	import { Archive, ArrowDownUp, ChevronLeft, LoaderCircle } from '@lucide/vue';
-	import { UiButton, UiDialog, UiEmptyState, UiScrollArea, UiTabs, UiTransition } from 'nexus-terminal/browser/ui';
+	import { UiButton, UiDialog, UiEmptyState, UiScrollArea, UiTransition } from 'nexus-terminal/browser/ui';
 	import type { FileTransferCenterProps } from '../file-manager-api.js';
 	import type { FileManagerI18n } from '../file-manager-i18n';
 	import { canCancelTransfer, isTransferFinished, type TransferTask } from '../../shared/workspace-transfer-types';
-	import WorkspaceHostTrust from '../../../../../shared/browser/connections/SshHostTrust.vue';
+	import WorkspaceHostTrust from '../connections/SshHostTrust.vue';
 	import TransferCancelAction from './TransferCancelAction.vue';
 	import TransferTaskDetail from './TransferTaskDetail.vue';
 	import TransferTaskRow from './TransferTaskRow.vue';
 	import { transferPopoverKey } from './transfer-view';
 	import type { WorkspaceTransfers } from './workspace-transfers';
 
+	const UiTabs = useFileManagerServices().ui.getUiTabs();
 	const props = defineProps<FileTransferCenterProps & { transfers: WorkspaceTransfers; i18n: FileManagerI18n }>();
 	const { t } = props.i18n;
 	const section = ref('active');
@@ -247,7 +249,7 @@
 			<LoaderCircle
 				v-else-if="!transfers.connected.value"
 				:size="18"
-				class="workspace-connection-spinner"
+				class="file-catalog-connection-spinner"
 				aria-hidden="true"
 			/>
 			<span :id="titleId">{{ title }}</span>

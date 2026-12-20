@@ -1,6 +1,7 @@
 import type { PluginViewApi, PluginWindowApi } from 'nexus-terminal/browser';
 import type { DefineSetupFnComponent, Ref } from 'vue';
 import type { CredentialInput } from '@nexus-terminal/credentials/credentials-client-api';
+import type { HostConfirmation, HostTrust } from '../shared/ssh-host-trust.js';
 import type { ConnectionInput, ConnectionType } from '../shared/connection-types.js';
 
 /** Summary for choosing a saved connection. Route and credential details stay in the editor. */
@@ -42,6 +43,8 @@ export type ConnectionEditorEvents = {
 };
 
 export interface ConnectionsClientApi {
+	/** 合并本次明确确认的指纹，保留先前确认的跳板。 */
+	acceptHost(trust: HostTrust, host: HostConfirmation): HostTrust;
 	/** 每次编辑挂载一个实例，保存返回更新后的连接，取消返回 undefined。 */
 	readonly editor: DefineSetupFnComponent<ConnectionEditorProps, ConnectionEditorEvents>;
 	readonly catalog: Readonly<Ref<ConnectionCatalog>>;

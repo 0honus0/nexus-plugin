@@ -180,7 +180,7 @@ fn upload(
     if roots.contains(&tmp) {
         return Err(FAILED);
     }
-    if let Err(issue) = s.call(host, "sftp.mkdir", json!({"path":tmp,"stage":true})) {
+    if let Err(issue) = s.call(host, "file.mkdir", json!({"path":tmp,"stage":true})) {
         let issue = dispatch_error(issue);
         if issue == UNKNOWN {
             // SSH may have registered the stage before the reply was lost.
@@ -242,7 +242,7 @@ fn upload(
                     return Err(EXISTS);
                 }
             } else {
-                s.call(host, "sftp.mkdir", json!({"path":target}))?;
+                s.call(host, "file.mkdir", json!({"path":target}))?;
             }
         }
         for (index, item) in files().enumerate() {

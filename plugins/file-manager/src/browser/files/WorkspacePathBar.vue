@@ -2,17 +2,8 @@
 	import { computed, onScopeDispose, ref, watch } from 'vue';
 	import { useClipboard } from '@vueuse/core';
 	import { ChevronDown, Copy, Folder, LoaderCircle, Trash2 } from '@lucide/vue';
-	import {
-		ComboboxAnchor,
-		ComboboxContent,
-		ComboboxInput,
-		ComboboxItem,
-		ComboboxPortal,
-		ComboboxRoot,
-		ComboboxTrigger,
-		ComboboxViewport,
-		useFilter,
-	} from 'reka-ui';
+	import { useFilter } from 'reka-ui';
+	import { useFileManagerServices } from '../file-manager-services.js';
 	import { UiButton, UiContextMenu } from 'nexus-terminal/browser/ui';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
 	import { WorkspacePathHistorySchema } from '../../shared/workspace-path-history-types';
@@ -29,11 +20,12 @@
 		navigate(path: string): Promise<string | undefined>;
 	}>();
 	const { t } = props.i18n;
+	const UiCombobox = useFileManagerServices().ui.getUiCombobox();
 	const { copy } = useClipboard({ legacy: true });
 	const client = new FileClient(props.ctx, props.ctx.signal);
 	const draft = ref(props.path);
 	const open = ref(false);
-	const anchor = ref<HTMLFormElement>();
+	const pathInput = ref<InstanceType<typeof UiCombobox>>();
 	const history = ref<string[]>([]);
 	const loading = ref(false);
 	const failed = ref(false);
@@ -46,8 +38,11 @@
 	const choices = computed(() => {
 		const typed = draft.value;
 		const query = typed.trim();
-		if (!query || typed === props.path) return history.value;
-		return [typed, ...history.value.filter((path) => path !== typed && contains(path, query))];
+		const paths =
+			!query || typed === props.path
+				? history.value
+				: [typed, ...history.value.filter((path) => path !== typed && contains(path, query))];
+		return paths.map((path) => ({ value: path, label: path }));
 	});
 
 	function pathName(path: string): string {
@@ -145,6 +140,11 @@
 		});
 	}
 
+	function selectPath(path: string, event: Event) {
+		event.preventDefault();
+		choose(path);
+	}
+
 	function cancel(event: Event) {
 		if (!open.value && draft.value === props.path) return;
 		event.preventDefault();
@@ -174,7 +174,7 @@
 	function restoreHistoryFocus() {
 		if (!props.signal.aborted && props.enabled) {
 			open.value = true;
-			anchor.value?.querySelector('input')?.focus({ preventScroll: true });
+			pathInput.value?.focus();
 		}
 		// Reka reconciles dismissal after the context menu and clipboard restore focus.
 		requestAnimationFrame(() => {
@@ -184,188 +184,95 @@
 </script>
 
 <template>
-	<ComboboxRoot
-		:open="open"
-		:model-value="path"
-		:disabled="!enabled"
-		:reset-search-term-on-select="false"
-		:reset-search-term-on-blur="false"
-		ignore-filter
-		open-on-focus
-		open-on-click
-		loop
-		class="workspace-file-path"
-		@update:open="setOpen"
-	>
-		<form ref="anchor" class="workspace-path-form" @submit.prevent="choose()">
-			<ComboboxAnchor class="workspace-path-field">
-				<Folder :size="15" aria-hidden="true" />
-				<ComboboxInput
-					v-model="draft"
-					class="workspace-path-input"
-					:aria-label="t('path')"
-					spellcheck="false"
-					@keydown.esc="cancel"
-				/>
-				<span class="path-history-control">
-					<ComboboxTrigger as-child>
-						<UiButton
-							type="button"
-							class="path-history-toggle"
-							appearance="ghost"
-							icon-only
-							:aria-label="t('pathHistory.title')"
-							:title="t('pathHistory.title')"
-							><ChevronDown :size="16" aria-hidden="true"
-						/></UiButton>
-					</ComboboxTrigger>
-				</span>
-			</ComboboxAnchor>
-		</form>
-		<ComboboxPortal :to="anchor?.closest('[role=dialog]') ?? 'body'">
-			<ComboboxContent
-				class="workspace-path-history"
-				position="popper"
-				align="start"
-				:side-offset="4"
-				:collision-padding="8"
-				:aria-label="t('pathHistory.title')"
-				:aria-busy="loading"
-				@escape-key-down="cancel"
-				@interact-outside="keepHistory"
-			>
-				<ComboboxViewport>
-					<UiContextMenu
-						v-for="choice in choices"
-						:key="choice"
-						:open="contextPath === choice"
-						:disabled="!history.includes(choice)"
-						:items="[
-							{ id: 'copy', label: t('copyPath'), icon: Copy },
-							{ id: 'remove', label: t('pathHistory.remove'), icon: Trash2, tone: 'danger' },
-						]"
-						@update:open="setMenuOpen(choice, $event)"
-						@select="historyAction($event, choice)"
-					>
-						<ComboboxItem
-							:value="choice"
-							class="path-history-option"
-							:data-ui-tooltip="choice"
-							:aria-label="choice"
-							@select.prevent="choose(choice)"
-						>
-							<span class="path-history-name">{{ pathName(choice) }}</span>
-							<span v-if="pathParent(choice)" class="path-history-parent">{{ pathParent(choice) }}</span>
-						</ComboboxItem>
-					</UiContextMenu>
-					<div
-						v-if="!choices.length && loading"
-						class="path-history-loader"
-						role="status"
-						:aria-label="t('pathHistory.loading')"
-					>
-						<LoaderCircle class="workspace-connection-spinner" :size="16" aria-hidden="true" />
+	<form class="workspace-file-path" @submit.prevent="choose()">
+		<UiCombobox
+			ref="pathInput"
+			:open="open"
+			:model-value="path"
+			v-model:query="draft"
+			:label="t('path')"
+			:trigger-label="t('pathHistory.title')"
+			:disabled="!enabled"
+			:options="choices"
+			:busy="loading"
+			manual-filter
+			preserve-query
+			open-on-focus
+			@select="selectPath"
+			@update:open="setOpen"
+			@escape="cancel"
+			@interact-outside="keepHistory"
+		>
+			<template #leading><Folder :size="15" aria-hidden="true" /></template>
+			<template #trigger>
+				<UiButton
+					type="button"
+					class="path-history-toggle"
+					appearance="ghost"
+					icon-only
+					:aria-label="t('pathHistory.title')"
+					:title="t('pathHistory.title')"
+				>
+					<ChevronDown :size="16" aria-hidden="true" />
+				</UiButton>
+			</template>
+			<template #option="{ option: { value: choice } }">
+				<UiContextMenu
+					:open="contextPath === choice"
+					:disabled="!history.includes(choice)"
+					:items="[
+						{ id: 'copy', label: t('copyPath'), icon: Copy },
+						{ id: 'remove', label: t('pathHistory.remove'), icon: Trash2, tone: 'danger' },
+					]"
+					@update:open="setMenuOpen(choice, $event)"
+					@select="historyAction($event, choice)"
+				>
+					<div class="path-history-option" :data-ui-tooltip="choice">
+						<span class="path-history-name">{{ pathName(choice) }}</span>
+						<span v-if="pathParent(choice)" class="path-history-parent">{{ pathParent(choice) }}</span>
 					</div>
-					<p v-else-if="!choices.length" class="path-history-message" role="status">
-						{{ t(failed ? 'pathHistory.failed' : 'pathHistory.empty') }}
-					</p>
-				</ComboboxViewport>
-			</ComboboxContent>
-		</ComboboxPortal>
-	</ComboboxRoot>
+				</UiContextMenu>
+			</template>
+			<template #empty>
+				<div v-if="loading" class="path-history-loader" role="status" :aria-label="t('pathHistory.loading')">
+					<LoaderCircle class="file-catalog-connection-spinner" :size="16" aria-hidden="true" />
+				</div>
+				<p v-else class="path-history-message" role="status">
+					{{ t(failed ? 'pathHistory.failed' : 'pathHistory.empty') }}
+				</p>
+			</template>
+		</UiCombobox>
+	</form>
 </template>
 
 <style scoped>
-	.workspace-file-path,
-	.workspace-path-form {
-		display: flex;
+	.workspace-file-path {
 		min-width: 0;
+		--ui-select-height: var(--workspace-control-height);
+		--ui-select-radius: var(--workspace-control-radius);
+		--ui-select-border: var(--ui-border);
+		--ui-select-background: var(--ui-surface);
+		--ui-select-trigger-shadow: none;
+		--ui-control-padding-inline: 8px 4px;
+		--ui-control-gap: 7px;
+		font-weight: 500;
 	}
-
-	.workspace-path-form {
-		flex: 1;
-	}
-
-	.workspace-path-field .path-history-toggle {
-		--ui-button-height: 24px;
-		--ui-button-radius: 5px;
-	}
-
-	.workspace-path-field {
-		display: flex;
-		flex: 1;
-		align-items: center;
-		min-width: 0;
-		min-height: var(--workspace-control-height);
-		gap: 7px;
-		padding-inline: 8px 4px;
-		border: 1px solid var(--ui-border);
-		border-radius: var(--workspace-control-radius);
-		background: var(--ui-surface);
+	.workspace-file-path svg {
+		flex: none;
 		color: color-mix(in srgb, var(--ui-primary) 40%, var(--ui-muted));
 	}
-
-	.workspace-path-field:focus-within {
-		border-color: var(--ui-primary);
-		box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-primary) 10%, transparent);
+	.path-history-toggle {
+		--ui-button-height: 24px;
+		--ui-button-radius: 5px;
+		margin-inline-start: 5px;
+		box-shadow: -6px 0 0 -5px var(--workspace-panel-edge);
 	}
-
-	.workspace-path-field > svg {
-		flex: none;
-	}
-
-	.workspace-path-input {
-		flex: 1;
-		align-self: stretch;
-		min-width: 0;
-		padding: 0;
-		border: 0;
-		outline: 0;
-		background: transparent;
-		color: var(--ui-text);
-		font: 500 13px var(--ui-font-family, system-ui, sans-serif);
-		user-select: text;
-	}
-
-	.workspace-path-field:has(input:disabled) {
-		opacity: 0.6;
-	}
-
-	.path-history-control {
-		flex: none;
-		padding-inline-start: 5px;
-		border-inline-start: 1px solid var(--workspace-panel-edge);
-	}
-
-	:global(.workspace-path-history) {
-		z-index: 105;
-		box-sizing: border-box;
-		width: max-content;
-		min-width: min(var(--reka-combobox-trigger-width), var(--reka-combobox-content-available-width));
-		max-width: var(--reka-combobox-content-available-width);
-		max-height: min(280px, var(--reka-combobox-content-available-height));
-		overflow: auto;
-		padding: 4px;
-		border: 1px solid var(--ui-border);
-		border-radius: 9px;
-		background: var(--ui-surface);
-		color: var(--ui-text);
-		box-shadow: 0 8px 24px #0002;
-	}
-
 	.path-history-option {
 		display: grid;
 		gap: 2px;
 		width: 100%;
-		padding: 7px 8px;
-		overflow: hidden;
-		border: 0;
-		border-radius: 5px;
-		background: transparent;
-		color: inherit;
+		min-width: 0;
 		font: 500 13px / 1.4 var(--ui-font-family, system-ui, sans-serif);
-		text-align: start;
-		cursor: pointer;
 	}
 
 	.path-history-name,
@@ -380,12 +287,6 @@
 	.path-history-parent {
 		color: var(--ui-muted);
 		font-size: 11px;
-	}
-
-	.path-history-option:hover,
-	.path-history-option:focus-visible,
-	.path-history-option[data-highlighted] {
-		background: color-mix(in srgb, var(--ui-primary) 12%, transparent);
 	}
 
 	.path-history-message {

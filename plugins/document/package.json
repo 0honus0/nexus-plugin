@@ -1,0 +1,22 @@
+{
+  "name": "@nexus-terminal/document",
+  "version": "0.0.1",
+  "type": "module",
+  "displayName": "Document storage",
+  "description": "Chunked document storage and list transfer plans for native plugins",
+  "peerDependencies": {
+    "nexus-terminal": "~0.0.1"
+  },
+  "nexus": {
+    "kind": "extension",
+    "entry": {
+      "backend": "native/backend.so"
+    },
+    "i18n": {
+      "zh-CN": {
+        "displayName": "文档存储",
+        "description": "为原生插件提供文档分块、槽位切换和列表传输策略"
+      }
+    }
+  }
+}

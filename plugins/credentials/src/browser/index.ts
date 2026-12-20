@@ -1,7 +1,8 @@
-import { localized } from '../../../../shared/browser/i18n/messages.js';
-import { attachPluginStylesheet } from '../../../../shared/browser/styles/plugin-stylesheet.mjs';
+import type { CatalogUiApi } from '@nexus-terminal/ui/ui-api';
+import { localized } from './locale.js';
+
 import { KeyRound } from '@lucide/vue';
-import { defineAsyncComponent, defineComponent, h } from 'vue';
+import { nextTick, shallowRef, defineAsyncComponent, defineComponent, h } from 'vue';
 import type { PluginModuleApi, PluginWindowProps } from 'nexus-terminal/browser';
 import { CredentialsClient } from './credentials-client-api.js';
 import { messages } from './messages.js';
@@ -11,8 +12,6 @@ import './credentials.css';
 export const activate: PluginModuleApi['activate'] = (context) => {
 	context.app.log.registerMessages({ en: messages.en.notices, zh: messages.zh.notices });
 	const client = new CredentialsClient(context);
-
-	attachPluginStylesheet(context, import.meta.url);
 
 	function preload() {
 		return import('./CredentialsApp.vue');
@@ -24,11 +23,12 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 		return App;
 	});
 
+	const ui = shallowRef<CatalogUiApi>();
 	const component = defineComponent({
 		props: ['context', 'view'],
 
 		setup(props: PluginWindowProps) {
-			return () => h(App, { ...props, runtime: client });
+			return () => (ui.value ? h(App, { ...props, runtime: client, ui: ui.value }) : null);
 		},
 	});
 	context.provide('credentials', client.service);
@@ -47,5 +47,16 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			},
 		],
 	});
-	context.self.readiness.set({ state: 'ready' });
+	context.use({ ui: ['@nexus-terminal/ui', 'catalog'] }, (scope) => {
+		ui.value = scope.plugin.ui;
+		scope.signal.addEventListener(
+			'abort',
+			() => {
+				ui.value = undefined;
+			},
+			{ once: true },
+		);
+		scope.onDispose(() => nextTick());
+		context.self.readiness.set({ state: 'ready' });
+	});
 };

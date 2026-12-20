@@ -1,11 +1,12 @@
 <script setup lang="ts">
 	import { computed, defineAsyncComponent, onScopeDispose, provide, ref, shallowRef, watch } from 'vue';
-	import { ArrowDownUp } from '@lucide/vue';
+	import { ArrowDownUp, Check, GripHorizontal, RotateCcw } from '@lucide/vue';
 	import { UiButton, UiDialog, UiTransition } from 'nexus-terminal/browser/ui';
 	import { PluginStatus, type PluginContextApi, type PluginWindowApi } from 'nexus-terminal/browser';
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 
+	import { useFilePreferences } from './file-preferences.js';
 	import { FileClient } from './file-client.js';
 	import { FileManagerError } from './file-manager-error.js';
 	import { workspaceUuid } from './workspace-uuid.js';
@@ -34,6 +35,32 @@
 	const client = new FileClient(props.context, props.view.signal);
 	const { report } = client;
 	const active = ref('home');
+	const preferences = useFilePreferences();
+	const toolbarDraft = shallowRef<string[]>();
+	const toolbarOrder = computed({
+		get: () => toolbarDraft.value ?? preferences.toolbarOrder.value,
+
+		set: (order: string[]) => {
+			if (toolbarDraft.value && !preferences.toolbarBusy.value) toolbarDraft.value = order;
+		},
+	});
+	void preferences.loadToolbar();
+
+	async function editToolbar() {
+		if (preferences.toolbarBusy.value) return;
+		if (!toolbarDraft.value) {
+			await preferences.loadToolbar();
+			if (preferences.toolbarOrder.value && !props.view.signal.aborted)
+				toolbarDraft.value = preferences.toolbarOrder.value;
+			return;
+		}
+		if (
+			toolbarDraft.value === preferences.toolbarOrder.value ||
+			(await preferences.saveToolbar(toolbarDraft.value))
+		)
+			toolbarDraft.value = undefined;
+	}
+
 	const compact = computed(() => props.view.state.value.compact);
 
 	function newSession() {
@@ -188,10 +215,31 @@
 			onAdd: newSession,
 		}),
 		props.view.registerActions({
-			items: computed(() => [{ id: 'transfers', label: t('transferCenter.title'), icon: ArrowDownUp }]),
+			items: computed(() => {
+				const actions = [{ id: 'transfers', label: t('transferCenter.title'), icon: ArrowDownUp }];
+				if (active.value === 'home') return actions;
+				const disabled = preferences.toolbarBusy.value;
+				if (toolbarDraft.value)
+					return [
+						...actions,
+						{ id: 'reset-toolbar', label: t('resetToolbar'), icon: RotateCcw, disabled },
+						{ id: 'edit-toolbar', label: t('finishToolbar'), icon: Check, disabled },
+					];
+				return [
+					...actions,
+					{
+						id: 'edit-toolbar',
+						label: t('editToolbar'),
+						icon: GripHorizontal,
+						disabled: disabled || files.get(active.value)?.state !== 'connected',
+					},
+				];
+			}),
 
-			onSelect() {
-				files.toggleTransfers();
+			onSelect(id) {
+				if (id === 'transfers') files.toggleTransfers();
+				else if (id === 'edit-toolbar') return editToolbar();
+				else if (id === 'reset-toolbar' && toolbarDraft.value) toolbarOrder.value = [];
 			},
 		}),
 		props.view.onBeforeClose(async (event) => {
@@ -263,7 +311,14 @@
 		</div>
 		<div v-show="active !== 'home'" class="file-manager-sessions">
 			<div v-for="tab in tabs" v-show="active === tab.id" :key="tab.id" class="file-manager-tab">
-				<component :is="files.panel" :owner-id="tab.id" :active="active === tab.id" files-only />
+				<component
+					:is="files.panel"
+					:owner-id="tab.id"
+					:active="active === tab.id"
+					files-only
+					v-model:order="toolbarOrder"
+					:editing="!!toolbarDraft && active === tab.id"
+				/>
 			</div>
 		</div>
 	</section>

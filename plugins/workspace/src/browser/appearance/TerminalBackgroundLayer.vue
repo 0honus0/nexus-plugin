@@ -1,6 +1,6 @@
 <script setup lang="ts">
 	import { useUiMotionSettings } from 'nexus-terminal/browser/ui';
-	import { computed, ref, watch } from 'vue';
+	import { computed, ref, watch, type CSSProperties } from 'vue';
 	import { useDocumentVisibility, useResizeObserver } from '@vueuse/core';
 	import { resolveLayoutProfile } from '../layout-profile.js';
 	import type { BackgroundSettings } from '../../shared/workspace-background-types';
@@ -9,6 +9,7 @@
 		settings: BackgroundSettings;
 		imageUrl?: string;
 		html: string;
+		poster?: CSSProperties;
 		animated: boolean;
 		active: boolean;
 	}>();
@@ -59,7 +60,7 @@
 		/>
 		<!-- Unmount hidden frames: custom timer loops cannot continue behind a hidden application. -->
 		<iframe
-			v-if="visible && html"
+			v-if="visible && html && (!poster || motion)"
 			ref="frame"
 			class="workspace-background-frame"
 			:srcdoc="document"
@@ -68,6 +69,7 @@
 			tabindex="-1"
 			@load="ready"
 		/>
+		<div v-else-if="settings.enabled && poster" class="workspace-background-image" :style="poster" />
 		<div
 			v-if="settings.enabled && (imageUrl || html)"
 			class="workspace-background-overlay"

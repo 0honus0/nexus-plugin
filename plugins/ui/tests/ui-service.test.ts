@@ -25,6 +25,7 @@ it('provides components and view-scoped gestures across reactivation', async () 
 			defineComponent({
 				setup() {
 					const UiCard = ui.getUiCard();
+					const UiVirtualGrid = ui.getUiVirtualGrid();
 					const UiCombobox = ui.getUiCombobox();
 					const UiTabs = ui.getUiTabs();
 					const target = useTemplateRef<HTMLElement>('surface');
@@ -34,6 +35,18 @@ it('provides components and view-scoped gestures across reactivation', async () 
 					return () =>
 						h('div', { ref: 'surface' }, [
 							h(UiCard, { title: 'Server' }),
+							h(
+								UiVirtualGrid,
+								{
+									scrollElement: target.value,
+									items: [],
+
+									itemKey: () => 0,
+
+									minWidth: 200,
+								},
+								{ item: () => null },
+							),
 							h(UiCombobox, { label: 'Search', options: [] }),
 							h(UiTabs, { label: 'Views', options: [{ value: 'a', label: 'A' }], defaultValue: 'a' }),
 						]);
@@ -52,6 +65,7 @@ it('provides components and view-scoped gestures across reactivation', async () 
 		};
 
 		try {
+			expect(view.find('[data-ui="virtual-grid"]').exists()).toBe(true);
 			expect(view.get('[data-ui="card"]').text()).toBe('Server');
 			expect(view.get('[role="combobox"]').attributes('aria-label')).toBe('Search');
 			expect(view.get('[role="tab"]').text()).toBe('A');

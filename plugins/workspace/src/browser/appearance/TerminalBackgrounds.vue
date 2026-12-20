@@ -34,6 +34,7 @@
 	} from '../../shared/workspace-background-types';
 	import { terminalBackgroundPresets } from '../../shared/terminal-background-presets';
 	import { useBackgroundView, useWorkspaceBackground } from './workspace-background';
+	import previews from './background-previews.webp';
 	import BackgroundPresetPreview from './BackgroundPresetPreview.vue';
 	const props = defineProps<{ i18n: WorkspaceI18n; active: boolean }>();
 	const { t, n } = props.i18n;
@@ -51,9 +52,14 @@
 		selected = ref<BackgroundPreset>(),
 		name = ref(''),
 		content = ref('');
-	const presets = computed(() =>
+	const gridStyle = {
+		'--workspace-preview-image': 'url(' + previews + ')',
+		'--workspace-preview-height': terminalBackgroundPresets.length * 100 + '%',
+	};
+	const presets = computed<(BackgroundPreset & { preview?: number })[]>(() =>
 		[
-			...terminalBackgroundPresets.map((item) => ({
+			...terminalBackgroundPresets.map((item, index) => ({
+				preview: index / Math.max(1, terminalBackgroundPresets.length - 1),
 				id: item.id,
 				name: t('background.presets.' + item.nameKey),
 				html: item.html,
@@ -337,7 +343,7 @@
 				hidden
 				@change="importHtml"
 			/>
-			<div class="workspace-background-preset-grid">
+			<div class="workspace-background-preset-grid" :style="gridStyle">
 				<article
 					v-for="item in presets"
 					:key="item.id"
@@ -355,6 +361,7 @@
 							:settings="settings"
 							:image-url="imageUrl"
 							:html="item.html"
+							:preview="item.preview"
 							:animated="animated"
 							:active="active && windowVisible"
 							:selected="settings.preset === item.id"

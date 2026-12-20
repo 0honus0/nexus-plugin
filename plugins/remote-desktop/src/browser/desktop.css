@@ -281,12 +281,6 @@
 	color: var(--ui-warning);
 }
 
-.remote-desktop-targets {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(min(100%, max(224px, calc((100% - 20px) / 3))), 1fr));
-	gap: 10px;
-}
-
 .remote-desktop-target[data-ui='action-card'] {
 	--_target-accent: var(--ui-app-blue, var(--ui-primary));
 	--ui-action-card-text: var(--ui-text);

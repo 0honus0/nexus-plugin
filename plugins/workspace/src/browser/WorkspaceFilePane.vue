@@ -10,8 +10,10 @@
 		active: boolean;
 		ctx: PluginContextApi;
 		sheet: boolean;
+		editing: boolean;
 		terminalAvailable: boolean;
 	}>();
+	const order = defineModel<string[]>('order');
 	const { opened, terminalDirectory } = useWorkspaceFilePane(props);
 	const presentation = inject(panePresentationKey);
 	const scale = computed(() => presentation?.scales.files ?? presentation?.defaultScale('files'));
@@ -30,6 +32,8 @@
 		:owner-id="opened.id"
 		:active="active"
 		:sheet="sheet"
+		:editing="editing"
+		v-model:order="order"
 		:scale="scale"
 		:terminal-directory="terminalDirectory"
 		@scale="setScale"

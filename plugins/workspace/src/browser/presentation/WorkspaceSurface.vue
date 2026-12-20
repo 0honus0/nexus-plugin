@@ -2,8 +2,8 @@
 	import { computed, ref, shallowReactive, type ComponentPublicInstance } from 'vue';
 	import { useResizeObserver } from '@vueuse/core';
 	import { DockviewVue, type DockviewOptions } from 'dockview-vue';
-	import { Check, GripHorizontal } from '@lucide/vue';
-	import { UiButton, UiDialog, UiTransition } from 'nexus-terminal/browser/ui';
+	import { Check, ChevronDown, GripHorizontal, RotateCcw, X } from '@lucide/vue';
+	import { UiButton, UiDialog, UiDropdownMenu, UiTransition } from 'nexus-terminal/browser/ui';
 	import type { WorkspacePane } from '../../shared/workspace-layout-types';
 	import type { PresentationContext, PresentationItem, WorkspaceTool } from './presentation-types';
 	import { usePresentation } from './use-presentation';
@@ -25,7 +25,11 @@
 		toolOpen,
 		navigation,
 		locked,
-		toggleLock,
+		saveLayout,
+		setPane,
+		availablePanes,
+		fileOrder,
+		reset,
 		ready,
 		resize,
 		resizeViewport,
@@ -37,6 +41,12 @@
 		keyboardOpen,
 		notePointer,
 	} = presentation;
+
+	function addPane(id: string) {
+		const item = availablePanes.value.find((item) => item.id === id);
+		if (item) setPane(item.id, true);
+	}
+
 	const focused = computed(() => props.context.active && props.context.view.state.value.focused);
 	const searchTrigger = ref<HTMLElement>();
 	const inputEnabled = ref(false);
@@ -97,6 +107,13 @@
 						visible('files') &&
 						view.state.value.mode !== 'minimized' &&
 						(panelVisibility.files || focused.value),
+					editing: !locked.value,
+					order: fileOrder.value,
+
+					'onUpdate:order': (order: string[]) => {
+						fileOrder.value = order;
+					},
+
 					sheet: !panelVisibility.files && config.value.tools.files?.presentation === 'sheet',
 					terminalAvailable: transport.connected.value && !transport.terminalClosed.value,
 				};
@@ -209,9 +226,29 @@
 		</WorkspaceNavigation>
 		<div class="workspace-stage">
 			<div v-if="!locked" class="workspace-layout-edit-bar">
-				<p>{{ context.i18n.t('layoutEditing') }}</p>
-				<UiButton density="compact" tone="primary" @click="toggleLock">
-					<Check :size="15" />{{ context.i18n.t('lockLayout') }}
+				<UiDropdownMenu
+					:items="availablePanes"
+					align="start"
+					transition="fade"
+					:disabled="!availablePanes.length"
+					@select="addPane"
+				>
+					<UiButton density="compact" :disabled="!availablePanes.length">
+						{{ context.i18n.t('addModule') }}<ChevronDown :size="14" aria-hidden="true" />
+					</UiButton>
+				</UiDropdownMenu>
+				<UiButton
+					density="compact"
+					appearance="ghost"
+					icon-only
+					:title="context.i18n.t('resetLayout')"
+					:aria-label="context.i18n.t('resetLayout')"
+					@click="reset"
+				>
+					<RotateCcw :size="15" />
+				</UiButton>
+				<UiButton density="compact" tone="primary" @click="saveLayout">
+					<Check :size="15" />{{ context.i18n.t('save') }}
 				</UiButton>
 			</div>
 			<div
@@ -248,6 +285,20 @@
 							>
 								<GripHorizontal :size="18" />
 								<span>{{ context.i18n.t(params.api.id) }}</span>
+								<UiButton
+									v-if="params.api.id !== config.primary"
+									appearance="ghost"
+									icon-only
+									density="compact"
+									:aria-label="
+										context.i18n.t('removeModule', { name: context.i18n.t(params.api.id) })
+									"
+									@pointerdown.stop
+									@mousedown.stop
+									@click.stop="setPane(params.api.id as WorkspacePane, false)"
+								>
+									<X :size="14" />
+								</UiButton>
 							</div>
 						</UiTransition>
 					</template>

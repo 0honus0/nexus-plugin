@@ -2,6 +2,8 @@
 
 管理页通过 `@nexus-terminal/ui` 获取列表样式及键盘焦点管理，通过 `@nexus-terminal/utils` 格式化主机与端口。由插件市场按清单安装所需扩展。
 
+[公共虚拟网格](../ui/README.md#虚拟网格)按可见行显示连接卡片和分组标题。搜索和批量操作仍使用完整的连接数据，同一档案可出现在多个标签下。
+
 维护 SSH、RDP 和 VNC 档案、分组和认证引用。浏览器通过 [连接服务](src/browser/connections-client-contract.ts) 共享目录和编辑器，其他应用通过授权的依赖作用域访问。
 
 终端和文件管理器自行展示 SSH 指纹。用户确认后调用 `connections.acceptHost(trust, host)` 合并目标与跳板指纹，返回新值，确认状态由发起方按本次连接持有。仅协议校验和类型引用[信任契约](src/shared/ssh-host-trust.ts)。

@@ -306,11 +306,12 @@
 	--dv-group-view-background-color: transparent;
 	--dv-tabs-and-actions-container-height: 34px;
 	--dv-border-radius: 0;
+	--workspace-pane-inset: 3px;
 }
 
 .workspace-surface[data-profile='wide'] .workspace-dock-viewport {
 	box-sizing: border-box;
-	padding: 6px;
+	padding: 5px;
 	background: light-dark(
 		color-mix(in srgb, var(--ui-primary) 5.5%, #eaedf6),
 		color-mix(in srgb, #0b0a12 84%, var(--ui-background))
@@ -323,7 +324,7 @@
 
 .workspace-surface[data-profile='wide'] .workspace-dock-anchor {
 	box-sizing: border-box;
-	padding: 4px;
+	padding: var(--workspace-pane-inset);
 }
 
 .workspace-surface[data-profile='wide'] .workspace-dock-anchor > .workspace-tool-slot {
@@ -350,16 +351,24 @@
 		0 2px 6px -1px light-dark(rgba(22, 18, 44, 0.12), rgba(0, 0, 0, 0.34));
 }
 
-.workspace-surface[data-profile='wide'] .workspace-dock-theme .dv-tabs-and-actions-container {
-	margin: 4px 4px 0;
-	border-radius: 11px 11px 0 0;
+.workspace-dock-theme .dv-tabs-and-actions-container {
+	margin: var(--workspace-pane-inset);
+	margin-bottom: 0;
+	border-radius: 12px;
+	overflow: clip;
 	border: 1px solid color-mix(in srgb, var(--ui-primary) 18%, var(--ui-border));
-	border-bottom: 0;
 }
 
-.workspace-surface[data-profile='wide'] .workspace-dock-theme .dv-sash:hover,
-.workspace-surface[data-profile='wide'] .workspace-dock-theme .dv-sash.dv-active {
+.workspace-surface[data-profile='wide'] .workspace-dock-theme .dv-sash {
 	border-radius: 999px;
+}
+
+/* A touch tap can leave Dockview's :hover matched after the finger lifts. */
+@media (hover: none), (pointer: coarse) {
+	.workspace-dock-theme .dv-sash:not(:active) {
+		--dv-active-sash-color: transparent;
+		--dv-active-sash-transition-duration: 0s;
+	}
 }
 
 .workspace-pane-grip {
@@ -381,11 +390,15 @@
 	flex: none;
 	color: var(--ui-muted);
 }
-.workspace-pane-grip span {
+.workspace-pane-grip > span {
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+.workspace-pane-grip > [data-ui='button'] {
+	--ui-button-height: 24px;
+	margin-inline-start: auto;
 }
 .workspace-pane-grip:hover {
 	background: color-mix(in srgb, var(--ui-primary) 8%, transparent);
@@ -404,11 +417,8 @@
 	border-bottom: 1px solid var(--ui-border);
 	background: var(--ui-window-header);
 }
-.workspace-layout-edit-bar p {
-	min-width: 0;
-	margin: 0;
-	font-size: 12px;
-	color: var(--ui-muted);
+.workspace-layout-edit-bar > :first-child {
+	margin-inline-end: auto;
 }
 .workspace-layout-edit-bar > [data-ui='button'] {
 	flex: none;

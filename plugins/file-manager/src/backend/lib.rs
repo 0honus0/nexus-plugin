@@ -87,6 +87,28 @@ fn current(items: &[Favorite], id: &str, expected: u64) -> Result<usize, Problem
         .ok_or(CONFLICT)
 }
 
+fn valid_toolbar_order(preferences: &Value) -> bool {
+    let Some(object) = preferences.as_object().filter(|obj| obj.len() == 1) else {
+        return false;
+    };
+    let Some(order) = object.get("order") else {
+        return false;
+    };
+    let mut seen = std::collections::HashSet::new();
+    order.as_array().is_some_and(|items| {
+        items.len() <= 64
+            && items.iter().all(|item| {
+                item.as_str().is_some_and(|id| {
+                    (1..=64).contains(&id.len())
+                        && id
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                        && seen.insert(id)
+                })
+            })
+    })
+}
+
 fn handle(host: &dyn Host, req: Request) -> Response {
     let mut body = req.body;
     let empty = body.is_null() || body.as_object().is_some_and(|m| m.is_empty());
@@ -97,6 +119,26 @@ fn handle(host: &dyn Host, req: Request) -> Response {
     }
 
     match route {
+        ("GET", ["", "preferences", "toolbar"]) => {
+            if !empty {
+                return Err(INVALID);
+            }
+            let order = host.storage().get("preferences.toolbar")?;
+            if order.is_null() {
+                return Ok((200, json!({"order": []})));
+            }
+            if !valid_toolbar_order(&order) {
+                return Err(INTERNAL);
+            }
+            return Ok((200, order));
+        }
+        ("PUT", ["", "preferences", "toolbar"]) => {
+            if !valid_toolbar_order(&body) {
+                return Err(INVALID);
+            }
+            host.storage().set("preferences.toolbar", &body)?;
+            return Ok((200, body));
+        }
         ("GET", ["", "preferences"]) if empty => {
             let prefs = match host.storage().get("preferences")? {
                 Value::Null => Preferences {

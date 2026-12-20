@@ -11,6 +11,9 @@ export interface FileManagerPanelProps {
 	readonly ownerId: string;
 	readonly active: boolean;
 	readonly filesOnly?: boolean;
+	/** Toolbar order belongs to the caller. Omit for the built-in order. */
+	readonly order?: readonly string[];
+	readonly editing?: boolean;
 	/** Use a denser toolbar for a panel presented in a sheet on a small screen. */
 	readonly sheet?: boolean;
 	readonly scale?: number;
@@ -19,6 +22,7 @@ export interface FileManagerPanelProps {
 
 export type FileManagerPanelEvents = {
 	scale: (value: number) => void;
+	'update:order': (value: string[]) => void;
 };
 
 export interface FileTransferCenterProps {

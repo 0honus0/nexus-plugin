@@ -95,17 +95,28 @@ export function useWorkspaceLayout(props: {
 		defaultScale: (id) => config.value.defaultScales?.[id],
 
 		changed: (id) => {
-			if (props.active) capture(false, id);
+			if (props.active) capture(id);
 		},
 	});
 
 	const toolOpen = reactive<Partial<Record<WorkspaceTool, boolean>>>({});
 	const panelVisibility = reactive<Partial<Record<WorkspacePane, boolean>>>({});
-	const locked = ref(true),
-		loaded = ref(false);
+	// The live Dockview is the draft. Keep the exact entry layout, including unsaved
+	// session-local dimensions, separate from the shared layout and suspension state.
+	const beforeEdit = shallowRef<Pick<WorkspaceLayout, 'dock' | 'scales' | 'tools'>>();
+	const locked = computed(() => !beforeEdit.value);
+	const loaded = ref(false);
 	const { report } = new WorkspaceClient(props.ctx, props.ctx.signal);
 	const shared = inject(workspaceLayoutStateKey)!;
 	const owner = Symbol('layout-surface');
+	const orderDraft = shallowRef<string[]>();
+	const fileOrder = computed({
+		get: () => orderDraft.value ?? shared.values.get(profile.value)?.value.fileOrder,
+
+		set: (order: string[] | undefined) => {
+			if (props.active && !locked.value && loaded.value) orderDraft.value = order;
+		},
+	});
 	let generation = 0,
 		restoring = false,
 		applyingConstraints = false,
@@ -138,12 +149,13 @@ export function useWorkspaceLayout(props: {
 		);
 	}
 
-	function capture(force = false, changedScale?: WorkspacePane) {
+	function capture(changedScale?: WorkspacePane, saveEdit = false) {
 		if (
 			!api.value ||
 			!api.value.width ||
 			!api.value.height ||
 			!loaded.value ||
+			!locked.value ||
 			restoring ||
 			!currentProfile ||
 			disposed
@@ -152,7 +164,7 @@ export function useWorkspaceLayout(props: {
 		try {
 			const saved = shared.values.get(currentProfile)?.value;
 			// A font gesture changes no panels. Reuse the validated dock until a layout event.
-			if (changedScale === 'terminal' && saved) {
+			if (!saveEdit && changedScale === 'terminal' && saved) {
 				const local = presentation[currentProfile];
 				if (local) presentation[currentProfile] = { ...local, scales: { ...scales } };
 				if (saved.scales?.terminal !== scales.terminal) {
@@ -169,18 +181,27 @@ export function useWorkspaceLayout(props: {
 			const structure = dockStructure(dock, tools);
 			const structureChanged = structure !== currentStructure;
 			const sizesChanged = !gridResized && !sameDockSizes(sizes, currentSizes);
-			const layoutChanged = force || structureChanged || sizesChanged;
-			const preferred = presentation[currentProfile]?.sizes;
+			const layoutChanged = saveEdit || structureChanged || sizesChanged;
+			const preferred = saveEdit ? undefined : presentation[currentProfile]?.sizes;
 			presentation[currentProfile] = {
 				sizes: layoutChanged ? { ...preferred, ...sizes } : (preferred ?? sizes),
 				scales: { ...scales },
 			};
 			if (gridResized || layoutChanged) currentSizes = sizes;
 			if (!layoutChanged && changedScale !== 'terminal') return;
-			const savedScales = changedScale === 'terminal' ? { terminal: scales.terminal } : saved?.scales;
-			const value = WorkspaceLayoutSchema.parse({ version: 4, scales: savedScales, tools, locked: true, dock });
+			const order = saveEdit ? fileOrder.value : saved?.fileOrder;
+			const savedScales =
+				changedScale === 'terminal' ? { ...saved?.scales, terminal: scales.terminal } : saved?.scales;
+			const value = WorkspaceLayoutSchema.parse({
+				version: 4,
+				fileOrder: order?.length ? order : undefined,
+				scales: savedScales,
+				tools,
+				locked: true,
+				dock,
+			});
 			if (layoutChanged) currentStructure = structure;
-			shared.update(currentProfile, value, owner, force || structureChanged);
+			shared.update(currentProfile, value, owner, structureChanged);
 			appliedStructureRevision = shared.values.get(currentProfile)?.structureRevision;
 		} catch (cause) {
 			report(cause);
@@ -269,13 +290,23 @@ export function useWorkspaceLayout(props: {
 		appliedConfig = config.value;
 		currentProfile = target;
 		appliedStructureRevision = entry?.structureRevision;
-		const local = presentation[target];
+		applyLayout(target, saved, presentation[target]);
+	}
+
+	function applyLayout(
+		target: LayoutProfile,
+		saved?: Pick<WorkspaceLayout, 'dock' | 'scales' | 'tools'>,
+		local?: WorkspaceSessionPresentation[LayoutProfile],
+	) {
+		const dockview = api.value;
+		if (!dockview) return;
+		restoring = true;
+		beforeEdit.value = undefined;
+		orderDraft.value = undefined;
 		for (const id of Object.keys(scales) as WorkspacePane[]) delete scales[id];
 		Object.assign(scales, local?.scales ?? saved?.scales ?? {});
 		if (scales.terminal === undefined && saved?.scales?.terminal !== undefined)
 			scales.terminal = saved.scales.terminal;
-		// Editing is temporary UI state; reopening a session always uses normal mode.
-		if (!sameLayout) locked.value = true;
 		// Restore persisted tools per profile; transient tools keep their live state and drafts.
 		for (const id of Object.keys(toolOpen) as WorkspaceTool[]) if (!config.value.tools[id]) delete toolOpen[id];
 		for (const [id, options] of Object.entries(config.value.tools)) {
@@ -289,23 +320,23 @@ export function useWorkspaceLayout(props: {
 				layoutViewport();
 				defaults();
 			}
-			const dock = saved?.dock ?? (local && api.value.toJSON());
+			const dock = saved?.dock ?? (local && dockview.toJSON());
 			if (dock) {
 				// Install pane minimums at the saved grid size before fitting the viewport.
-				api.value.layout(dock.grid.width || viewport.width, dock.grid.height || viewport.height);
+				dockview.layout(dock.grid.width || viewport.width, dock.grid.height || viewport.height);
 				clearPanels();
-				api.value.fromJSON(local ? withDockSizes(dock, local.sizes) : dock);
+				dockview.fromJSON(local ? withDockSizes(dock, local.sizes) : dock);
 				// A workspace must have its primary pane and one visible pane per group.
 				if (
-					!api.value.getPanel(config.value.primary) ||
-					api.value.groups.some((group) => group.panels.length !== 1)
+					!dockview.getPanel(config.value.primary) ||
+					dockview.groups.some((group) => group.panels.length !== 1)
 				) {
 					defaults();
 				} else {
-					for (const panel of [...api.value.panels])
+					for (const panel of [...dockview.panels])
 						if (!config.value.regions.includes(panel.id as WorkspacePane)) panel.api.close();
-					for (const group of api.value.groups) group.header.hidden = locked.value;
-					for (const panel of api.value.panels) {
+					for (const group of dockview.groups) group.header.hidden = locked.value;
+					for (const panel of dockview.panels) {
 						panelSubscriptions.set(panel.id, panel.api.onDidVisibilityChange(visible));
 					}
 				}
@@ -315,13 +346,13 @@ export function useWorkspaceLayout(props: {
 			layoutViewport();
 			defaults();
 		}
-		for (const panel of api.value.panels) panel.api.setTitle(props.i18n.t(panel.id));
-		api.value.updateOptions({ locked: false, disableDnd: locked.value });
+		for (const panel of dockview.panels) panel.api.setTitle(props.i18n.t(panel.id));
+		dockview.updateOptions({ locked: false, disableDnd: locked.value });
 		visible();
 		syncConstraints();
-		const preferredSizes = dockSizes(api.value.toJSON());
+		const preferredSizes = dockSizes(dockview.toJSON());
 		layoutViewport();
-		const snapshot = api.value.toJSON();
+		const snapshot = dockview.toJSON();
 		currentStructure = dockStructure(snapshot, rememberedTools(target));
 		currentSizes = dockSizes(snapshot);
 		lastGridBounds = { width: snapshot.grid.width, height: snapshot.grid.height };
@@ -425,32 +456,62 @@ export function useWorkspaceLayout(props: {
 		},
 	);
 
-	function toggleLock() {
-		locked.value = !locked.value;
+	function syncEditing() {
 		for (const group of api.value?.groups ?? []) group.header.hidden = locked.value;
 		syncConstraints();
 		api.value?.updateOptions({ locked: false, disableDnd: locked.value });
-		capture();
+	}
+
+	function toggleEditing() {
+		if (!props.active || !loaded.value || !currentProfile || !api.value) return;
+		if (beforeEdit.value) {
+			applyLayout(currentProfile, beforeEdit.value);
+			return;
+		}
+		beforeEdit.value = {
+			dock: api.value.toJSON(),
+			scales: { ...scales },
+			tools: { ...toolOpen },
+		};
+		syncEditing();
+	}
+
+	function saveLayout() {
+		const initial = beforeEdit.value;
+		if (!initial || !props.active || !loaded.value || currentProfile !== profile.value) return;
+		restoring = true;
+		beforeEdit.value = undefined;
+		syncEditing();
+		restoring = false;
+		capture(initial.scales?.terminal !== scales.terminal ? 'terminal' : undefined, true);
+		orderDraft.value = undefined;
+		shared.saveInBackground();
 	}
 
 	function reset() {
-		restoring = true;
-		if (currentProfile) delete presentation[currentProfile];
+		if (!props.active || !loaded.value || locked.value) return;
+		orderDraft.value = [];
 		defaults();
-		restoring = false;
-		capture(true);
 	}
 
-	function togglePane(id: WorkspacePane) {
-		if (!loaded.value || !config.value.regions.includes(id)) return;
+	function setPane(id: WorkspacePane, show: boolean) {
+		if (
+			!props.active ||
+			locked.value ||
+			!loaded.value ||
+			id === config.value.primary ||
+			!config.value.regions.includes(id)
+		)
+			return;
 		const panel = api.value?.getPanel(id);
-		if (panel && id !== config.value.primary) {
+		if (!!panel === show) return;
+		toolOpen[id] = false;
+		if (panel) {
 			panel.api.close();
 			panelSubscriptions.get(id)?.dispose();
 			panelSubscriptions.delete(id);
 		} else add(id);
 		visible();
-		capture();
 	}
 
 	watch(toolOpen, () => {
@@ -474,7 +535,8 @@ export function useWorkspaceLayout(props: {
 		config,
 		minimumSize,
 		toolOpen,
-		togglePane,
+		setPane,
+		fileOrder,
 		api,
 		profile,
 		locked,
@@ -483,7 +545,8 @@ export function useWorkspaceLayout(props: {
 		ready,
 		resize,
 		resizeViewport,
-		toggleLock,
+		toggleEditing,
+		saveLayout,
 		reset,
 	};
 }

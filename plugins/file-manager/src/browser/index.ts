@@ -16,7 +16,7 @@ import { PreviewDocument } from './preview-document.js';
 import { EditorPreferences } from './editor-preferences.js';
 import { FileManagerWindow } from './file-manager-window.js';
 import { FileManagerResume } from './file-manager-resume.js';
-import { FilePreferences } from './file-preferences.js';
+import { FilePreferences, filePreferencesKey } from './file-preferences.js';
 import { useFileManagerI18n, registerFileNotices } from './file-manager-i18n.js';
 
 export const activate: PluginModuleApi['activate'] = (context) => {
@@ -117,6 +117,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 			if (!batch) {
 				const i18n = useFileManagerI18n();
 				const files = api.bindWindow(view, view);
+				provide(filePreferencesKey, preferences);
 
 				return () =>
 					services.value

@@ -87,6 +87,12 @@ const PaneScalesSchema = z.object({
 
 export const WorkspaceLayoutSchema = z.object({
 	version: z.literal(4),
+	/** Opaque action IDs from the optional files panel. */
+	fileOrder: z
+		.array(z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/))
+		.max(64)
+		.refine((ids) => new Set(ids).size === ids.length)
+		.optional(),
 	tools: z.partialRecord(WorkspaceToolSchema, z.boolean()).optional(),
 	/** Per-width-profile presentation choices. */
 	scales: PaneScalesSchema.optional(),

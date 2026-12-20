@@ -15,7 +15,7 @@
 			i18n: FileManagerI18n;
 		}
 	>();
-	const emit = defineEmits<{ scale: [value: number] }>();
+	const emit = defineEmits<{ scale: [value: number]; 'update:order': [value: string[]] }>();
 	const navigation = inject(fileNavigationKey, undefined);
 	const entry = computed(() => props.window.get(props.ownerId));
 	const { t } = props.i18n;
@@ -34,6 +34,9 @@
 				:manager="window"
 				:i18n="i18n"
 				:files-only="filesOnly"
+				:order="order"
+				:editing="editing"
+				@update:order="emit('update:order', $event)"
 				:sheet="sheet"
 				:scale="scale"
 				:terminal-directory="terminalDirectory"

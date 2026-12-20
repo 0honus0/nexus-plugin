@@ -151,7 +151,7 @@ test('a file panel opens its owner only on first reveal and survives reactivatio
 	const { createServer } = await import('vite');
 	const { default: vue } = await import('@vitejs/plugin-vue');
 	const { resolve } = await import('node:path');
-	const { createRenderer, shallowRef, ssrContextKey, nextTick, reactive } = await import('vue');
+	const { createRenderer, h, shallowRef, ssrContextKey, nextTick, reactive } = await import('vue');
 	const server = await createServer({
 		root: resolve(import.meta.dirname, '..'),
 		configFile: false,
@@ -163,10 +163,15 @@ test('a file panel opens its owner only on first reveal and survives reactivatio
 	const { default: Pane } = await server.ssrLoadModule('/src/browser/WorkspaceFilePane.vue');
 	const { workspaceFileWindowKey } = await server.ssrLoadModule('/src/browser/workspace-file-window.ts');
 	const { panePresentationKey } = await server.ssrLoadModule('/src/browser/presentation/pane-presentation.ts');
+	// Mount the real pane with its declared props and model, omitting only the SSR template.
+	Pane.render = () => null;
 	const owner = shallowRef({ openSession: t.mock.fn((_id, target) => target.endpoint.binding) });
 	const props = reactive({
 		ctx: { signal: new AbortController().signal },
 		active: false,
+		sheet: false,
+		editing: false,
+		terminalAvailable: false,
 		session: {
 			id: 'tab',
 			connectionId: 'ssh',
@@ -176,14 +181,15 @@ test('a file panel opens its owner only on first reveal and survives reactivatio
 	const app = createRenderer({
 		createComment: () => ({}),
 
+		parentNode: () => ({}),
+
+		nextSibling: () => null,
+
 		insert() {},
 
 		remove() {},
 	}).createApp({
-		setup() {
-			Pane.setup(props, { expose() {} });
-			return () => null;
-		},
+		render: () => h(Pane, props),
 	});
 	app.provide(ssrContextKey, {});
 	app.provide(workspaceFileWindowKey, owner);

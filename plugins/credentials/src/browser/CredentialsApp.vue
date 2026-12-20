@@ -58,6 +58,9 @@
 		);
 	});
 
+	const catalogScroll = ref<HTMLElement>();
+	const UiVirtualGrid = props.ui.getUiVirtualGrid();
+
 	function clearFilters() {
 		search.value = '';
 		type.value = 'all';
@@ -131,61 +134,76 @@
 				:title="t('add')"
 				@click="edit()"
 			>
-				<Plus :size="20" aria-hidden="true" />
+				<Plus :size="18" aria-hidden="true" />
 			</UiButton>
 		</header>
 		<div
+			ref="catalogScroll"
 			class="credentials-list plugin-catalog__list"
 			:data-empty="(loaded && !entries.length) || undefined"
 			:data-loading="(!loaded && loading) || undefined"
 			:aria-busy="loading"
 		>
-			<UiCard
-				v-for="{ item, label, actionName } in entries"
-				:key="item.id"
-				class="credentials-card plugin-catalog__card"
-				:data-type="item.type"
-				:title="label"
-				:action-label="t('edit') + ' · ' + label + ' · ' + item.username + ' · ' + t(item.type + 'Type')"
-				:icon="item.type === 'password' ? LockKeyhole : KeyRound"
-				tone="primary"
-				@select="edit(item)"
+			<UiVirtualGrid
+				v-if="entries.length"
+				:scroll-element="catalogScroll"
+				:items="entries"
+				:item-key="(entry) => entry.item.id"
+				:min-width="285"
+				:query="search"
+				:reset-key="type"
 			>
-				<template #title-end>
-					<span class="credentials-card__badge">{{ t('tile.' + item.type) }}</span>
-				</template>
-				<template #description>
-					<span class="credentials-card__subtitle">
-						<span class="credentials-card__username" :title="item.username">{{ item.username }}</span>
-						<span v-if="(item.updatedAt || item.createdAt) > 0" class="credentials-card__updated">
-							· {{ dateFormatter.format(item.updatedAt || item.createdAt) }}
-						</span>
-					</span>
-				</template>
-				<template #actions>
-					<UiButton
-						appearance="subtle"
-						density="compact"
-						icon-only
-						:title="t('editShort')"
-						:aria-label="t('editShort') + ' · ' + actionName"
-						@click="edit(item)"
+				<template #item="{ item: { item, label, actionName } }">
+					<UiCard
+						class="credentials-card plugin-catalog__card"
+						:data-type="item.type"
+						:title="label"
+						:action-label="
+							t('edit') + ' · ' + label + ' · ' + item.username + ' · ' + t(item.type + 'Type')
+						"
+						:icon="item.type === 'password' ? LockKeyhole : KeyRound"
+						tone="primary"
+						@select="edit(item)"
 					>
-						<Pencil :size="15" aria-hidden="true" />
-					</UiButton>
-					<UiButton
-						appearance="subtle"
-						density="compact"
-						tone="danger"
-						icon-only
-						:title="t('delete')"
-						:aria-label="t('delete') + ' · ' + actionName"
-						@click="confirmDelete(item)"
-					>
-						<Trash2 :size="15" aria-hidden="true" />
-					</UiButton>
+						<template #title-end>
+							<span class="credentials-card__badge">{{ t('tile.' + item.type) }}</span>
+						</template>
+						<template #description>
+							<span class="credentials-card__subtitle">
+								<span class="credentials-card__username" :title="item.username">{{
+									item.username
+								}}</span>
+								<span v-if="(item.updatedAt || item.createdAt) > 0" class="credentials-card__updated">
+									· {{ dateFormatter.format(item.updatedAt || item.createdAt) }}
+								</span>
+							</span>
+						</template>
+						<template #actions>
+							<UiButton
+								appearance="subtle"
+								density="compact"
+								icon-only
+								:title="t('editShort')"
+								:aria-label="t('editShort') + ' · ' + actionName"
+								@click="edit(item)"
+							>
+								<Pencil :size="15" aria-hidden="true" />
+							</UiButton>
+							<UiButton
+								appearance="subtle"
+								density="compact"
+								tone="danger"
+								icon-only
+								:title="t('delete')"
+								:aria-label="t('delete') + ' · ' + actionName"
+								@click="confirmDelete(item)"
+							>
+								<Trash2 :size="15" aria-hidden="true" />
+							</UiButton>
+						</template>
+					</UiCard>
 				</template>
-			</UiCard>
+			</UiVirtualGrid>
 			<UiLoadingTiles v-if="!loaded && loading" class="plugin-catalog__empty" :label="t('loadingCredentials')" />
 			<UiEmptyState
 				v-else-if="!loaded"

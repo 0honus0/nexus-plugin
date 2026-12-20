@@ -8,8 +8,9 @@
 	import type { Connection } from '@nexus-terminal/connections/connections-client-api';
 	import type { WorkspaceI18n } from '../workspace-i18n.js';
 	import ConnectionEndpoint from './ConnectionEndpoint.vue';
-	import ConnectionGroups from './ConnectionGroups.vue';
 	const { ui, network } = useWorkspaceServices();
+	const catalogScroll = ref<HTMLElement>();
+	const UiVirtualGrid = ui.getUiVirtualGrid();
 	const UiCard = ui.getUiCard();
 	const props = defineProps<{
 		connections: Connection[];
@@ -86,6 +87,7 @@
 </script>
 <template>
 	<div
+		ref="catalogScroll"
 		class="workspace-home"
 		:data-empty="(connectionsLoaded && !groups.size) || undefined"
 		:data-loading="(loadingConnections && !connections.length) || undefined"
@@ -139,19 +141,19 @@
 						{{ t('connectionsUnavailable') }}
 					</p>
 				</div>
-				<ConnectionGroups
+				<UiVirtualGrid
 					v-show="groups.size"
 					:groups="groups"
+					:scroll-element="catalogScroll"
+					item-key="id"
+					:min-width="272"
 					:ungrouped="t('ungrouped')"
 					:query="query"
 					:format-count="n"
 					:keep-open="openingGroups"
-					v-slot="{ tag }"
 				>
-					<div class="workspace-connections">
+					<template #item="{ item: connection }">
 						<UiCard
-							v-for="connection in groups.get(tag)"
-							:key="connection.id"
 							class="workspace-connection-card"
 							:title="connection.name"
 							:description="address(connection)"
@@ -201,8 +203,8 @@
 								<Zap v-else class="workspace-connection-ready" :size="18" aria-hidden="true" />
 							</template>
 						</UiCard>
-					</div>
-				</ConnectionGroups>
+					</template>
+				</UiVirtualGrid>
 				<UiEmptyState
 					v-if="connectionsLoaded && !connections.length"
 					raised

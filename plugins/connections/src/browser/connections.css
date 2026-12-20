@@ -18,12 +18,6 @@
 	padding-block-start: 8px;
 }
 
-.connections-group-cards {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(min(100%, 312px), 1fr));
-	gap: 12px;
-}
-
 .connections-app .connections-card[data-ui='card'] {
 	--_protocol-tone: var(--ui-primary);
 	--catalog-card-tone: var(--_protocol-tone);

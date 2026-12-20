@@ -1,5 +1,6 @@
 import type {} from 'nexus-terminal/browser';
 import type UiCard from './components/UiCard.vue';
+import type UiVirtualGrid from './components/UiVirtualGrid.vue';
 import type UiTabs from './components/UiTabs.vue';
 import type UiCombobox from './components/UiCombobox.vue';
 import type { useInputScale } from './use-input-scale.mjs';
@@ -18,6 +19,7 @@ export interface CatalogFocus {
 
 export interface CatalogUiApi {
 	getUiCard(): typeof UiCard;
+	getUiVirtualGrid(): typeof UiVirtualGrid;
 	getUiCombobox(): typeof UiCombobox;
 	getUiTabs(): typeof UiTabs;
 	readonly useInputScale: typeof useInputScale;

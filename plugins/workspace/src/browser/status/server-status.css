@@ -689,6 +689,9 @@ button.live-state:focus-visible {
 }
 .range-tabs {
 	display: grid;
+	justify-self: center;
+	width: min(100%, calc(158px / var(--status-scale, 1)));
+	box-sizing: border-box;
 	grid-template-columns: repeat(4, minmax(0, 1fr));
 	gap: calc(2px / var(--status-scale, 1));
 	min-width: 0;
@@ -703,9 +706,9 @@ button.live-state:focus-visible {
 	align-items: center;
 	justify-content: center;
 	min-width: 0;
-	height: calc(20px / var(--status-scale, 1));
-	min-height: calc(20px / var(--status-scale, 1));
-	padding: 0 calc(5px / var(--status-scale, 1));
+	height: calc(18px / var(--status-scale, 1));
+	min-height: calc(18px / var(--status-scale, 1));
+	padding: 0 calc(3px / var(--status-scale, 1));
 	border: 0;
 	border-radius: 999px;
 	background: transparent;
@@ -805,6 +808,34 @@ button.live-state:focus-visible {
 		grid-column: auto;
 	}
 }
+/* Grow the summary with the panel, keeping labels within the available line width.
+   The history view reserves extra vertical space for its chart instead. */
+@container status-content (min-height: 320px) and (min-width: 151px) {
+	.monitor-content:not(.has-history) .metric-list {
+		--metric-icon-size: clamp(24px, min(6.5cqh, 14cqw), 40px);
+		--metric-track-height: clamp(14px, 3.6cqh, 22px);
+		font-size: clamp(1em, min(8px + 1.5cqh, 6.2cqw), 17px);
+	}
+	.monitor-content:not(.has-history) .metric-icon {
+		width: calc(var(--metric-icon-size) / var(--status-scale, 1));
+		height: calc(var(--metric-icon-size) / var(--status-scale, 1));
+	}
+	.monitor-content:not(.has-history) .metric-icon svg {
+		width: 76%;
+		height: 76%;
+	}
+	.monitor-content:not(.has-history) .metric-track {
+		height: calc(var(--metric-track-height) / var(--status-scale, 1));
+		min-height: calc(var(--metric-track-height) / var(--status-scale, 1));
+	}
+	.monitor-content:not(.has-history) .metric-value {
+		line-height: 1.2;
+	}
+	.monitor-content:not(.has-history) .metric-body {
+		gap: calc(clamp(9px, 2.55cqh, 15px) / var(--status-scale, 1));
+	}
+}
+
 @media (prefers-reduced-motion: reduce) {
 	.status-loading-card::after {
 		animation: none;
@@ -1005,7 +1036,12 @@ button.live-state:focus-visible {
 		height: calc(28px / var(--status-scale, 1));
 	}
 	.range-tabs button {
-		min-height: calc(30px / var(--status-scale, 1));
+		position: relative;
+	}
+	.range-tabs button::after {
+		content: '';
+		position: absolute;
+		inset: calc(-6px / var(--status-scale, 1)) 0;
 	}
 	.status-touch-target {
 		min-height: 44px;

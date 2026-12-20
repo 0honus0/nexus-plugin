@@ -67,7 +67,27 @@ fn valid_layout(layout: &mut Value) -> bool {
     if layout["version"].as_f64() != Some(4.) || !layout["locked"].is_boolean() {
         return false;
     }
-    retain(layout, &["version", "tools", "scales", "locked", "dock"]);
+    retain(
+        layout,
+        &["version", "tools", "scales", "locked", "dock", "fileOrder"],
+    );
+    if let Some(order) = layout.get("fileOrder") {
+        let mut seen = HashSet::new();
+        if !order.as_array().is_some_and(|items| {
+            items.len() <= 64
+                && items.iter().all(|item| {
+                    item.as_str().is_some_and(|id| {
+                        (1..=64).contains(&id.len())
+                            && id
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                            && seen.insert(id)
+                    })
+                })
+        }) {
+            return false;
+        }
+    }
     if let Some(tools) = layout.get("tools") {
         if !tools.as_object().is_some_and(|map| {
             map.iter().all(|(k, v)| {

@@ -12,6 +12,7 @@
 		Eye,
 		EyeOff,
 		ListFilter,
+		Star,
 		Ellipsis,
 		Info,
 		Square,
@@ -42,6 +43,8 @@
 	import { fileMenuContext, fileMenuTargets, type FileMenuContext } from './files/file-menu';
 	import { useFileOrder } from './files/use-file-order';
 	import type { FileSort, FileSortField } from './files/file-order';
+	import FileToolbarEditor from './files/FileToolbarEditor.vue';
+	import { orderedActions, type ToolbarAction } from './files/toolbar-order';
 	import FileList from './files/FileList.vue';
 	import type { FileEntry } from '../shared/workspace-file-types';
 	import { useFileSearch } from './files/use-file-search';
@@ -76,9 +79,11 @@
 		terminalDirectory?: FileTerminalDirectoryApi;
 		scale?: number;
 		filesOnly?: boolean;
+		order?: readonly string[];
+		editing?: boolean;
 		sheet?: boolean;
 	}>();
-	const emit = defineEmits<{ scale: [value: number] }>();
+	const emit = defineEmits<{ scale: [value: number]; 'update:order': [value: string[]] }>();
 	const { t } = props.i18n;
 	const listNavigation = useTemplateRef<FileManagerListNavigation>('fileList');
 	const lifetime = new AbortController();
@@ -114,7 +119,6 @@
 	});
 	const searchInput = ref<InstanceType<typeof UiInput>>();
 	const surface = ref<HTMLElement>(),
-		searchTrigger = ref<InstanceType<typeof UiButton>>(),
 		searchDock = ref<HTMLElement>(),
 		searchExpanded = ref(false),
 		sort = ref<FileSort>({ field: 'name', direction: 'asc' });
@@ -591,6 +595,7 @@
 
 	function shortcut(event: KeyboardEvent) {
 		if (
+			props.editing ||
 			!props.enabled ||
 			!loaded.value ||
 			directoryChanging.value ||
@@ -676,7 +681,9 @@
 	function closeSearch() {
 		search.value = '';
 		searchExpanded.value = false;
-		void nextTick(() => searchTrigger.value?.$el.focus({ preventScroll: true }));
+		void nextTick(() =>
+			surface.value?.querySelector<HTMLElement>('.workspace-file-search-trigger')?.focus({ preventScroll: true }),
+		);
 	}
 
 	function clearSearch() {
@@ -729,6 +736,111 @@
 		const divisor = { B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3 }[unit];
 		return props.i18n.n(Math.round((bytes / divisor) * 10) / 10) + ' ' + unit;
 	}
+
+	const toolbar = computed(() => {
+		const syncDisabled = !props.terminalDirectory || !directoryReady.value || !props.connected || !!syncing.value;
+		const actions: ToolbarAction[] = [
+			{
+				id: 'upload',
+				icon: Upload,
+				label: t('upload'),
+				write: true,
+
+				run: () => uploadInput.value?.click(),
+			},
+			{
+				id: 'uploadDirectory',
+				icon: FolderUp,
+				label: t('uploadDirectory'),
+				write: true,
+				run: chooseUploadDirectory,
+			},
+			{
+				id: 'refresh',
+				icon: RefreshCw,
+				label: t('refreshFiles'),
+				disabled: !props.enabled,
+				loading: showRefreshLoading.value || showSortLoading.value,
+
+				run: () => files.load(),
+			},
+			{
+				id: 'search',
+				icon: Search,
+				label: t('searchFiles'),
+				hidden: props.filesOnly || (searchExpanded.value && !props.editing),
+				disabled: !directoryReady.value,
+				run: showSearch,
+			},
+			{ id: 'sort', icon: ListFilter, label: t('sortFiles') },
+			{
+				id: 'hidden',
+				icon: showHidden.value ? Eye : EyeOff,
+				label: t('showHidden'),
+				pressed: showHidden.value,
+
+				run: () => {
+					showHidden.value = !showHidden.value;
+				},
+			},
+			{
+				id: 'mkdir',
+				icon: FolderPlus,
+				label: t('mkdir'),
+				write: true,
+
+				run: () => operations.open('mkdir', []),
+			},
+			{
+				id: 'file',
+				icon: FilePlus,
+				label: t('file'),
+				write: true,
+
+				run: () => operations.open('file', []),
+			},
+			{
+				id: 'select',
+				icon: ListChecks,
+				label: t(multiSelect.value ? 'finishSelectingFiles' : 'selectFiles'),
+				pressed: multiSelect.value,
+				hidden: !touchAvailable.value,
+				disabled: !directoryReady.value,
+				run: toggleMultiSelect,
+			},
+			{
+				id: 'toTerminal',
+				icon: Terminal,
+				label: t(
+					props.terminalDirectory || props.editing
+						? 'filesMenu.terminalToFiles'
+						: 'filesMenu.syncUnavailable',
+				),
+				hidden: props.filesOnly,
+				disabled: syncDisabled,
+				loading: syncing.value === 'toTerminal',
+
+				run: () => synchronize('toTerminal'),
+			},
+			{
+				id: 'fromTerminal',
+				icon: FolderSync,
+				label: t(
+					props.terminalDirectory || props.editing
+						? 'filesMenu.filesToTerminal'
+						: 'filesMenu.syncUnavailable',
+				),
+				hidden: props.filesOnly,
+				disabled: syncDisabled,
+				loading: syncing.value === 'fromTerminal',
+
+				run: () => synchronize('fromTerminal'),
+			},
+			{ id: 'favorites', icon: Star, label: t('tools.favorites') },
+		];
+		return orderedActions(actions, props.order);
+	});
+	const visibleTools = computed(() => toolbar.value.filter((action) => !action.hidden));
 
 	const listProps = computed<FileManagerListProps>(() => ({
 		entries: visibleRows.value,
@@ -797,136 +909,74 @@
 		<input ref="uploadInput" type="file" multiple hidden @change="uploadSelected" />
 		<input ref="directoryInput" type="file" webkitdirectory hidden @change="uploadDirectoryInput" />
 		<div class="workspace-file-header">
+			<FileToolbarEditor
+				v-if="editing"
+				:actions="toolbar"
+				:i18n="i18n"
+				@update:order="emit('update:order', $event)"
+			/>
 			<div
+				v-else
 				class="workspace-file-tools"
 				:data-submitting-move="(directoryReady && operations.submittingMove.value) || undefined"
 			>
-				<UiButton
-					class="workspace-file-write"
-					appearance="ghost"
-					icon-only
-					:aria-label="t('upload')"
-					:title="t('upload')"
-					:disabled="!canWriteDirectory"
-					@click="uploadInput?.click()"
-					><Upload :size="16" aria-hidden="true"
-				/></UiButton>
-				<UiButton
-					class="workspace-file-write"
-					appearance="ghost"
-					icon-only
-					:disabled="!canWriteDirectory"
-					:aria-label="t('uploadDirectory')"
-					:title="t('uploadDirectory')"
-					@click="chooseUploadDirectory"
-					><FolderUp :size="16"
-				/></UiButton>
-				<UiButton
-					appearance="ghost"
-					icon-only
-					:aria-label="t('refreshFiles')"
-					:title="t('refreshFiles')"
-					:loading="showRefreshLoading || showSortLoading"
-					loading-animation="spinner"
-					:disabled="!enabled"
-					@click="files.load()"
-					><RefreshCw :size="16"
-				/></UiButton>
-				<Teleport v-if="!searchExpanded && (!filesOnly || searchDock)" :to="searchDock" :disabled="!filesOnly">
+				<template v-for="tool in visibleTools" :key="tool.id">
+					<UiDropdownMenu v-if="tool.id === 'sort'" :items="sortItems" @select="changeSort">
+						<UiButton appearance="ghost" icon-only :aria-label="tool.label" :title="tool.label">
+							<ListFilter :size="16" />
+						</UiButton>
+					</UiDropdownMenu>
+					<PathFavorites
+						v-else-if="tool.id === 'favorites'"
+						:path="path"
+						:enabled="enabled && loaded"
+						:i18n="i18n"
+						:navigate="files.load"
+						:terminal="
+							!filesOnly && connected && terminalDirectory
+								? (directory) => synchronize('toTerminal', directory)
+								: undefined
+						"
+					/>
 					<UiButton
-						ref="searchTrigger"
-						class="workspace-file-search-trigger"
+						v-else
 						appearance="ghost"
 						icon-only
-						:aria-label="t('searchFiles')"
-						:title="t('searchFiles')"
-						:disabled="!directoryReady"
-						@click="showSearch"
-						><Search :size="16"
-					/></UiButton>
-				</Teleport>
-				<UiDropdownMenu :items="sortItems" @select="changeSort"
-					><UiButton appearance="ghost" icon-only :aria-label="t('sortFiles')" :title="t('sortFiles')"
-						><ListFilter :size="16" /></UiButton
-				></UiDropdownMenu>
-				<UiButton
-					appearance="ghost"
-					icon-only
-					:aria-label="t('showHidden')"
-					:title="t('showHidden')"
-					:aria-pressed="showHidden"
-					@click="showHidden = !showHidden"
-					><component :is="showHidden ? Eye : EyeOff" :size="16"
-				/></UiButton>
-				<UiButton
-					class="workspace-file-write"
-					appearance="ghost"
-					icon-only
-					:aria-label="t('mkdir')"
-					:title="t('mkdir')"
-					:disabled="!canWriteDirectory"
-					@click="operations.open('mkdir', [])"
-					><FolderPlus :size="16"
-				/></UiButton>
-				<UiButton
-					class="workspace-file-write"
-					appearance="ghost"
-					icon-only
-					:aria-label="t('file')"
-					:title="t('file')"
-					:disabled="!canWriteDirectory"
-					@click="operations.open('file', [])"
-					><FilePlus :size="16"
-				/></UiButton>
-				<UiButton
-					v-if="touchAvailable"
-					appearance="ghost"
-					icon-only
-					:aria-label="t(multiSelect ? 'finishSelectingFiles' : 'selectFiles')"
-					:title="t(multiSelect ? 'finishSelectingFiles' : 'selectFiles')"
-					:aria-pressed="multiSelect"
-					:tone="multiSelect ? 'primary' : 'neutral'"
-					:disabled="!directoryReady"
-					@click="toggleMultiSelect"
-					><ListChecks :size="16"
-				/></UiButton>
-				<template v-if="!filesOnly">
-					<UiButton
-						appearance="ghost"
-						icon-only
-						:aria-label="t('filesMenu.terminalToFiles')"
-						:title="t(terminalDirectory ? 'filesMenu.terminalToFiles' : 'filesMenu.syncUnavailable')"
-						:loading="syncing === 'toTerminal'"
+						:class="{
+							'workspace-file-write': tool.write,
+							'workspace-file-search-trigger': tool.id === 'search',
+						}"
+						:aria-label="tool.label"
+						:title="tool.label"
+						:aria-pressed="tool.pressed"
+						:tone="tool.id === 'select' && tool.pressed ? 'primary' : 'neutral'"
+						:disabled="tool.write ? !canWriteDirectory : tool.disabled"
+						:loading="tool.loading"
 						loading-animation="spinner"
-						:disabled="!terminalDirectory || !directoryReady || !connected || !!syncing"
-						@click="synchronize('toTerminal')"
-						><Terminal :size="16"
-					/></UiButton>
-					<UiButton
-						appearance="ghost"
-						icon-only
-						:aria-label="t('filesMenu.filesToTerminal')"
-						:title="t(terminalDirectory ? 'filesMenu.filesToTerminal' : 'filesMenu.syncUnavailable')"
-						:loading="syncing === 'fromTerminal'"
-						loading-animation="spinner"
-						:disabled="!terminalDirectory || !directoryReady || !connected || !!syncing"
-						@click="synchronize('fromTerminal')"
-						><FolderSync :size="16"
-					/></UiButton>
+						@click="tool.run?.()"
+					>
+						<component :is="tool.icon" :size="16" aria-hidden="true" />
+					</UiButton>
 				</template>
-				<PathFavorites
-					:path="path"
-					:enabled="enabled && loaded"
-					:i18n="i18n"
-					:navigate="files.load"
-					:terminal="
-						!filesOnly && connected && terminalDirectory
-							? (directory) => synchronize('toTerminal', directory)
-							: undefined
-					"
-				/>
 			</div>
-			<Teleport v-if="searchExpanded && (!filesOnly || searchDock)" :to="searchDock" :disabled="!filesOnly">
+			<Teleport v-if="filesOnly && searchDock && !searchExpanded" :to="searchDock">
+				<UiButton
+					class="workspace-file-search-trigger"
+					appearance="ghost"
+					icon-only
+					:aria-label="t('searchFiles')"
+					:title="t('searchFiles')"
+					:disabled="!directoryReady || editing"
+					@click="showSearch"
+				>
+					<Search :size="16" />
+				</UiButton>
+			</Teleport>
+			<Teleport
+				v-if="!editing && searchExpanded && (!filesOnly || searchDock)"
+				:to="searchDock"
+				:disabled="!filesOnly"
+			>
 				<form
 					class="workspace-file-search"
 					role="search"
@@ -1132,26 +1182,13 @@
 	.workspace-file-tools > :deep([data-ui='button']) {
 		--ui-button-height: var(--workspace-file-action-size);
 		--ui-button-radius: 8px;
-		--ui-button-border: light-dark(transparent, var(--workspace-panel-edge));
+		--ui-button-border: color-mix(in srgb, var(--ui-text) 12%, transparent);
 		--ui-button-hover-border: color-mix(in srgb, var(--ui-primary) 28%, var(--ui-border));
 		flex: none;
 	}
 	.workspace-file-tools > :deep([data-ui='button']:is([aria-expanded='true'], [aria-pressed='true'])) {
 		--ui-button-background: color-mix(in srgb, var(--ui-primary) 14%, var(--ui-surface));
 		--ui-button-text: var(--ui-primary);
-	}
-	.workspace-files:not([data-files-only]) .workspace-file-tools {
-		--workspace-file-columns: 5;
-		display: grid;
-		grid-template-columns: repeat(var(--workspace-file-columns), minmax(0, 1fr));
-	}
-	.workspace-files:not([data-files-only]) .workspace-file-tools:has(> button:nth-of-type(11)) {
-		--workspace-file-columns: 6;
-	}
-	.workspace-files:not([data-files-only]) .workspace-file-tools > :deep([data-ui='button']) {
-		--ui-button-border: var(--workspace-panel-edge);
-		inline-size: 100%;
-		min-inline-size: 0;
 	}
 	.workspace-file-tools[data-submitting-move] :deep(.workspace-file-write:disabled) {
 		--ui-button-disabled-background: var(--ui-button-background, transparent);
@@ -1234,33 +1271,11 @@
 		--ui-button-height: var(--workspace-control-height);
 		--ui-button-text: var(--ui-muted);
 	}
-	/* A single row needs 28px per button, 4px between buttons and 18px of toolbar padding. */
-	@container file-pane (min-width: 334px) {
-		.workspace-files:not([data-files-only]) .workspace-file-tools:not(:has(> button:nth-of-type(11))) {
-			--workspace-file-columns: 10;
-		}
-	}
-	@container file-pane (min-width: 366px) {
-		.workspace-files:not([data-files-only])
-			.workspace-file-tools:has(> button:nth-of-type(11)):not(:has(> button:nth-of-type(12))) {
-			--workspace-file-columns: 11;
-		}
-	}
-	@container file-pane (min-width: 398px) {
-		.workspace-files:not([data-files-only]) .workspace-file-tools:has(> button:nth-of-type(12)) {
-			--workspace-file-columns: 12;
-		}
-	}
 	@container file-pane (max-width: 610px) {
 		[data-files-only] .workspace-file-header {
 			grid-template-columns: minmax(0, 1fr);
 			gap: 6px;
 			padding: 10px;
-		}
-		[data-files-only] .workspace-file-tools {
-			display: grid;
-			grid-template-columns: repeat(auto-fit, minmax(var(--workspace-file-action-size), 1fr));
-			justify-items: center;
 		}
 	}
 	@container file-pane (max-width: 345px) {
@@ -1268,31 +1283,22 @@
 			gap: 4px;
 		}
 	}
+	.workspace-files:not([data-files-only]) .workspace-file-tools {
+		--workspace-file-action-size: 24px;
+		gap: 3px 1px;
+	}
 	@media (pointer: coarse) {
-		.workspace-file-tools {
+		[data-files-only] .workspace-file-tools {
 			--workspace-file-action-size: var(--ui-control-height-touch, 44px);
 		}
 		.workspace-files:not([data-files-only]) .workspace-file-tools {
-			grid-template-columns: repeat(auto-fit, minmax(var(--workspace-file-action-size), 1fr));
+			container-type: inline-size;
+			--workspace-file-action-size: var(--ui-control-height-compact, 28px);
 		}
-	}
-	/* Keep full-size touch targets without stacking tools over the virtual list. */
-	@container file-pane (max-height: 315px) {
-		.workspace-files[data-sheet]:not([data-files-only]) .workspace-file-tools {
-			grid-template-columns: none;
-			grid-auto-flow: column;
-			grid-auto-columns: minmax(var(--workspace-file-action-size), 1fr);
-			overflow-x: auto;
-			overscroll-behavior-inline: contain;
-			scroll-snap-type: x proximity;
-		}
-		.workspace-files[data-sheet] .workspace-file-tools > :deep([data-ui='button']) {
-			scroll-snap-align: start;
-		}
-	}
-	@container file-pane (max-height: 315px) and (max-width: 300px) {
-		.workspace-file-tools {
-			gap: 8px;
+		/* Use the same button width on every line, including a partially filled last row. */
+		.workspace-files:not([data-files-only]) .workspace-file-tools > :deep([data-ui='button']) {
+			min-inline-size: 24px;
+			inline-size: clamp(24px, 8cqw, var(--workspace-file-action-size));
 		}
 	}
 	@container file-pane (max-height: 220px) {

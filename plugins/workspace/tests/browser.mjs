@@ -187,6 +187,32 @@ try {
 		await check(1.2, 'running');
 	}
 
+	async function verifyBackgroundPreviews() {
+		await page.getByRole('button', { name: 'Terminal settings', exact: true }).click();
+		await page.getByRole('tab', { name: 'Background', exact: true }).click();
+		const grid = page.locator('.workspace-background-preset-grid');
+		const stages = grid.locator('.workspace-background-preset-stage');
+		const frames = grid.locator('iframe');
+		await expect(stages).toHaveCount(20);
+		const poster = stages.first().locator('.workspace-background-image');
+		await expect(poster).toHaveCSS('background-image', /^url\("data:image\/webp/u);
+		await expect(frames).toHaveCount(0);
+		await stages.first().hover();
+		await expect(frames).toHaveCount(1);
+		await page.emulateMedia({ reducedMotion: 'reduce' });
+		await expect(frames).toHaveCount(0);
+		await expect(poster).toBeVisible();
+		await page.emulateMedia({ reducedMotion: 'no-preference' });
+		await expect(frames).toHaveCount(1);
+		await page.mouse.move(0, 0);
+		await expect(frames).toHaveCount(0);
+		await stages.last().scrollIntoViewIfNeeded();
+		await expect(stages.last().locator('iframe')).toHaveCount(1);
+		await page.keyboard.press('Escape');
+		await expect(grid).toBeHidden();
+		await expect(frames).toHaveCount(0);
+	}
+
 	async function terminalInput() {
 		const appearance = plugin('workspace') + '/appearance';
 		const previous = await request(appearance);
@@ -233,6 +259,8 @@ try {
 		await expect(page.locator('.xterm-rows')).toContainText('fixture$');
 		await page.locator('.xterm-screen').click();
 		await verifyBackgroundMotion();
+		await verifyBackgroundPreviews();
+		await page.locator('.xterm-screen').click();
 		await setBackground(applied.version, previous.settings);
 		await page.keyboard.type('EchoTest123');
 		await expect(page.locator('.xterm-rows')).toContainText('EchoTest123');
@@ -301,6 +329,147 @@ try {
 		await expect(copyRequest).toHaveCount(0);
 		await expect(page.locator('.workspace-copy-request')).toHaveCount(0);
 		console.log('OSC 52 source, preview and cancellation verified');
+	}
+
+	async function editTerminalLayout() {
+		const action = (name) => page.getByRole('button', { name, exact: true });
+
+		const tools = page.locator('.workspace-file-tools:visible');
+		await expect(tools).toBeVisible();
+		await expect(action('Files')).toHaveCount(0);
+
+		// A touch release must clear the divider without waiting for another tap.
+		for (const direction of ['horizontal', 'vertical']) {
+			const divider = page
+				.locator('.workspace-dock-theme .dv-' + direction + ' > .dv-sash-container > .dv-sash:visible')
+				.first();
+			await divider.tap();
+			await divider.evaluate(async (element) => {
+				// Releasing a tap can cancel the press transition before it finishes.
+				await Promise.allSettled(element.getAnimations().map((animation) => animation.finished));
+			});
+			await expect(divider).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+		}
+
+		// A 320px touch pane has 300px left after horizontal padding.
+		const checkToolbar = async () => {
+			for (const [width, rows] of [
+				[300, 1],
+				[210, 2],
+			]) {
+				const geometry = await tools.evaluate((bar, width) => {
+					const original = bar.style.inlineSize;
+					try {
+						bar.style.inlineSize = width + 'px';
+						const buttons = [...bar.querySelectorAll('button')];
+						const style = getComputedStyle(buttons[0]);
+						return {
+							count: buttons.length,
+							rows: new Set(buttons.map((button) => button.offsetTop)).size,
+							overflow: bar.scrollWidth > bar.clientWidth,
+							border: style.borderTopWidth !== '0px' && style.borderTopColor !== 'rgba(0, 0, 0, 0)',
+						};
+					} finally {
+						bar.style.inlineSize = original;
+					}
+				}, width);
+				assert.deepEqual(geometry, { count: 12, rows, overflow: false, border: true });
+			}
+		};
+
+		await checkToolbar();
+		await page.locator('[data-status-metric="cpu"]:visible').click();
+		const ranges = page.getByRole('group', { name: 'History time range' });
+		await expect(ranges).toBeVisible();
+		const bounds = await ranges.boundingBox();
+		assert.ok(bounds && bounds.width <= 159 && bounds.height <= 23);
+		for (const minutes of [1, 5, 10, 30]) {
+			const range = ranges.getByRole('button', { name: minutes + ' min', exact: true });
+			await range.tap();
+			await expect(range).toHaveAttribute('aria-pressed', 'true');
+		}
+		await action('Close history').click();
+		const edit = action('Edit layout');
+		const layoutPath = plugin('workspace') + '/layouts/wide';
+		const previous = await request(layoutPath);
+		const writes = [];
+
+		const recordWrite = (req) => {
+			if (req.method() === 'PUT' && req.url().endsWith(layoutPath)) writes.push(req.postDataJSON());
+		};
+
+		page.on('request', recordWrite);
+		await edit.click();
+		await checkToolbar();
+		const metric = page.locator('[data-status-metric="cpu"]:visible');
+
+		const sizes = () =>
+			metric.evaluate((row) => [
+				parseFloat(getComputedStyle(row.querySelector('.metric-name')).fontSize),
+				row.querySelector('.metric-icon').offsetWidth,
+				row.querySelector('.metric-track').offsetHeight,
+			]);
+
+		await expect(metric).toBeVisible();
+		const small = await sizes();
+		await tools.locator('[data-action="upload"]').press('ArrowRight');
+		await action('Remove Quick commands').click();
+		await expect(action('Remove Quick commands')).toHaveCount(0);
+		await expect.poll(async () => (await sizes()).every((value, index) => value > small[index])).toBe(true);
+		await action('Cancel layout editing').click();
+		await expect(page.locator('.workspace-layout-edit-bar')).toHaveCount(0);
+		await expect(tools.locator('button').first()).toHaveAccessibleName('Upload files');
+		await expect(page.locator('[data-pane="commands"]:visible')).toHaveCount(1);
+		assert.deepEqual(await request(layoutPath), previous);
+		assert.deepEqual(writes, []);
+		await edit.click();
+		await expect(action('Cancel layout editing')).toBeVisible();
+		await expect.poll(sizes).toEqual(small);
+		await expect(action('Remove Terminal')).toHaveCount(0);
+		await action('Remove Quick commands').click();
+		await action('Add module').click();
+		const commands = page.getByRole('menuitem', { name: 'Quick commands' });
+		await expect(commands.locator('svg')).toBeVisible();
+		await commands.click();
+		await expect(action('Remove Quick commands')).toBeVisible();
+		const upload = tools.locator('[data-action="upload"]');
+		await tools.evaluate((bar) => (bar.style.inlineSize = '210px'));
+		const target = await tools.locator('[data-action="fromTerminal"]').boundingBox();
+		const origin = await upload.boundingBox();
+		assert.ok(target && origin && target.y > origin.y);
+		await upload.hover();
+		await page.mouse.down();
+		try {
+			await page.mouse.move(target.x + target.width * 0.8, target.y + target.height / 2, { steps: 22 });
+			await expect
+				.poll(() => tools.locator('.file-tool-target').evaluate((item) => item.getBoundingClientRect().y))
+				.toBeGreaterThan(origin.y);
+		} finally {
+			await page.mouse.up();
+		}
+		await expect.poll(async () => (await upload.boundingBox())?.y).toBeGreaterThan(origin.y);
+		await tools.evaluate((bar) => bar.style.removeProperty('inline-size'));
+		await expect(tools.locator('button').first()).toHaveAttribute('data-action', 'uploadDirectory');
+		await page.locator('.workspace-layout-edit-bar').getByRole('button', { name: 'Save', exact: true }).click();
+		await expect(tools.locator('button').first()).toHaveAccessibleName('Upload folder');
+		await expect
+			.poll(async () => (await request(plugin('workspace') + '/layouts/wide')).layout?.fileOrder?.[0])
+			.toBe('uploadDirectory');
+		page.off('request', recordWrite);
+		assert.equal(writes.length, 1);
+	}
+
+	async function editStandaloneToolbar() {
+		const tools = page.locator('.workspace-file-tools:visible');
+		await expect(tools.locator('button').first()).toHaveAccessibleName('Upload files');
+		await page.getByRole('button', { name: 'Edit toolbar', exact: true }).click();
+		const refresh = tools.locator('[data-action="refresh"]');
+		await refresh.press('ArrowLeft');
+		await refresh.press('ArrowLeft');
+		await page.getByRole('button', { name: 'Done', exact: true }).click();
+		await expect(tools.locator('button').first()).toHaveAccessibleName('Refresh directory');
+		assert.equal((await request(plugin('file-manager') + '/preferences/toolbar')).order[0], 'refresh');
+		assert.equal((await request(plugin('workspace') + '/layouts/wide')).layout.fileOrder[0], 'uploadDirectory');
 	}
 
 	async function terminalSessions() {
@@ -389,6 +558,7 @@ try {
 		await expect(readme).toBeVisible();
 		await expect(page.locator('.application-window:visible')).toHaveCount(1);
 		console.log('Credential selection, save and automatic SFTP continuation verified');
+		await editStandaloneToolbar();
 		const pathInput = page.getByRole('combobox', { name: 'Remote path' });
 		const current = await pathInput.inputValue();
 		assert.ok(current);
@@ -908,6 +1078,7 @@ try {
 	await pendingSearch();
 
 	await terminalInput();
+	await editTerminalLayout();
 	await terminalSessions();
 	await concurrentResume();
 	await fileEditing();

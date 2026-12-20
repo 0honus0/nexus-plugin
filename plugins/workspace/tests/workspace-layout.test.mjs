@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createRenderer, nextTick, ref, shallowRef } from 'vue';
+import { createRenderer, nextTick, ref, shallowReactive, shallowRef } from 'vue';
 import manifest from '../package.json' with { type: 'json' };
 import { workspaceCatalogKey } from '../src/browser/catalog/workspace-catalog.ts';
 import { resolveLayoutProfile } from '../src/browser/layout-profile.ts';
@@ -99,7 +99,7 @@ async function mount(t, width, saved) {
 	const files = shallowRef();
 	const active = ref(true);
 	const api = new Dock();
-	let presentation, actions;
+	let presentation, actions, snapshot;
 	const context = {
 		ctx: { app: { log: { report: assert.fail } }, signal: new AbortController().signal },
 		view: {
@@ -146,7 +146,7 @@ async function mount(t, width, saved) {
 	app.provide(workspaceFileWindowKey, files);
 	app.provide(workspaceCatalogKey, { state: ref({ preferences: { localEcho: 'auto' } }) });
 	app.provide(keyboardOpenKey, ref(false));
-	const values = new Map();
+	const values = shallowReactive(new Map());
 	if (saved) {
 		values.set(resolveLayoutProfile(width, 600), {
 			value: WorkspaceLayoutSchema.parse({ version: 4, locked: true, dock: saved }),
@@ -155,9 +155,16 @@ async function mount(t, width, saved) {
 	}
 	app.provide(workspaceLayoutStateKey, {
 		values,
-		update: assert.fail,
 
-		registerSession: () => () => {},
+		update(profile, value, owner, changed) {
+			const revision = values.get(profile)?.structureRevision ?? 0;
+			values.set(profile, { value, owner, structureRevision: changed ? revision + 1 : revision || 1 });
+		},
+
+		registerSession(_id, read) {
+			snapshot = read;
+			return () => {};
+		},
 
 		load() {},
 
@@ -179,12 +186,17 @@ async function mount(t, width, saved) {
 		const buttons = [...windowItems, ...presentation.navigation.value];
 		assert.equal(
 			buttons.some(({ id }) => id === 'files'),
-			available,
+			available && presentation.profile.value === 'compact' && !presentation.panelVisibility.files,
 		);
-		const options = windowItems.find(({ id }) => id === 'session-options');
+		assert.equal(presentation.config.value.regions.includes('files'), available);
 		assert.equal(
-			options.items.some(({ id }) => id === 'region:files'),
-			available,
+			presentation.availablePanes.value.some(({ id }) => id === 'files'),
+			available && !presentation.panelVisibility.files,
+		);
+		assert.ok(windowItems.some(({ id }) => id === 'themes'));
+		assert.equal(
+			windowItems.find(({ id }) => id === 'edit-layout')?.label,
+			presentation.locked.value ? 'editLayout' : 'cancelLayout',
 		);
 		assert.equal(presentation.visible('terminal'), true);
 		assert.equal(presentation.loaded.value, true);
@@ -205,7 +217,7 @@ async function mount(t, width, saved) {
 	}
 
 	checkEntries(false);
-	return { presentation, api, actions, enable, active, files, checkEntries };
+	return { presentation, api, actions, enable, active, files, checkEntries, values, snapshot };
 }
 
 test('restoring a layout without the primary pane registers each fallback panel once and cleans up on exit', async (t) => {
@@ -232,14 +244,15 @@ for (const saved of [undefined, serialize(['terminal', 'files', 'commands'])]) {
 	test(
 		'wide file service can attach, detach and return with ' + (saved ? 'saved' : 'default') + ' panes',
 		async (t) => {
-			const { api, actions, enable } = await mount(t, 960, saved);
+			const { api, actions, enable, presentation } = await mount(t, 960, saved);
 			assert.equal(api.getPanel('files'), undefined);
 			assert.ok(api.getPanel('commands'));
 			await enable(true);
 			assert.ok(api.getPanel('files'));
 			await enable(false);
 			assert.equal(api.getPanel('files'), undefined);
-			actions.onSelect('session-options', 'region:files');
+			actions.onSelect('edit-layout');
+			presentation.setPane('files', true);
 			assert.equal(api.getPanel('files'), undefined);
 			await enable(true);
 			assert.ok(api.getPanel('files'));
@@ -268,4 +281,106 @@ test('a compact file sheet is dismissed on withdrawal without rebuilding the ter
 	await enable(true);
 	assert.equal(presentation.visible('files'), false);
 	assert.equal(api.getPanel('terminal'), terminal);
+});
+
+test('only editing can change modules, and pinned panes replace compact shortcuts', async (t) => {
+	const { presentation, actions, api, enable, checkEntries } = await mount(t, 480);
+	await enable(true);
+	presentation.setPane('files', true);
+	assert.equal(api.getPanel('files'), undefined);
+	actions.onSelect('themes');
+	assert.equal(presentation.visible('themes'), true);
+	actions.onSelect('edit-layout');
+	assert.equal(presentation.visible('themes'), false);
+	assert.equal(presentation.locked.value, false);
+	presentation.setPane('terminal', false);
+	assert.ok(api.getPanel('terminal'));
+	presentation.setPane('files', true);
+	presentation.setPane('files', true);
+	assert.ok(api.getPanel('files'));
+	checkEntries(true);
+	presentation.setPane('files', false);
+	checkEntries(true);
+	assert.equal(presentation.visible('files'), false);
+});
+
+test('toolbar order stays local until Save and survives file pane removal and reattachment', async (t) => {
+	const { presentation, actions, enable, values } = await mount(t, 960);
+	await enable(true);
+	actions.onSelect('edit-layout');
+	presentation.fileOrder.value = ['second', 'first'];
+	presentation.setPane('files', false);
+	assert.equal(values.has('wide'), false);
+	presentation.setPane('files', true);
+	presentation.saveLayout();
+	assert.equal(presentation.locked.value, true);
+	assert.deepEqual(values.get('wide').value.fileOrder, ['second', 'first']);
+	assert.equal(values.has('compact'), false);
+	await enable(false);
+	await enable(true);
+	assert.deepEqual(presentation.fileOrder.value, ['second', 'first']);
+	actions.onSelect('edit-layout');
+	presentation.reset();
+	assert.deepEqual(presentation.fileOrder.value, []);
+	actions.onSelect('edit-layout');
+	assert.deepEqual(presentation.fileOrder.value, ['second', 'first']);
+	actions.onSelect('edit-layout');
+	presentation.reset();
+	presentation.saveLayout();
+	assert.equal(values.get('wide').value.fileOrder, undefined);
+});
+
+test('cancel restores the original dock and never publishes the draft, even through suspension or tab switches', async (t) => {
+	const { presentation, actions, api, values, snapshot, active } = await mount(
+		t,
+		960,
+		serialize(['terminal', 'commands']),
+	);
+	const original = values.get('wide');
+	const previous = snapshot();
+	actions.onSelect('edit-layout');
+	presentation.reset();
+	assert.ok(api.getPanel('status'));
+	presentation.setPane('commands', false);
+	active.value = false;
+	await nextTick();
+	active.value = true;
+	await nextTick();
+	assert.equal(presentation.locked.value, false);
+	assert.deepEqual(snapshot(), previous);
+	assert.equal(values.get('wide'), original);
+	actions.onSelect('edit-layout');
+	await nextTick();
+	assert.ok(api.getPanel('commands'));
+	assert.equal(api.getPanel('status'), undefined);
+	assert.equal(values.get('wide'), original);
+	assert.equal(api.panels.length, api.subscriptions);
+});
+
+test('only Save publishes a compact module and remembered keyboard changes', async (t) => {
+	const { presentation, actions, values, api } = await mount(t, 480);
+	actions.onSelect('edit-layout');
+	presentation.toolOpen.keyboard = true;
+	presentation.setPane('commands', true);
+	await nextTick();
+	assert.equal(values.size, 0);
+	actions.onSelect('edit-layout');
+	await nextTick();
+	assert.equal(presentation.toolOpen.keyboard, false);
+	assert.equal(api.getPanel('commands'), undefined);
+	assert.equal(values.size, 0);
+	actions.onSelect('edit-layout');
+	presentation.toolOpen.keyboard = true;
+	presentation.setPane('commands', true);
+	presentation.saveLayout();
+	assert.ok(values.get('compact').value.dock.panels.commands);
+	assert.equal(values.get('compact').value.tools.keyboard, true);
+	actions.onSelect('edit-layout');
+	presentation.setPane('commands', false);
+	presentation.resize(960, 600);
+	await nextTick();
+	await nextTick();
+	assert.equal(presentation.locked.value, true);
+	assert.ok(values.get('compact').value.dock.panels.commands);
+	assert.equal(values.has('wide'), false);
 });

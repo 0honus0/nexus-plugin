@@ -1,6 +1,6 @@
 # 公共界面
 
-公共界面是纯浏览器扩展，提供卡片、页签、组合框、列表样式、焦点恢复和局部缩放。扩展没有应用入口、业务插件依赖或持久化配置。主题和基础控件由本体提供。构建工具自动声明扩展样式，由本体随插件加载和清理。
+公共界面是纯浏览器扩展，提供卡片、页签、组合框、虚拟网格、列表样式、焦点恢复和局部缩放。扩展没有应用入口、业务插件依赖或持久化配置。主题和基础控件由本体提供。构建工具自动声明扩展样式，由本体随插件加载和清理。
 
 ## 接入服务
 
@@ -54,6 +54,25 @@ context.use({ ui: ['@nexus-terminal/ui', 'catalog'] }, (scope) => {
 - `v-model:query` 绑定输入文本，`v-model:open` 绑定展开状态。业务已筛选候选项时传 `manualFilter`。需要独立保存输入草稿时传 `preserveQuery`。选中时触发 `select(value, event)`，调用 `event.preventDefault()` 可接管选中与关闭时机。
 - `option` 和 `actions` 插槽接收 `{ option }`。删除等独立按钮放在 `actions`。可用 `leading`、`trigger` 和 `empty` 定制前缀、触发按钮和空状态。自定义触发器提供单个按钮根节点。
 - 弹层优先挂在所属对话框中。`escape` 和 `interactOutside` 提供可取消的事件。`focus()` 将焦点交还输入框。公开部件为 `combobox-field`、`combobox-input`、`combobox-menu`、`combobox-option`。
+
+## 虚拟网格
+
+在绑定有效的视图中调用 `const UiVirtualGrid = ui.getUiVirtualGrid()`。传入滚动容器的模板引用、卡片最小宽度和稳定的条目标识。滚动容器由调用方限制高度并设置 `overflow: auto`。网格可以跟在工具栏后面。
+
+```vue
+<div ref="viewport" class="catalog-scroll">
+    <UiVirtualGrid :scroll-element="viewport" :items="entries" item-key="id" :min-width="285" :query="query">
+        <template #item="{ item }">
+            <UiCard :title="item.name" @select="edit(item)" />
+        </template>
+    </UiVirtualGrid>
+</div>
+```
+
+- `items` 和 `groups` 二选一。分组使用 `ReadonlyMap<string, readonly T[]>` 的迭代顺序，`ungrouped` 提供空组名的文案，`formatCount` 提供计数格式，`keepOpen` 中的组名始终展开。
+- `itemKey` 接受字段名或返回字符串、数字的函数，键在组内唯一。每个 `item` 插槽渲染一张单根卡片。不要将编辑草稿、连接进度等业务状态保存在会随滚动卸载的卡片里。
+- `minWidth`、`gap` 使用像素，默认间距为 12。可用 `maxColumns` 限制最大列数。组件测量行高并根据可用宽度调整列数。
+- 调用方提供已筛选的条目。`query` 改变后从顶部显示，清除搜索会恢复搜索前的分组折叠状态。其他筛选条件可传 `resetKey`，变化时回到顶部。加载、重试和空状态由调用方提供。
 
 ## 列表与焦点
 

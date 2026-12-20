@@ -1,6 +1,6 @@
 <script setup lang="ts">
 	import { computed, ref } from 'vue';
-	import { useIntersectionObserver } from '@vueuse/core';
+	import { useElementHover, useIntersectionObserver } from '@vueuse/core';
 	import type { BackgroundSettings } from '../../shared/workspace-background-types';
 	import TerminalBackgroundLayer from './TerminalBackgroundLayer.vue';
 
@@ -8,6 +8,7 @@
 		settings: BackgroundSettings;
 		imageUrl?: string;
 		html: string;
+		preview?: number;
 		animated: boolean;
 		active: boolean;
 		selected: boolean;
@@ -15,7 +16,18 @@
 
 	const stage = ref<HTMLElement>();
 	const inView = ref(false);
-	const hovered = ref(false);
+	const hovered = useElementHover(stage, { delayEnter: 140 });
+
+	// Background position is based on the original preset order, even when filtered.
+	const poster = computed(() =>
+		props.preview === undefined
+			? undefined
+			: {
+					backgroundImage: 'var(--workspace-preview-image)',
+					backgroundSize: '200% var(--workspace-preview-height)',
+					backgroundPosition: (props.imageUrl ? '100% ' : '0% ') + props.preview * 100 + '%',
+				},
+	);
 
 	useIntersectionObserver(
 		stage,
@@ -35,18 +47,14 @@
 </script>
 
 <template>
-	<div
-		ref="stage"
-		class="workspace-background-preset-stage"
-		@pointerenter="hovered = true"
-		@pointerleave="hovered = false"
-	>
+	<div ref="stage" class="workspace-background-preset-stage">
 		<TerminalBackgroundLayer
 			v-if="active && inView"
 			:settings="previewSettings"
 			:image-url="imageUrl"
 			:html="html"
 			:animated="running"
+			:poster="poster"
 			:active="active && inView"
 		/>
 		<span class="workspace-background-preset-sample" aria-hidden="true">nexus ~ $</span>

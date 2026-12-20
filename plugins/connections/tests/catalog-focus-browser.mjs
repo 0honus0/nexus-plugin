@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { chromium, expect } from '@playwright/test';
 import { GoHost } from '../../../../host/tests/fixtures/go-host.ts';
+import { verifyCredentialGrid } from '../../credentials/tests/grid-browser.mjs';
 
 // Run in a private loopback network with a local catalog and built CGO host.
 const catalog = process.env.NEXUS_TEST_CATALOG;
@@ -220,6 +221,62 @@ async function retryCatalog(page, scenario, moveFocus) {
 	}
 }
 
+async function groupedGrid(page) {
+	const scenario = scenarios[0];
+	const catalog = await request(page, scenario.list);
+	const connections = Array.from({ length: 1000 }, (_, index) => ({
+		...catalog.connections[0],
+		id: randomUUID(),
+		name: 'Server ' + String(index).padStart(4, '0'),
+		tags: index === 0 ? ['Alpha', 'Beta'] : [index < 500 ? 'Alpha' : 'Beta'],
+	}));
+	const match = '**' + scenario.list;
+
+	const intercept = (route) => route.fulfill({ json: { ...catalog, connections } });
+
+	await page.route(match, intercept);
+	try {
+		await page.reload();
+		const app = await open(page, scenario);
+		const list = app.locator('.connections-list');
+		const cards = list.locator('article');
+		const search = app.getByLabel(scenario.search, { exact: true });
+		const alpha = list.getByRole('button', { name: /^Alpha/u });
+		const beta = list.getByRole('button', { name: /^Beta/u });
+		const first = list.getByText('Server 0000', { exact: true });
+		await expect(first).toBeInViewport();
+		await expect(alpha).toContainText('500');
+		assert.ok((await cards.count()) < 60);
+		await alpha.press('Enter');
+		await expect(alpha).toHaveAttribute('aria-expanded', 'false');
+		await expect(alpha).toBeFocused();
+		await expect(beta).toContainText('501');
+		await expect(first).toBeInViewport();
+
+		// A multi-tag record must render in both groups. Searching has its own collapse state.
+		await search.fill('Server 0000');
+		await expect(first).toHaveCount(2);
+		await beta.click();
+		await expect(first).toHaveCount(1);
+		await search.fill('erver 0000');
+		await expect(beta).toHaveAttribute('aria-expanded', 'true');
+		await search.fill('');
+		await expect(alpha).toHaveAttribute('aria-expanded', 'false');
+		await expect(beta).toHaveAttribute('aria-expanded', 'true');
+		await alpha.click();
+		await search.focus();
+		await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
+		await expect(list.getByText('Server 0999', { exact: true })).toBeInViewport();
+		await expect(first).toHaveCount(0);
+		assert.ok((await cards.count()) < 60);
+		await search.fill('Server 0256');
+		await expect(cards).toHaveCount(1);
+		await expect(list.getByText('Server 0256', { exact: true })).toBeInViewport();
+	} finally {
+		await page.unroute(match, intercept);
+	}
+}
+
 async function credentialLabels(page) {
 	const name = 'Shared fixture';
 	const privateKey = 'opaque key material';
@@ -327,6 +384,8 @@ try {
 				await retryCatalog(page, scenario, false);
 				await retryCatalog(page, scenario, true);
 			}
+			await verifyCredentialGrid(page, width === 320);
+			await groupedGrid(page);
 			console.log(`Catalog keyboard restoration, accessible labels and batch operations verified at ${width}px`);
 		} finally {
 			await context.close();

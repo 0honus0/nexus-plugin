@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import type { CatalogUiApi } from '@nexus-terminal/ui/ui-api';
 	import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue';
 	import { useStorage } from '@vueuse/core';
 	import {
@@ -40,7 +41,6 @@
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 
 	import ConnectionEndpoint from './connections/ConnectionEndpoint.vue';
-	import ConnectionGroups from './connections/ConnectionGroups.vue';
 	import type {
 		DesktopApi,
 		DesktopCertificate,
@@ -66,11 +66,14 @@
 	const props = defineProps<
 		PluginWindowProps & {
 			desktop: DesktopApi;
+			ui: CatalogUiApi;
 			connections: ConnectionsClientApi;
 			credentials: CredentialsClientApi;
 			dependencySignal: AbortSignal;
 		}
 	>();
+	const catalogScroll = ref<HTMLElement>();
+	const UiVirtualGrid = props.ui.getUiVirtualGrid();
 	const { t, n } = useI18n({ useScope: 'local', messages });
 	const viewport = ref<HTMLElement>();
 	const app = ref<HTMLElement>();
@@ -856,7 +859,7 @@
 				:data-keyboard="!!keyboardRatio || undefined"
 			/>
 			<UiTransition preset="fade" :appear="false">
-				<div v-if="state !== 'connected'" class="remote-desktop-setup-frame">
+				<div v-if="state !== 'connected'" ref="catalogScroll" class="remote-desktop-setup-frame">
 					<section
 						class="remote-desktop-setup"
 						:aria-label="t('connection')"
@@ -916,19 +919,21 @@
 								><template #leading><RotateCw :size="14" /></template>{{ t('retry') }}</UiButton
 							>
 						</div>
-						<ConnectionGroups
+						<UiVirtualGrid
 							v-show="groups.size"
 							:groups="groups"
+							:scroll-element="catalogScroll"
+							item-key="id"
+							:min-width="224"
+							:max-columns="3"
+							:gap="10"
 							:ungrouped="t('ungrouped')"
 							:query="query"
 							:format-count="n"
 							:keep-open="connectingGroups"
-							v-slot="{ tag }"
 						>
-							<div class="remote-desktop-targets">
+							<template #item="{ item: connection }">
 								<UiActionCard
-									v-for="connection in groups.get(tag)"
-									:key="connection.id"
 									class="remote-desktop-target"
 									:data-protocol="connection.type"
 									:label="
@@ -973,8 +978,8 @@
 										<Zap v-else :size="16" />
 									</span>
 								</UiActionCard>
-							</div>
-						</ConnectionGroups>
+							</template>
+						</UiVirtualGrid>
 						<UiEmptyState v-if="!groups.size && connections.length" :icon="Search" :title="t('noMatches')">
 							<UiButton @click="clearSearch">{{ t('clearSearch') }}</UiButton>
 						</UiEmptyState>

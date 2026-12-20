@@ -147,7 +147,7 @@ fn download(response: &Value) -> Vec<u8> {
 
 fn layout_input() -> Value {
     json!({
-        "version":4,"locked":false,"sessionId":"transient",
+        "version":4,"locked":false,"sessionId":"transient","fileOrder":["second","first"],
         "tools":{"themes":false,"keyboard":true,"files":true},
         "scales":{"terminal":8,"status":1.6,"files":0.65,"extra":3},
         "dock":{
@@ -187,6 +187,7 @@ fn layouts_strip_ephemeral_fields_and_keep_width_profiles_separate() {
     assert_eq!(
         store.send("PUT", "/layouts/full", layout_input()),
         Err(nexus_plugin::INVALID)
+    assert_eq!(persisted["layout"]["fileOrder"], json!(["second", "first"]));
     );
     assert_eq!(
         store.send("GET", path, json!({"x":1})),
@@ -219,6 +220,10 @@ fn layout_tree_validates_identity_active_views_and_depth() {
         (
             "/dock/grid/root/data/0/data/views",
             json!(["files", "files", "terminal"]),
+        ("/fileOrder", json!(["a", "a"])),
+        ("/fileOrder", json!(["a/b"])),
+        ("/fileOrder", json!(["a".repeat(65)])),
+        ("/fileOrder", json!([false])),
         ),
         ("/dock/grid/root/data/0/data/views", json!(["files"])),
         ("/dock/grid/root/data/0/data/activeView", json!("commands")),

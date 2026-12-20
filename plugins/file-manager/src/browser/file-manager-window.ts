@@ -154,6 +154,8 @@ export class FileManagerWindow implements FileManagerWindowApi {
 									i18n,
 
 									onScale: (value: number) => emit('scale', value),
+
+									'onUpdate:order': (value: string[]) => emit('update:order', value),
 								})
 							: null;
 				},
@@ -163,11 +165,13 @@ export class FileManagerWindow implements FileManagerWindowApi {
 						ownerId: { type: String, required: true },
 						active: { type: Boolean, required: true },
 						filesOnly: Boolean,
+						order: Array as PropType<readonly string[]>,
+						editing: Boolean,
 						sheet: Boolean,
 						scale: Number,
 						terminalDirectory: Object as PropType<FileTerminalDirectoryApi>,
 					},
-					emits: ['scale'],
+					emits: ['scale', 'update:order'],
 				},
 			),
 		);

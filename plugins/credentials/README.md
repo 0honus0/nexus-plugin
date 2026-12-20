@@ -6,6 +6,8 @@
 
 凭据列表跟随本体的壁纸和主题。新增和卡片操作使用本体按钮，凭据类型的强调色由插件提供。
 
+管理窗口使用[公共虚拟网格](../ui/README.md#虚拟网格)按可见行渲染卡片，窗口宽度决定每行列数。搜索和类型筛选覆盖完整列表，切换筛选条件会回到首行。详见 [P14](../../docs/decisions/14-virtual-grid.md)。
+
 浏览器服务的列表、选择器和独立创建操作只公开 `id`、`name`、`type`、`username`。修订信息及是否设有私钥口令由认证管理保留。需要同时创建连接和认证的入口使用连接服务的内联创建。
 
 在已绑定的凭据服务上调用 `credentialLabels(items)` 取得重名条目的显示名，调用 `usePrivateKeyUpload(file, signal, draft, report)` 在当前组件管理私钥文件读取。调用 `inlineCredentialInput(type, draft, defaultName)` 组装内联创建输入。草稿由表单持有，服务不公开已保存的机密。

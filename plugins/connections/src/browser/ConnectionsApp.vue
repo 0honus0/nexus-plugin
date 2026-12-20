@@ -19,7 +19,6 @@
 	import { UiInput, UiButton, UiEmptyState, UiDialog, UiLoadingTiles } from 'nexus-terminal/browser/ui';
 	import type { PluginWindowProps } from 'nexus-terminal/browser';
 
-	import ConnectionGroups from './views/ConnectionGroups.vue';
 	import type { Connection } from '../shared/connection-types';
 	import { useConnections } from './connections-view.js';
 	import ConnectionBatch from './ConnectionBatch.vue';
@@ -35,6 +34,8 @@
 	const loading = computed(() => requests.value > 0);
 	const { signal } = props.view;
 	const { log } = props.context.app;
+	const catalogScroll = ref<HTMLElement>();
+	const UiVirtualGrid = props.ui.getUiVirtualGrid();
 	const UiCard = props.ui.getUiCard();
 	const { retry, rememberOpener, onDialogCloseFocus, afterDelete } = props.ui.useCatalogFocus(signal);
 
@@ -204,23 +205,24 @@
 			</div>
 		</header>
 		<div
+			ref="catalogScroll"
 			class="connections-list plugin-catalog__list"
 			:data-empty="(loaded && !groups.size) || undefined"
 			:data-loading="(!loaded && loading) || undefined"
 			:aria-busy="loading"
 		>
-			<ConnectionGroups
+			<UiVirtualGrid
 				v-show="groups.size"
 				:groups="groups"
+				:scroll-element="catalogScroll"
+				:item-key="(entry) => entry.item.id"
+				:min-width="312"
 				:ungrouped="t('ungrouped')"
 				:query="query"
 				:format-count="n"
-				v-slot="{ tag }"
 			>
-				<div class="connections-group-cards">
+				<template #item="{ item: { item, address, prefix, actionName } }">
 					<UiCard
-						v-for="{ item, address, prefix, actionName } in groups.get(tag)"
-						:key="item.id"
 						class="connections-card plugin-catalog__card"
 						:data-type="item.type"
 						:title="item.name"
@@ -263,8 +265,8 @@
 							/></UiButton>
 						</template>
 					</UiCard>
-				</div>
-			</ConnectionGroups>
+				</template>
+			</UiVirtualGrid>
 			<UiLoadingTiles v-if="!loaded && loading" class="plugin-catalog__empty" :label="t('loadingConnections')" />
 			<UiEmptyState
 				v-if="!loaded && !loading"

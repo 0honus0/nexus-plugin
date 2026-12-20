@@ -1,7 +1,8 @@
+import type { CatalogUiApi } from '@nexus-terminal/ui/ui-api';
 import type { DesktopApi } from '@nexus-terminal/desktop-tools/desktop-api';
 import { localized } from './locale.js';
 
-import { defineAsyncComponent, defineComponent, h, shallowRef, provide } from 'vue';
+import { defineAsyncComponent, defineComponent, h, shallowRef, provide, nextTick } from 'vue';
 import { networkKey } from './network.js';
 import type { NetworkApi } from '@nexus-terminal/utils/network-api';
 import { Monitor } from '@lucide/vue';
@@ -18,6 +19,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 	});
 
 	const services = shallowRef<{
+		ui: CatalogUiApi;
 		desktop: DesktopApi;
 		network: NetworkApi;
 		connections: ConnectionsClientApi;
@@ -34,6 +36,7 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 				services.value
 					? h(App, {
 							...props,
+							ui: services.value.ui,
 							desktop: services.value.desktop,
 							credentials: services.value.credentials,
 							connections: services.value.connections,
@@ -59,13 +62,15 @@ export const activate: PluginModuleApi['activate'] = (context) => {
 	});
 	context.use(
 		{
+			ui: ['@nexus-terminal/ui', 'catalog'],
 			desktop: ['@nexus-terminal/desktop-tools', 'desktop'],
 			network: ['@nexus-terminal/utils', 'network'],
 			connections: ['@nexus-terminal/connections', 'connections'],
 			credentials: ['@nexus-terminal/credentials', 'credentials'],
 		},
-		({ plugin, signal }) => {
+		({ plugin, signal, onDispose }) => {
 			signal.throwIfAborted();
+			onDispose(() => nextTick());
 			services.value = { ...plugin, dependencySignal: signal };
 			signal.addEventListener(
 				'abort',

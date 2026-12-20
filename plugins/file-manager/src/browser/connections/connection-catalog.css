@@ -32,11 +32,6 @@
 	flex-direction: column;
 	gap: 18px;
 }
-.file-catalog-connections {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(min(100%, 272px), 1fr));
-	gap: 12px;
-}
 .file-catalog-connection-card {
 	--connection-tone: var(--ui-primary);
 	--ui-card-padding: 12px 13px;

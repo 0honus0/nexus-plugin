@@ -40,7 +40,7 @@ bash scripts/package-native.sh http://127.0.0.1:8765 dist/passkey passkey
 宿主集成测试使用可信的本地 [完整发布包](../../scripts/package-all.sh)。请在插件仓库根目录执行，替换目录为实际绝对路径。运行前需要安装浏览器依赖和 Playwright Chromium。
 
 ```sh
-NEXUS_TEST_PASSKEY_CATALOG=/path/to/catalog.json go -C ../host test -race -count=1 ./tests/host -run '^TestPasskeyLogin$'
+NEXUS_TEST_PASSKEY_CATALOG=/path/to/catalog.json go -C ../host test -race -count=1 ./backend/integration -run '^TestPasskeyLogin$'
 ```
 
 该测试会构建当前本体前端，在临时目录启动真实 Go 宿主，通过回环仓库安装通行密钥插件。Chromium 会验证账户登录、登记、重命名、注销后的通行密钥登录、删除及入口状态。实体设备仍需单独验证。

@@ -51,7 +51,7 @@ try {
 	// The peer echoes PTY bytes and serves an in-memory SFTP filesystem.
 	const binary = join(directory, 'peer');
 	execFileSync('go', ['build', '-mod=readonly', '-o', binary, './server'], {
-		cwd: new URL('../../../../host/tests/host/testdata/ssh/', import.meta.url),
+		cwd: new URL('../../../../host/backend/integration/testdata/ssh/', import.meta.url),
 	});
 	peer = spawn(binary, [], { stdio: ['ignore', 'pipe', 'inherit'] });
 	const lines = createInterface({ input: peer.stdout });

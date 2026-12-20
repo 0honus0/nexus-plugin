@@ -119,5 +119,5 @@ bash scripts/package-native.sh http://127.0.0.1:8765 dist/connections connection
 ```sh
 out=$(mktemp -d)
 bash scripts/package-native.sh http://127.0.0.1:8765 "$out"
-NEXUS_TEST_CATALOG="$out/catalog.json" go -C ../host test -count=1 -run '^TestNative(Connections|ConnectionHandshakeLifecycle|BackupAcrossHosts|WorkspaceConnection|WorkspaceSuspend)$' ./tests/host
+NEXUS_TEST_CATALOG="$out/catalog.json" go -C ../host test -count=1 -run '^TestNative(Connections|ConnectionHandshakeLifecycle|BackupAcrossHosts|WorkspaceConnection|WorkspaceSuspend)$' ./backend/integration
 ```

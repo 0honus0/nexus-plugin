@@ -50,7 +50,7 @@ cargo test --locked --manifest-path plugins/oidc/Cargo.toml
 使用 `scripts/package-all.sh` 构建完整市场包后，将下方路径换成本机生成的目录索引。集成测试仅使用临时宿主、独立本地 CA、回环 HTTPS 签发方与本地插件包。
 
 ```sh
-NEXUS_TEST_CATALOG=/path/to/catalog.json go -C ../host test -race -run '^TestNativeOIDC$' -count=1 ./tests/host
+NEXUS_TEST_CATALOG=/path/to/catalog.json go -C ../host test -race -run '^TestNativeOIDC$' -count=1 ./backend/integration
 ```
 
 安装前端依赖和 Playwright Chromium 后，同时设置 `NEXUS_TEST_OIDC_BROWSER=1` 可验证浏览器弹窗绑定和登录。

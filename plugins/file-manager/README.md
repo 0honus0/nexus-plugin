@@ -92,7 +92,7 @@ cargo test --locked --manifest-path plugins/file-manager/Cargo.toml
 cargo clippy --locked --all-targets --manifest-path plugins/file-manager/Cargo.toml -- -D warnings
 cargo test --manifest-path ../host/sdk/rust/Cargo.toml
 bash scripts/package-all.sh http://127.0.0.1:8765 "$PWD/dist/catalog"
-NEXUS_TEST_CATALOG="$PWD/dist/catalog/catalog.json" go -C ../host test -count=1 -run '^TestNative(FileManager|SFTP)$' ./tests/host
+NEXUS_TEST_CATALOG="$PWD/dist/catalog/catalog.json" go -C ../host test -count=1 -run '^TestNative(FileManager|SFTP)$' ./backend/integration
 ```
 
 集成测试使用临时宿主和本地测试服务。手动安装时可用 `python3 -m http.server 8765 --bind 127.0.0.1 --directory dist/catalog` 托管构建产物，在同机宿主市场添加 `http://127.0.0.1:8765/catalog.json`，按依赖计划安装。容器内的宿主需要使用可访问的仓库地址。插件与宿主共享进程权限，仅安装可信来源。

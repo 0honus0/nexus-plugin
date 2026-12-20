@@ -135,7 +135,7 @@ pnpm exec tsx --test plugins/workspace/tests/*.test.mjs
 ```sh
 catalog_dir="$(mktemp -d)"
 scripts/package-native.sh https://example.org/plugins "$catalog_dir"
-NEXUS_TEST_CATALOG="$catalog_dir/catalog.json" go -C ../host test -count=1 -run TestNativeWorkspace ./tests/host
+NEXUS_TEST_CATALOG="$catalog_dir/catalog.json" go -C ../host test -count=1 -run TestNativeWorkspace ./backend/integration
 ```
 
 包含浏览器资源的完整打包使用 `scripts/package-all.sh`，另需 Node.js 和 pnpm。将示例网址替换为实际托管目录。

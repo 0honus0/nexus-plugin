@@ -68,7 +68,7 @@ bash scripts/package-native.sh http://127.0.0.1:8765 dist/credentials credential
 ```sh
 out=$(mktemp -d)
 bash scripts/package-native.sh http://127.0.0.1:8765 "$out"
-NEXUS_TEST_CATALOG="$out/catalog.json" go -C ../host test -count=1 -run '^TestNative(Connections|BackupAcrossHosts)$' ./tests/host
+NEXUS_TEST_CATALOG="$out/catalog.json" go -C ../host test -count=1 -run '^TestNative(Connections|BackupAcrossHosts)$' ./backend/integration
 ```
 
 单测覆盖公开元数据、回执、跨调用方引用、机密与索引的原子提交、写入中断和流式读取。宿主集成用例 `TestNativeBackupAcrossHosts` 使用两个临时实例验证跨机恢复、引用保护和重新加密。

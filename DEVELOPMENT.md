@@ -59,7 +59,7 @@ go -C ../host test -race -count=1 ./...
 pnpm exec playwright install --with-deps --only-shell chromium
 pnpm --dir ../host build:frontend
 pnpm --dir ../host build:backend
-NEXUS_TEST_PASSKEY_CATALOG="$NEXUS_TEST_CATALOG" NEXUS_TEST_OIDC_BROWSER=1 go -C ../host test -count=1 -run '^(TestNativeOIDC|TestPasskeyLogin)$' ./tests/host
+NEXUS_TEST_PASSKEY_CATALOG="$NEXUS_TEST_CATALOG" NEXUS_TEST_OIDC_BROWSER=1 go -C ../host test -count=1 -run '^(TestNativeOIDC|TestPasskeyLogin)$' ./backend/integration
 node plugins/workspace/tests/browser.mjs
 node plugins/remote-desktop/tests/browser.mjs
 ```

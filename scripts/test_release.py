@@ -524,8 +524,19 @@ class Release(unittest.TestCase):
         with self.assertRaises(ValueError):
             ci_host.select([dev], 'dev', ['~0.1.0'])
 
-    def test_dev_push_and_pr_pin_the_current_host_source(self):
-        for event, override in [('push', ''), ('pull_request', ''), ('workflow_dispatch', 'joint')]:
+    def test_ci_checks_the_harness_and_peer_before_fanout(self):
+        suite = self.root / 'backend/integration'
+        suite.mkdir(parents=True)
+        for missing in [suite / 'host_test.go', suite / 'testdata/ssh/server/main.go']:
+            with self.assertRaisesRegex(ValueError, 'backend/integration'):
+                ci_host.check_layout(self.root)
+            missing.parent.mkdir(parents=True, exist_ok=True)
+            missing.touch()
+        ci_host.check_layout(self.root)
+
+    def test_dev_ci_pins_the_current_host_source_unless_overridden(self):
+        for event, override in [('push', ''), ('pull_request', ''), ('workflow_dispatch', ''),
+                                ('workflow_dispatch', 'joint')]:
             output = self.root / 'ci-output'
             output.write_text('')
             env = {'BRANCH': 'dev', 'GITHUB_EVENT_NAME': event, 'HOST_REF': override, 'GITHUB_OUTPUT': str(output)}

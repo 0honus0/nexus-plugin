@@ -1,6 +1,8 @@
 """Select the matching official host release, or pin a source build for joint work."""
+import argparse
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 
@@ -25,12 +27,19 @@ def select(releases, branch, requirements):
     return branch, '', ''
 
 
+def check_layout(host):
+    # The harness and its isolated SSH peer are CI inputs, not runtime dependencies.
+    suite = host / 'backend/integration'
+    if not any(suite.glob('*_test.go')) or not any((suite / 'testdata/ssh/server').glob('*.go')):
+        raise ValueError('Selected host lacks backend/integration or its SSH fixture; choose a compatible host_ref')
+
+
 def main():
     branch = os.environ['BRANCH']
     ref = os.environ.get('HOST_REF')
     # Development builds can share a version while changing the SDK. The
     # source job resolves this branch once and pins all consumers to its SHA.
-    if not ref and branch == 'dev' and os.environ.get('GITHUB_EVENT_NAME') in ('push', 'pull_request'):
+    if not ref and branch == 'dev':
         ref = branch
     name = digest = ''
     if not ref:
@@ -47,4 +56,10 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check-layout', type=Path)
+    args = parser.parse_args()
+    if args.check_layout:
+        check_layout(args.check_layout)
+    else:
+        main()

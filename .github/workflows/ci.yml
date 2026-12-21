@@ -52,6 +52,7 @@ jobs:
           persist-credentials: false
       - working-directory: plugin
         run: |
+          python3 scripts/ci_host.py --check-layout ../host
           python3 scripts/release.py check --branch "$BRANCH"
           python3 scripts/test_release.py
 

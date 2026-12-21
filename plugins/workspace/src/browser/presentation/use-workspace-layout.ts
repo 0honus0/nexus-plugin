@@ -109,12 +109,12 @@ export function useWorkspaceLayout(props: {
 	const { report } = new WorkspaceClient(props.ctx, props.ctx.signal);
 	const shared = inject(workspaceLayoutStateKey)!;
 	const owner = Symbol('layout-surface');
-	const orderDraft = shallowRef<string[]>();
-	const fileOrder = computed({
-		get: () => orderDraft.value ?? shared.values.get(profile.value)?.value.fileOrder,
+	const toolbarDraft = shallowRef<WorkspaceLayout['fileToolbar']>();
+	const fileToolbar = computed({
+		get: () => toolbarDraft.value ?? shared.values.get(profile.value)?.value.fileToolbar,
 
-		set: (order: string[] | undefined) => {
-			if (props.active && !locked.value && loaded.value) orderDraft.value = order;
+		set: (toolbar: WorkspaceLayout['fileToolbar']) => {
+			if (props.active && !locked.value && loaded.value) toolbarDraft.value = toolbar;
 		},
 	});
 	let generation = 0,
@@ -189,12 +189,12 @@ export function useWorkspaceLayout(props: {
 			};
 			if (gridResized || layoutChanged) currentSizes = sizes;
 			if (!layoutChanged && changedScale !== 'terminal') return;
-			const order = saveEdit ? fileOrder.value : saved?.fileOrder;
+			const toolbar = saveEdit ? fileToolbar.value : saved?.fileToolbar;
 			const savedScales =
 				changedScale === 'terminal' ? { ...saved?.scales, terminal: scales.terminal } : saved?.scales;
 			const value = WorkspaceLayoutSchema.parse({
 				version: 4,
-				fileOrder: order?.length ? order : undefined,
+				fileToolbar: toolbar?.order.length || toolbar?.hidden.length ? toolbar : undefined,
 				scales: savedScales,
 				tools,
 				locked: true,
@@ -302,7 +302,7 @@ export function useWorkspaceLayout(props: {
 		if (!dockview) return;
 		restoring = true;
 		beforeEdit.value = undefined;
-		orderDraft.value = undefined;
+		toolbarDraft.value = undefined;
 		for (const id of Object.keys(scales) as WorkspacePane[]) delete scales[id];
 		Object.assign(scales, local?.scales ?? saved?.scales ?? {});
 		if (scales.terminal === undefined && saved?.scales?.terminal !== undefined)
@@ -484,13 +484,13 @@ export function useWorkspaceLayout(props: {
 		syncEditing();
 		restoring = false;
 		capture(initial.scales?.terminal !== scales.terminal ? 'terminal' : undefined, true);
-		orderDraft.value = undefined;
+		toolbarDraft.value = undefined;
 		shared.saveInBackground();
 	}
 
 	function reset() {
 		if (!props.active || !loaded.value || locked.value) return;
-		orderDraft.value = [];
+		toolbarDraft.value = { order: [], hidden: [] };
 		defaults();
 	}
 
@@ -536,7 +536,7 @@ export function useWorkspaceLayout(props: {
 		minimumSize,
 		toolOpen,
 		setPane,
-		fileOrder,
+		fileToolbar,
 		api,
 		profile,
 		locked,

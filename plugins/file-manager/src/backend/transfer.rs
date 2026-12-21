@@ -322,6 +322,14 @@ impl State {
         body: &Value,
     ) -> ResultValue {
         match (method, tail) {
+            ("GET", [id]) => {
+                let task = self
+                    .tasks
+                    .iter()
+                    .find(|t| t.id() == *id && t.owner == owner)
+                    .ok_or(NO_TASK)?;
+                return Ok(reply(200, task.view.clone()));
+            }
             ("DELETE", ["history"]) => {
                 for i in (0..self.tasks.len()).rev() {
                     if self.tasks[i].owner == owner && self.tasks[i].done() {

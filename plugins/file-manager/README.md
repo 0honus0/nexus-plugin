@@ -8,17 +8,19 @@
 
 删除确认设置由同一页面的各窗口共享，按提交顺序保存，连续相同的待保存值只提交一次。偏好和收藏请求每次最多等待 15 秒。写入结果不明时只重新查询状态，不会自动重发。删除确认状态未核实时默认保留确认步骤。
 
-## 工具栏顺序
+## 工具栏布局
 
-独立窗口连接后可从标题栏进入「编辑工具栏」。拖动按钮或聚焦后按左右方向键调整顺序，点「完成」保存到文件管理器的服务端偏好。编辑时只移动按钮，原操作暂停。恢复默认顺序后也需要点「完成」。触控专用按钮在鼠标设备上保留位置。
+独立窗口与终端都从顶部工具栏打开搜索，独立窗口底部保留文件数量。打开搜索时自动聚焦，按 Esc 退出。隐藏按钮后仍可在面板中按 Ctrl+F 或 Command+F 搜索。
 
-嵌入方通过以下接口独立管理顺序，见 [P10](../../docs/decisions/10-panel-order.md)。
+独立窗口连接后从标题栏进入「编辑工具栏」。拖动按钮或按左右方向键调整顺序，点击或按空格切换显示状态。淡色虚线表示隐藏。恢复默认和其他编辑都在点「完成」后写入文件管理器的服务端偏好。
+
+嵌入方独立保存布局，见 [P17](../../docs/decisions/17-file-toolbar.md)。
 
 ```vue
-<component :is="files.panel" :owner-id="ownerId" :active="active" :editing="editing" v-model:order="toolbarOrder" />
+<component :is="files.panel" :owner-id="ownerId" :active="active" :editing="editing" v-model:toolbar="toolbar" />
 ```
 
-每次拖动结束或方向键移动后，面板发出 `update:order`，值为新的字符串数组。调用方可直接保存这份数组。传空数组或省略 `order` 使用默认顺序。面板跳过未知 ID，新增按钮按默认顺序追加。未传 `editing` 时只能使用按钮。嵌入面板不会读写独立窗口的排序偏好。
+面板通过 `update:toolbar` 发出完整的 `ToolbarLayout`。例如 `{ order: ['refresh', 'upload'], hidden: ['search'] }` 将刷新和上传排在最前面并隐藏搜索入口。省略 `toolbar` 或传入两个空数组时使用默认布局。面板忽略未知 ID，新按钮按默认顺序追加，暂不可用的按钮保留位置。嵌入面板不读写独立窗口的布局。调用方传入 `editing` 控制编辑状态，负责保存或丢弃草稿。
 
 ## 嵌入文件面板
 
@@ -103,28 +105,30 @@ NEXUS_TEST_CATALOG="$PWD/dist/catalog/catalog.json" go -C ../host test -count=1 
 
 请求通过宿主认证，路径相对于文件管理器插件入口。浏览器类型定义见 [shared](src/shared)。
 
-| 方法              | 路径                                                                                           | 功能                                                 |
-| ----------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| GET、PUT          | `/preferences/toolbar`                                                                         | 独立窗口的工具栏顺序，以 `{"order":[]}` 恢复默认顺序 |
-| GET、PUT          | `/preferences`                                                                                 | 读取或设置删除确认偏好，默认开启                     |
-| GET、POST         | `/favorites`                                                                                   | 列出或新增收藏                                       |
-| PUT、DELETE       | `/favorites/{id}`                                                                              | 修改或删除收藏，分别在正文或查询参数传入 version     |
-| POST              | `/favorites/{id}/use`                                                                          | 更新最后使用时间                                     |
-| GET、POST、DELETE | `/path-history`                                                                                | 读取、置顶或移除历史路径                             |
-| POST              | `/terminal-sessions`                                                                           | 在已验证的终端来源上打开附属文件连接                 |
-| GET、POST、DELETE | `/sessions`、`/sessions/{id}`                                                                  | 列出、打开或关闭当前登录会话的文件连接               |
-| GET、DELETE       | `/sessions/{id}/directory`                                                                     | 分页列目录、释放未读的目录游标                       |
-| GET               | 会话下的 `files/resolve`、`files/search`                                                       | 解析路径、按名称查找                                 |
-| POST              | 会话下的 `files`、`files/permissions`、`files/remove`                                          | 新建、改名、删除或修改权限                           |
-| POST、PUT         | 会话下的 `uploads`、`uploads/{taskId}/parts/{index}`、`uploads/{taskId}/complete`              | 创建、并行写入和确认发布                             |
-| GET、HEAD、PUT    | 会话下的 `file`                                                                                | 单文件原始字节下载、单段 Range、上传                 |
-| GET、PUT          | 会话下的 `text`                                                                                | 读取、重开、校验原始 SHA-256 并按指定编码保存        |
-| POST              | 会话下的 `files/upload-tree/preview`、`files/upload-tree`                                      | 检查目录树冲突，按 manifest 顺序接收 multipart 文件  |
-| POST、HEAD、GET   | 会话下的 `files/download-archive`、`files/download-archive/{ticket}`                           | 申请 60 秒有效的一次性票据，查看响应头或流式下载 ZIP |
-| POST              | 会话下的 `files/transfer`、`files/send`、`files/compress`、`files/extract`                     | 受理复制、移动、发送、压缩或解压任务                 |
-| POST              | `/transfers/cancel`、`/transfers/{id}/cancel`、`/transfers/{id}/skip`、`/transfers/{id}/retry` | 批量或单项取消、跳过上传冲突、重试允许重放的任务     |
-| DELETE            | `/transfers/history`                                                                           | 移除当前登录会话已结束的任务                         |
-| WebSocket         | `/file-session?sessionId=…[&replaces=…]`、`/transfers`                                         | 持有文件会话、订阅传输状态快照及增量更新             |
+| 方法              | 路径                                                                                           | 功能                                                         |
+| ----------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| GET、PUT          | `/preferences/toolbar`                                                                         | 独立窗口的工具栏布局，以 `{"order":[],"hidden":[]}` 恢复默认 |
+| GET、PUT          | `/preferences`                                                                                 | 读取或设置删除确认偏好，默认开启                             |
+| GET、POST         | `/favorites`                                                                                   | 列出或新增收藏                                               |
+| PUT、DELETE       | `/favorites/{id}`                                                                              | 修改或删除收藏，分别在正文或查询参数传入 version             |
+| POST              | `/favorites/{id}/use`                                                                          | 更新最后使用时间                                             |
+| GET、POST、DELETE | `/path-history`                                                                                | 读取、置顶或移除历史路径                                     |
+| POST              | `/terminal-sessions`                                                                           | 在已验证的终端来源上打开附属文件连接                         |
+| GET、POST、DELETE | `/sessions`、`/sessions/{id}`                                                                  | 列出、打开或关闭当前登录会话的文件连接                       |
+| GET、DELETE       | `/sessions/{id}/directory`                                                                     | 分页列目录、释放未读的目录游标                               |
+| GET               | 会话下的 `files/resolve`、`files/search`                                                       | 解析路径、按名称查找                                         |
+| POST              | 会话下的 `files`、`files/permissions`、`files/remove`                                          | 新建、改名、删除或修改权限                                   |
+| GET               | `/transfers/{id}`                                                                              | 核对当前登录会话的任务，找不到时返回 404                     |
+| DELETE            | 会话下的 `uploads/{taskId}`                                                                    | 仅释放本文件会话的分片暂存，可重复调用                       |
+| POST、PUT         | 会话下的 `uploads`、`uploads/{taskId}/parts/{index}`、`uploads/{taskId}/complete`              | 创建、并行写入和确认发布                                     |
+| GET、HEAD、PUT    | 会话下的 `file`                                                                                | 单文件原始字节下载、单段 Range、上传                         |
+| GET、PUT          | 会话下的 `text`                                                                                | 读取、重开、校验原始 SHA-256 并按指定编码保存                |
+| POST              | 会话下的 `files/upload-tree/preview`、`files/upload-tree`                                      | 检查目录树冲突，按 manifest 顺序接收 multipart 文件          |
+| POST、HEAD、GET   | 会话下的 `files/download-archive`、`files/download-archive/{ticket}`                           | 申请 60 秒有效的一次性票据，查看响应头或流式下载 ZIP         |
+| POST              | 会话下的 `files/transfer`、`files/send`、`files/compress`、`files/extract`                     | 受理复制、移动、发送、压缩或解压任务                         |
+| POST              | `/transfers/cancel`、`/transfers/{id}/cancel`、`/transfers/{id}/skip`、`/transfers/{id}/retry` | 批量或单项取消、跳过上传冲突、重试允许重放的任务             |
+| DELETE            | `/transfers/history`                                                                           | 移除当前登录会话已结束的任务                                 |
+| WebSocket         | `/file-session?sessionId=…[&replaces=…]`、`/transfers`                                         | 持有文件会话、订阅传输状态快照及增量更新                     |
 
 ### 文本读写
 
@@ -155,6 +159,10 @@ NEXUS_TEST_CATALOG="$PWD/dist/catalog/catalog.json" go -C ../host test -count=1 
 跨服务器直传要求源服务器能使用自身已配置的非交互式 SSH 公钥认证访问目标。文件管理器仅向 SSH 工具传递源和目标工具会话编号及必要的文件参数。不会把目标服务器的密码或私钥发送给源服务器。跨服务器传输的目标使用代理或跳板时直接走 SFTP。自动模式和指定优先方式下，只有在确认直传尚未派发且条件不满足时才回退 SFTP。已派发后失败、取消或结果不明均不自动改用其他方法重传。SSH 工具未能收到 SSH 的执行结果时，任务标为 `unknown` 并禁用重试。传输中心的 `method` 表示实际方法，`fallback` 表示已回退中转。
 
 ### 上传与下载
+
+文件或目录进入队列时打开传输详情，快速完成后保留结果。遇到同名文件时直接显示跳过和覆盖选项。关闭提示后可以从任务的「查看异常」重新打开。「对本批次剩余的同名文件应用此选择」只影响同一批次。跳过后再次上传同名文件会重新询问。
+
+上传请求或冲突决定的响应丢失时，客户端通过 `GET /transfers/{id}` 核对结果。已结束的任务采用服务端结果，仍有冲突时再次询问。客户端不会自动重放结果不明的写入。分片初始化、写入或发布失败时，客户端尝试释放该文件会话的暂存，服务端保留超时回收。
 
 浏览器用 `ctx.app.http.stream` 收发，上传使用 `ctx.app.http.queue({ concurrency: 3 })`。每个窗口默认 3 路，普通文件、分片和目录上传共用请求队列。同一会话同一路径按提交顺序处理，冲突确认也计入顺序。目录保留原有清单和 multipart 语义。下载链接由浏览器接管，单文件支持单段 Range。
 

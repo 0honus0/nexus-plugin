@@ -209,12 +209,12 @@ fn path_history_keeps_the_newest_paths_within_the_storage_request_limit() {
 }
 
 #[test]
-fn toolbar_order_has_independent_storage_and_unique_ids() {
+fn toolbar_layout_has_independent_storage_and_unique_ids() {
     let host = TestHost::default();
     let path = "/preferences/toolbar";
     let get = || host.request("GET", path, Value::Null);
-    assert_eq!(get(), Ok((200, json!({"order":[]}))));
-    let order = json!({"order":["refresh", "upload"]});
+    assert_eq!(get(), Ok((200, json!({"order":[], "hidden":[]}))));
+    let order = json!({"order":["refresh", "upload"], "hidden":["upload"]});
     assert_eq!(
         host.request("PUT", path, order.clone()),
         Ok((200, order.clone()))
@@ -230,17 +230,24 @@ fn toolbar_order_has_independent_storage_and_unique_ids() {
         json!(["a".repeat(65)]),
     ] {
         assert_eq!(
-            host.request("PUT", path, json!({"order":invalid})),
+            host.request("PUT", path, json!({"order":invalid,"hidden":[]})),
             Err(INVALID)
         );
     }
-    for invalid in [json!([]), json!({}), json!({"order":[],"extra":true})] {
+    for invalid in [
+        json!([]),
+        json!({}),
+        json!({"order":[]}),
+        json!({"order":[],"hidden":["x","x"]}),
+        json!({"order":[],"hidden":["/"]}),
+        json!({"order":[],"hidden":[],"extra":true}),
+    ] {
         assert_eq!(host.request("PUT", path, invalid), Err(INVALID));
     }
     assert_eq!(get(), Ok((200, order)));
     assert_eq!(
-        host.request("PUT", path, json!({"order":[]})),
-        Ok((200, json!({"order":[]})))
+        host.request("PUT", path, json!({"order":[], "hidden":[]})),
+        Ok((200, json!({"order":[], "hidden":[]})))
     );
     assert_eq!(
         host.request("GET", "/preferences", Value::Null),

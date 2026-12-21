@@ -78,6 +78,7 @@ Vue 组合函数可组合响应式状态、侦听和作用域清理。生成普�
 
 - 在 `activate` 期间登记贡献，通过 `ctx.self.readiness.set` 明确报告就绪或待配置。无窗口的扩展也遵守同一约定。多个应用提供配置时标明目标 `applicationId`。
 - 通过 `ctx.self.status` 读取自身综合状态，使用 `nexus-terminal/browser` 导出的 `PluginStatus` 枚举。禁止复制枚举、单独缓存或从后端进程状态、窗口和入口反推综合状态。业务任务进度由所属插件维护。
+- 文件面板负责工具栏按钮定义、排序和隐藏交互。嵌入方通过 `v-model:toolbar` 管理自己的布局，不复制按钮清单，见 [P17](docs/decisions/17-file-toolbar.md)。
 - 大型卡片列表使用公共界面的 [UiVirtualGrid](plugins/ui/README.md#虚拟网格)，业务数据、筛选和操作由调用方管理，见 [P14](docs/decisions/14-virtual-grid.md)。
 - 普通单选使用本体 `UiSelect`。需要可输入选择、多选或自定义选项操作时，优先使用公共界面插件的 [UiCombobox](plugins/ui/README.md#组合框)。业务数据、校验和持久化由调用方管理，见 [P02](docs/decisions/02-ui.md)。
 - 从浏览器 SDK 获取宿主能力。通过 `ctx.provide` 和 `ctx.use` 交付跨插件服务，测试提供方缺席、撤销、重连和迟到回调。

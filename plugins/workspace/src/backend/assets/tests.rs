@@ -160,7 +160,7 @@ fn download(response: &Value) -> Vec<u8> {
 
 fn layout_input() -> Value {
     json!({
-        "version":4,"locked":false,"sessionId":"transient","fileOrder":["second","first"],
+        "version":4,"locked":false,"sessionId":"transient","fileToolbar":{"order":["second","first"],"hidden":["second"]},
         "tools":{"themes":false,"keyboard":true,"files":true},
         "scales":{"terminal":8,"status":1.6,"files":0.65,"extra":3},
         "dock":{
@@ -187,7 +187,10 @@ fn layouts_strip_ephemeral_fields_and_keep_width_profiles_separate() {
     );
     let persisted = store.get_json(path);
     assert_eq!(persisted["layout"], store.get("layouts.wide").unwrap());
-    assert_eq!(persisted["layout"]["fileOrder"], json!(["second", "first"]));
+    assert_eq!(
+        persisted["layout"]["fileToolbar"],
+        json!({"order":["second","first"],"hidden":["second"]})
+    );
     assert_eq!(store.get_json("/layouts/compact")["layout"], Value::Null);
     for key in [
         "sessionId",
@@ -220,10 +223,14 @@ fn layout_tree_validates_identity_active_views_and_depth() {
     for (pointer, invalid) in [
         ("/version", json!(3)),
         ("/locked", Value::Null),
-        ("/fileOrder", json!(["a", "a"])),
-        ("/fileOrder", json!(["a/b"])),
-        ("/fileOrder", json!(["a".repeat(65)])),
-        ("/fileOrder", json!([false])),
+        ("/fileToolbar/order", json!(["a", "a"])),
+        ("/fileToolbar/order", json!(["a/b"])),
+        ("/fileToolbar/order", json!(["a".repeat(65)])),
+        ("/fileToolbar/order", json!([false])),
+        ("/fileToolbar/hidden", json!(["duplicate", "duplicate"])),
+        ("/fileToolbar/hidden", json!(["/"])),
+        ("/fileToolbar", json!({"order":[]})),
+        ("/fileToolbar", json!({"order":[],"hidden":[],"other":[]})),
         ("/tools", json!({"other":false})),
         ("/scales/terminal", json!(7)),
         ("/scales/status", json!(1.61)),

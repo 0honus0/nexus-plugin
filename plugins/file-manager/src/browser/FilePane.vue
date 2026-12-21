@@ -58,7 +58,7 @@
 	import { useRemoteFileDrag } from './files/use-remote-file-drag';
 	import FileIcon from './files/FileIcon.vue';
 	import { useFileScale } from './files/file-scale.js';
-	import type { FileTerminalDirectoryApi } from './file-manager-api.js';
+	import type { FileTerminalDirectoryApi, ToolbarLayout } from './file-manager-api.js';
 	import PathFavorites from './files/PathFavorites.vue';
 	import WorkspacePathBar from './files/WorkspacePathBar.vue';
 	import FileOperationDialogs from './files/FileOperationDialogs.vue';
@@ -79,11 +79,11 @@
 		terminalDirectory?: FileTerminalDirectoryApi;
 		scale?: number;
 		filesOnly?: boolean;
-		order?: readonly string[];
+		toolbar?: ToolbarLayout;
 		editing?: boolean;
 		sheet?: boolean;
 	}>();
-	const emit = defineEmits<{ scale: [value: number]; 'update:order': [value: string[]] }>();
+	const emit = defineEmits<{ scale: [value: number]; 'update:toolbar': [value: ToolbarLayout] }>();
 	const { t } = props.i18n;
 	const listNavigation = useTemplateRef<FileManagerListNavigation>('fileList');
 	const lifetime = new AbortController();
@@ -119,7 +119,6 @@
 	});
 	const searchInput = ref<InstanceType<typeof UiInput>>();
 	const surface = ref<HTMLElement>(),
-		searchDock = ref<HTMLElement>(),
 		searchExpanded = ref(false),
 		sort = ref<FileSort>({ field: 'name', direction: 'asc' });
 	const { scale: fileScale, style: fileScaleStyle } = useFileScale(
@@ -682,7 +681,9 @@
 		search.value = '';
 		searchExpanded.value = false;
 		void nextTick(() =>
-			surface.value?.querySelector<HTMLElement>('.workspace-file-search-trigger')?.focus({ preventScroll: true }),
+			(surface.value?.querySelector<HTMLElement>('.workspace-file-search-trigger') ?? surface.value)?.focus({
+				preventScroll: true,
+			}),
 		);
 	}
 
@@ -737,7 +738,7 @@
 		return props.i18n.n(Math.round((bytes / divisor) * 10) / 10) + ' ' + unit;
 	}
 
-	const toolbar = computed(() => {
+	const toolbarActions = computed(() => {
 		const syncDisabled = !props.terminalDirectory || !directoryReady.value || !props.connected || !!syncing.value;
 		const actions: ToolbarAction[] = [
 			{
@@ -768,7 +769,7 @@
 				id: 'search',
 				icon: Search,
 				label: t('searchFiles'),
-				hidden: props.filesOnly || (searchExpanded.value && !props.editing),
+				hidden: searchExpanded.value && !props.editing,
 				disabled: !directoryReady.value,
 				run: showSearch,
 			},
@@ -838,9 +839,18 @@
 			},
 			{ id: 'favorites', icon: Star, label: t('tools.favorites') },
 		];
-		return orderedActions(actions, props.order);
+		return orderedActions(actions, props.toolbar?.order);
 	});
-	const visibleTools = computed(() => toolbar.value.filter((action) => !action.hidden));
+	const visibleTools = computed(() =>
+		toolbarActions.value.filter((action) => !action.hidden && !props.toolbar?.hidden.includes(action.id)),
+	);
+
+	watch(
+		() => !props.editing && props.toolbar?.hidden.includes('search'),
+		(hidden) => {
+			if (hidden && searchExpanded.value) closeSearch();
+		},
+	);
 
 	const listProps = computed<FileManagerListProps>(() => ({
 		entries: visibleRows.value,
@@ -911,12 +921,13 @@
 		<div class="workspace-file-header">
 			<FileToolbarEditor
 				v-if="editing"
-				:actions="toolbar"
+				:actions="toolbarActions"
+				:toolbar="toolbar"
 				:i18n="i18n"
-				@update:order="emit('update:order', $event)"
+				@update:toolbar="emit('update:toolbar', $event)"
 			/>
 			<div
-				v-else
+				v-else-if="visibleTools.length"
 				class="workspace-file-tools"
 				:data-submitting-move="(directoryReady && operations.submittingMove.value) || undefined"
 			>
@@ -959,67 +970,49 @@
 					</UiButton>
 				</template>
 			</div>
-			<Teleport v-if="filesOnly && searchDock && !searchExpanded" :to="searchDock">
-				<UiButton
-					class="workspace-file-search-trigger"
-					appearance="ghost"
-					icon-only
-					:aria-label="t('searchFiles')"
-					:title="t('searchFiles')"
-					:disabled="!directoryReady || editing"
-					@click="showSearch"
-				>
-					<Search :size="16" />
-				</UiButton>
-			</Teleport>
-			<Teleport
-				v-if="!editing && searchExpanded && (!filesOnly || searchDock)"
-				:to="searchDock"
-				:disabled="!filesOnly"
+			<form
+				v-if="!editing && searchExpanded"
+				class="workspace-file-search"
+				role="search"
+				:aria-label="t('searchFiles')"
+				@submit.prevent="browserSearch.search()"
+				@keydown.esc.stop.prevent="closeSearch"
 			>
-				<form
-					class="workspace-file-search"
-					role="search"
+				<UiInput
+					ref="searchInput"
+					v-model="search"
+					type="search"
 					:aria-label="t('searchFiles')"
-					@submit.prevent="browserSearch.search()"
-					@keydown.esc.stop.prevent="closeSearch"
+					:placeholder="t('searchFiles')"
+					autocomplete="off"
+					@keydown.enter="submitSearch"
 				>
-					<UiInput
-						ref="searchInput"
-						v-model="search"
-						type="search"
-						:aria-label="t('searchFiles')"
-						:placeholder="t('searchFiles')"
-						autocomplete="off"
-						@keydown.enter="submitSearch"
-					>
-						<template #leading>
-							<UiButton
-								class="workspace-file-search-action workspace-file-search-submit"
-								type="submit"
-								appearance="ghost"
-								icon-only
-								:aria-label="t('searchFiles')"
-								:title="t('searchFiles')"
-								:disabled="!search.trim()"
-								:loading="searching"
-								><Search :size="15"
-							/></UiButton>
-						</template>
-						<template #trailing>
-							<UiButton
-								class="workspace-file-search-action"
-								appearance="ghost"
-								icon-only
-								:aria-label="t(search ? 'clearSearch' : 'closeSearch')"
-								:title="t(search ? 'clearSearch' : 'closeSearch')"
-								@click="clearSearch"
-								><X :size="15"
-							/></UiButton>
-						</template>
-					</UiInput>
-				</form>
-			</Teleport>
+					<template #leading>
+						<UiButton
+							class="workspace-file-search-action workspace-file-search-submit"
+							type="submit"
+							appearance="ghost"
+							icon-only
+							:aria-label="t('searchFiles')"
+							:title="t('searchFiles')"
+							:disabled="!search.trim()"
+							:loading="searching"
+							><Search :size="15"
+						/></UiButton>
+					</template>
+					<template #trailing>
+						<UiButton
+							class="workspace-file-search-action"
+							appearance="ghost"
+							icon-only
+							:aria-label="t(search ? 'clearSearch' : 'closeSearch')"
+							:title="t(search ? 'clearSearch' : 'closeSearch')"
+							@click="clearSearch"
+							><X :size="15"
+						/></UiButton>
+					</template>
+				</UiInput>
+			</form>
 			<WorkspacePathBar
 				:ctx="ctx"
 				:signal="signal"
@@ -1103,7 +1096,6 @@
 					count: selectedEntries.length || rows.length,
 				})
 			}}</span>
-			<div ref="searchDock" class="workspace-file-status-search" :data-expanded="searchExpanded || undefined" />
 		</footer>
 		<div v-if="isOverDropZone && enabled && loaded && !busy" class="workspace-file-drop" aria-hidden="true">
 			<Upload :size="30" /><span>{{ t('dropFiles') }}</span>
@@ -1250,26 +1242,16 @@
 	.workspace-file-status > span {
 		min-width: 0;
 		flex: 0 0 auto;
-		max-inline-size: 40%;
+		max-inline-size: 100%;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.workspace-file-status-search {
-		--workspace-control-height: 28px;
-
-		display: flex;
-		flex: 0 0 auto;
-		justify-content: flex-end;
-		min-width: 0;
+	[data-files-only] .workspace-file-header:not(:has(.workspace-file-tools)) {
+		grid-template-columns: minmax(0, 1fr);
 	}
-	.workspace-file-status-search[data-expanded] {
-		flex: 1 1 0;
-		max-inline-size: 320px;
-	}
-	.workspace-file-status-search .workspace-file-search-trigger {
-		--ui-button-height: var(--workspace-control-height);
-		--ui-button-text: var(--ui-muted);
+	[data-files-only]:not([data-sheet]) .workspace-file-search + .workspace-file-path {
+		grid-column: 1 / -1;
 	}
 	@container file-pane (max-width: 610px) {
 		[data-files-only] .workspace-file-header {

@@ -6,6 +6,7 @@
 	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 
+	import type { ToolbarLayout } from './file-manager-api.js';
 	import { useFilePreferences } from './file-preferences.js';
 	import { FileClient } from './file-client.js';
 	import { FileManagerError } from './file-manager-error.js';
@@ -36,12 +37,12 @@
 	const { report } = client;
 	const active = ref('home');
 	const preferences = useFilePreferences();
-	const toolbarDraft = shallowRef<string[]>();
-	const toolbarOrder = computed({
-		get: () => toolbarDraft.value ?? preferences.toolbarOrder.value,
+	const toolbarDraft = shallowRef<ToolbarLayout>();
+	const toolbar = computed({
+		get: () => toolbarDraft.value ?? preferences.toolbar.value,
 
-		set: (order: string[]) => {
-			if (toolbarDraft.value && !preferences.toolbarBusy.value) toolbarDraft.value = order;
+		set: (layout: ToolbarLayout) => {
+			if (toolbarDraft.value && !preferences.toolbarBusy.value) toolbarDraft.value = layout;
 		},
 	});
 	void preferences.loadToolbar();
@@ -50,14 +51,10 @@
 		if (preferences.toolbarBusy.value) return;
 		if (!toolbarDraft.value) {
 			await preferences.loadToolbar();
-			if (preferences.toolbarOrder.value && !props.view.signal.aborted)
-				toolbarDraft.value = preferences.toolbarOrder.value;
+			if (preferences.toolbar.value && !props.view.signal.aborted) toolbarDraft.value = preferences.toolbar.value;
 			return;
 		}
-		if (
-			toolbarDraft.value === preferences.toolbarOrder.value ||
-			(await preferences.saveToolbar(toolbarDraft.value))
-		)
+		if (toolbarDraft.value === preferences.toolbar.value || (await preferences.saveToolbar(toolbarDraft.value)))
 			toolbarDraft.value = undefined;
 	}
 
@@ -239,7 +236,7 @@
 			onSelect(id) {
 				if (id === 'transfers') files.toggleTransfers();
 				else if (id === 'edit-toolbar') return editToolbar();
-				else if (id === 'reset-toolbar' && toolbarDraft.value) toolbarOrder.value = [];
+				else if (id === 'reset-toolbar' && toolbarDraft.value) toolbar.value = { order: [], hidden: [] };
 			},
 		}),
 		props.view.onBeforeClose(async (event) => {
@@ -316,7 +313,7 @@
 					:owner-id="tab.id"
 					:active="active === tab.id"
 					files-only
-					v-model:order="toolbarOrder"
+					v-model:toolbar="toolbar"
 					:editing="!!toolbarDraft && active === tab.id"
 				/>
 			</div>

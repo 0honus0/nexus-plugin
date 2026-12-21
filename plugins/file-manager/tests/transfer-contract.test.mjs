@@ -209,6 +209,8 @@ test('folder history and request both exclude skipped files, including a skipped
 	await new Promise((resolve) => setImmediate(resolve));
 	const [prompt] = transfers.uploadConflicts.value;
 	assert.equal(prompt.label, 'skip.txt');
+	assert.equal(transfers.open.value, true);
+	assert.equal(transfers.focusedBatch.value, prompt.id);
 	transfers.resolveUploadConflict(prompt.id, 'skip', true);
 	await pending;
 	const [item] = transfers.history.value;
@@ -1000,6 +1002,208 @@ test('a late multipart publication conflict keeps the task available for overwri
 	assert.equal(attempts, 2);
 });
 
+test('skip remaining conflicts is limited to one batch and blocked same-path files keep their order', async (t) => {
+	const signal = new AbortController().signal;
+	const calls = [];
+	const http = {
+		queue() {
+			return this;
+		},
+
+		async stream(path) {
+			calls.push(new URLSearchParams(path.split('?')[1]).get('path'));
+			throw { code: 'WORKSPACE_FILE_EXISTS' };
+		},
+
+		async json(path) {
+			assert.ok(path.endsWith('/skip'));
+			calls.push('skip');
+		},
+	};
+	const ctx = { signal, app: { http, ws: { connect() {} }, log: { report: assert.fail } } };
+	const transfers = new WorkspaceTransfers(ctx, signal, { sessions: ref([]) });
+	t.after(() => transfers.dispose());
+	const file = new File(['copy'], 'repeat.txt');
+	transfers.upload(session, '/', [file, file, new File(['other'], 'other.txt')]);
+	transfers.upload(session, '/', [file]);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(calls, ['/repeat.txt', '/other.txt']);
+	assert.equal(transfers.uploadConflicts.value.length, 2);
+	transfers.resolveUploadConflict(transfers.uploadConflicts.value[0].id, 'skip', true);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(calls, ['/repeat.txt', '/other.txt', 'skip', 'skip', '/repeat.txt', 'skip', '/repeat.txt']);
+	assert.equal(transfers.history.value[0].state, 'skipped');
+	assert.equal(transfers.uploadConflicts.value.length, 1);
+	assert.equal(transfers.uploadConflicts.value[0].id, transfers.active.value[0].id);
+	assert.equal(transfers.uploadConflicts.value[0].batch.id, transfers.focusedBatch.value);
+});
+
+for (const decision of ['skip', 'overwrite']) {
+	for (const applied of [false, true]) {
+		test(`lost ${decision} ${applied ? 'response' : 'request'} with the transfer socket still online`, async (t) => {
+			const signal = new AbortController().signal;
+			const reports = [];
+			let socket;
+			let attempts = 0;
+			let checks = 0;
+			let task;
+
+			const fail = () => {
+				attempts++;
+				throw new TypeError('connection lost');
+			};
+
+			const http = {
+				queue() {
+					return this;
+				},
+
+				async stream(path) {
+					if (new URLSearchParams(path.split('?')[1]).get('overwrite') === 'true') return fail();
+					throw { code: 'WORKSPACE_FILE_EXISTS' };
+				},
+
+				async json(path, schema, { method }) {
+					if (path.endsWith('/skip')) return fail();
+					assert.equal(path, 'transfers/' + task.id);
+					assert.equal(method, 'GET');
+					checks++;
+					const done = decision === 'skip' ? 'skipped' : 'completed';
+					return schema.parse({ ...task, state: applied ? done : 'conflict' });
+				},
+			};
+			const ctx = {
+				signal,
+				app: {
+					http,
+					ws: {
+						connect(_path, handlers) {
+							socket = handlers;
+						},
+					},
+					log: {
+						report({ code }) {
+							reports.push(code);
+						},
+					},
+				},
+			};
+			const transfers = new WorkspaceTransfers(ctx, signal, {
+				sessions: ref([]),
+
+				changed() {},
+			});
+			t.after(() => transfers.dispose());
+			socket.onConnected();
+			transfers.upload(session, '/', [new File(['hello'], 'note.txt')]);
+			assert.equal(transfers.open.value, true);
+			assert.equal(transfers.focusedBatch.value, transfers.tasks.value[0].batchId);
+			await new Promise((resolve) => setImmediate(resolve));
+			task = transfers.tasks.value[0];
+			assert.equal(task.state, 'conflict');
+			socket.onMessage(null, { data: JSON.stringify({ type: 'snapshot', tasks: [task], more: false }) });
+			transfers.resolveUploadConflict(task.id, decision, true);
+			await new Promise((resolve) => setImmediate(resolve));
+			assert.equal(checks, 1);
+			assert.equal(attempts, 1);
+			if (applied) {
+				assert.equal(transfers.uploadConflicts.value.length, 0);
+				assert.equal(transfers.history.value[0].state, decision === 'skip' ? 'skipped' : 'completed');
+				assert.deepEqual(reports, []);
+			} else {
+				assert.equal(transfers.uploadConflicts.value[0].id, task.id);
+				assert.equal(transfers.active.value[0].state, 'conflict');
+				assert.equal(reports.length, 1);
+			}
+		});
+	}
+}
+
+test('a lost initial conflict response restores the decision from the server without resending the file', async (t) => {
+	const signal = new AbortController().signal;
+	let calls = 0;
+	const http = {
+		queue() {
+			return this;
+		},
+
+		async stream() {
+			calls++;
+			throw new TypeError('lost conflict reply');
+		},
+
+		async json(_path, schema) {
+			return schema.parse({ ...transfers.tasks.value[0], state: 'conflict' });
+		},
+	};
+	const ctx = { signal, app: { http, ws: { connect() {} }, log: { report() {} } } };
+	const transfers = new WorkspaceTransfers(ctx, signal, { sessions: ref([]) });
+	t.after(() => transfers.dispose());
+	transfers.upload(session, '/', []);
+	assert.equal(transfers.open.value, false);
+	transfers.upload(session, '/', [new File(['txt'], 'lost.txt')]);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(calls, 1);
+	assert.equal(transfers.uploadConflicts.value[0].label, 'lost.txt');
+});
+
+test('lost multipart initialization releases just that stage even if cleanup also fails', async () => {
+	const { UploadQueue } = await import('../src/browser/transfers/upload-queue.ts');
+	const queue = new UploadQueue({ threshold: 1, concurrency: 2, partSize: 65536 });
+	const failure = new TypeError('lost initialization reply');
+	const calls = [];
+	const client = {
+		queue: mockQueue,
+
+		async binary(path) {
+			calls.push(path.split('?')[0]);
+			throw failure;
+		},
+
+		async request(path, method) {
+			calls.push([path, method]);
+			throw new TypeError('cleanup offline');
+		},
+	};
+	await assert.rejects(
+		queue.send(
+			client,
+			'session',
+			new File([new Uint8Array(131072)], 'file'),
+			() => new URLSearchParams({ taskId: 'task' }),
+			new AbortController().signal,
+		),
+		failure,
+	);
+	assert.deepEqual(calls, ['sessions/session/uploads', ['sessions/session/uploads/task', 'DELETE']]);
+});
+
+test('a rejected initialization cannot discard a pre-existing multipart task', async () => {
+	const { UploadQueue } = await import('../src/browser/transfers/upload-queue.ts');
+	const { PluginHttpError } = await import('nexus-terminal/browser');
+	const queue = new UploadQueue({ threshold: 1, concurrency: 2, partSize: 65536 });
+	const failure = new PluginHttpError(409, 'WORKSPACE_CONFLICT');
+	const client = {
+		queue: mockQueue,
+
+		async binary() {
+			throw failure;
+		},
+
+		request: assert.fail,
+	};
+	await assert.rejects(
+		queue.send(
+			client,
+			'session',
+			new File([new Uint8Array(131072)], 'file'),
+			() => new URLSearchParams({ taskId: 'task' }),
+			new AbortController().signal,
+		),
+		failure,
+	);
+});
+
 test('a failed part aborts siblings and cancels the stage without publishing', async () => {
 	const { UploadQueue } = await import('../src/browser/transfers/upload-queue.ts');
 	const queue = new UploadQueue({ threshold: 1, concurrency: 2, partSize: 65536 });
@@ -1032,7 +1236,7 @@ test('a failed part aborts siblings and cancels the stage without publishing', a
 		),
 		failure,
 	);
-	assert.deepEqual(calls, [['transfers/cancel', 'POST', { ids: ['task'] }]]);
+	assert.deepEqual(calls, [['sessions/session/uploads/task', 'DELETE']]);
 });
 
 test('ordinary uploads share the network queue and wait for the previous file at the same path', async (t) => {

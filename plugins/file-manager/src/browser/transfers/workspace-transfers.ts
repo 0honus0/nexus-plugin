@@ -3,6 +3,7 @@ import { isUploadConflict, UploadQueue } from './upload-queue';
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import {
 	TransferEventSchema,
+	TransferTaskSchema,
 	canCancelTransfer,
 	isTransferFinished,
 	isUncertainTransferError,
@@ -134,7 +135,7 @@ export class WorkspaceTransfers {
 
 	accept(batchId: string | undefined) {
 		if (this.#signal.aborted || !batchId) return;
-		// HTTP confirms acceptance. The transfer socket owns task state and removal.
+		// Local uploads are visible while queued, before any HTTP reply.
 		this.focusedBatch.value = batchId;
 		this.open.value = true;
 	}
@@ -202,30 +203,33 @@ export class WorkspaceTransfers {
 				if (value.directorySessions.length) this.files.changed(value.directorySessions);
 			}
 			for (const task of value.tasks) {
-				if (!isTransferFinished(task.state)) continue;
-				// Another window may have canceled an upload while this one awaits a conflict decision.
-				this.#controllers.get(task.id)?.abort();
-				this.#uploadOutcomes.delete(task.id);
-				const generation = this.#pendingCuts.get(task.id);
-				this.#pendingCuts.delete(task.id);
-				if (generation && task.state === 'completed') this.files.consumed(generation);
-				if (this.#completedIds.has(task.id)) continue;
-				this.#completedIds.add(task.id);
-				if (['completed', 'skipped', 'unknown'].includes(task.state)) this.#retryFiles.delete(task.id);
-				if (task.error && ['failed', 'unknown'].includes(task.state))
-					this.#log.report({
-						level: 'error',
-						code: typeof task.error.code === 'string' ? task.error.code : 'WORKSPACE_OPERATION_FAILED',
-						params: { taskId: task.id },
-						userVisible:
-							value.type === 'changed' &&
-							(task.kind === 'compress' || task.kind === 'extract') &&
-							this.files.sessions.value.some(({ id }) => task.sessionIds.includes(id)),
-					});
+				if (isTransferFinished(task.state)) this.#finishTask(task, value.type === 'changed');
 			}
 		} catch (cause) {
 			this.#client.report(cause);
 		}
+	}
+
+	#finishTask(task: TransferTask, changed: boolean) {
+		// Another window may have canceled an upload while this one awaits a conflict decision.
+		this.#controllers.get(task.id)?.abort();
+		this.#uploadOutcomes.delete(task.id);
+		const generation = this.#pendingCuts.get(task.id);
+		this.#pendingCuts.delete(task.id);
+		if (generation && task.state === 'completed') this.files.consumed(generation);
+		if (this.#completedIds.has(task.id)) return;
+		this.#completedIds.add(task.id);
+		if (['completed', 'skipped', 'unknown'].includes(task.state)) this.#retryFiles.delete(task.id);
+		if (task.error && ['failed', 'unknown'].includes(task.state))
+			this.#log.report({
+				level: 'error',
+				code: typeof task.error.code === 'string' ? task.error.code : 'WORKSPACE_OPERATION_FAILED',
+				params: { taskId: task.id },
+				userVisible:
+					changed &&
+					(task.kind === 'compress' || task.kind === 'extract') &&
+					this.files.sessions.value.some(({ id }) => task.sessionIds.includes(id)),
+			});
 	}
 
 	#sessionIdentity(id: string) {
@@ -234,8 +238,9 @@ export class WorkspaceTransfers {
 	}
 
 	upload(sessionId: string, directory: string, files: FileList | File[], overwrite = false, destination = ''): void {
-		if (this.#signal.aborted) return;
+		if (this.#signal.aborted || !files.length) return;
 		const batch: UploadBatch = { id: workspaceUuid(), decision: overwrite ? 'overwrite' : undefined };
+		this.accept(batch.id);
 		const sessionIdentity = this.#sessionIdentity(sessionId);
 		for (const file of Array.from(files)) {
 			if (this.#signal.aborted) return;
@@ -297,7 +302,6 @@ export class WorkspaceTransfers {
 
 	async #askUpload(id: string, label: string, path: string, batch: UploadBatch, signal: AbortSignal) {
 		signal.throwIfAborted();
-		if (batch.decision) return batch.decision;
 		const task = this.#tasks.value.get(id);
 		if (task) task.state = 'conflict';
 		const { promise, resolve, reject } = Promise.withResolvers<UploadDecision>();
@@ -364,6 +368,25 @@ export class WorkspaceTransfers {
 		});
 	}
 
+	// A socket can remain online without another event if a decision never arrived.
+	// Only a still-pending conflict permits another explicit choice.
+	async #recoverUpload(id: string, cause: unknown, signal: AbortSignal) {
+		const remote = await this.#client
+			.request('transfers/' + id, 'GET', undefined, TransferTaskSchema)
+			.catch(() => undefined);
+		signal.throwIfAborted();
+		if (remote && isTransferFinished(remote.state)) {
+			this.#backendIds.add(id);
+			this.#tasks.value.set(id, remote);
+			this.#finishTask(remote, true);
+			if (remote.state === 'completed' || remote.state === 'unknown') this.files.changed(remote.sessionIds);
+			return 'finished';
+		}
+		if ((remote ?? this.#tasks.value.get(id))?.state !== 'conflict') throw cause;
+		this.#client.report(cause);
+		return 'conflict';
+	}
+
 	async #sendUpload(
 		id: string,
 		batch: UploadBatch,
@@ -373,46 +396,47 @@ export class WorkspaceTransfers {
 		uploadSignal: AbortSignal,
 	): Promise<void> {
 		let submitted = false;
+		let chosen: UploadDecision | undefined;
+		let overwrite = false;
 
-		const attempt = async (chosen?: UploadDecision) => {
-			let decision: UploadDecision | undefined;
-			try {
-				await this.#uploads.send(
-					this.#client,
-					sessionId,
-					file,
-					() => {
-						uploadSignal.throwIfAborted();
-						decision = chosen ?? batch.decision;
-						submitted = true;
-						return new URLSearchParams({
-							path,
-							taskId: id,
-							batchId: batch.id,
-							size: String(file.size),
-							overwrite: String(decision === 'overwrite'),
-							conflict: 'prompt',
-						});
-					},
-					uploadSignal,
-				);
-			} catch (cause) {
-				if (decision !== 'overwrite' && isUploadConflict(cause)) return 'conflict' as const;
-				throw cause;
-			}
+		const prepare = () => {
+			uploadSignal.throwIfAborted();
+			overwrite = (chosen ?? batch.decision) === 'overwrite';
+			submitted = true;
+			return new URLSearchParams({
+				path,
+				taskId: id,
+				batchId: batch.id,
+				size: String(file.size),
+				overwrite: String(overwrite),
+				conflict: 'prompt',
+			});
 		};
 
 		try {
-			let result: 'completed' | 'skipped' = 'completed';
-			if ((await attempt()) === 'conflict') {
-				const decision = await this.#askUpload(id, file.name, path, batch, uploadSignal);
+			for (;;) {
 				uploadSignal.throwIfAborted();
-				if (decision === 'skip') {
-					await this.#client.request('transfers/' + id + '/skip', 'POST');
-					result = 'skipped';
-				} else await attempt(decision);
+				try {
+					if (chosen === 'skip') {
+						await this.#client.request('transfers/' + id + '/skip', 'POST');
+						this.#settleUpload(id, { state: 'skipped' });
+					} else {
+						await this.#uploads.send(this.#client, sessionId, file, prepare, uploadSignal);
+						this.#settleUpload(id, { state: 'completed' });
+					}
+					return;
+				} catch (cause) {
+					if (!submitted || uploadSignal.aborted) throw cause;
+					if (!chosen && !overwrite && isUploadConflict(cause)) {
+						chosen = batch.decision;
+					} else {
+						if ((await this.#recoverUpload(id, cause, uploadSignal)) === 'finished') return;
+						// Never replay a failed batch decision automatically.
+						chosen = undefined;
+					}
+				}
+				chosen ??= await this.#askUpload(id, file.name, path, batch, uploadSignal);
 			}
-			this.#settleUpload(id, { state: result });
 		} catch (cause) {
 			this.#finishUploadFailure(id, cause, uploadSignal, submitted);
 		} finally {
@@ -458,6 +482,7 @@ export class WorkspaceTransfers {
 		const controller = new AbortController();
 		const signal = AbortSignal.any([controller.signal, this.#signal]);
 		const batch: UploadBatch = { id: taskId, tree: true };
+		this.accept(taskId);
 		const remote = directory.replace(/\/$/u, '') + '/';
 		this.#controllers.set(taskId, controller);
 		this.#tasks.value.set(taskId, {
@@ -493,7 +518,9 @@ export class WorkspaceTransfers {
 			const overwrite = new Set<string>();
 			const skip = new Set<string>();
 			for (const name of conflicts) {
-				const answer = await this.#askUpload(taskId, name.split('/').at(-1)!, remote + name, batch, signal);
+				const answer =
+					batch.decision ??
+					(await this.#askUpload(taskId, name.split('/').at(-1)!, remote + name, batch, signal));
 				(answer === 'overwrite' ? overwrite : skip).add(name);
 			}
 			signal.throwIfAborted();

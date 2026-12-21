@@ -2250,6 +2250,58 @@ fn parallel_request(session: &str, id: &str, size: usize) -> Request {
 }
 
 #[test]
+fn lost_upload_reply_cleanup_is_scoped_and_preserves_conflicts() {
+    let h = Fixture::default();
+    let mut state = State::default();
+    let sid = open(&h, &mut state);
+    let other = open(&h, &mut state);
+    let id = h.uuid().unwrap();
+    let abort = |session: &str| {
+        request(
+            "DELETE",
+            &format!("/sessions/{session}/uploads/{id}"),
+            Value::Null,
+        )
+    };
+    let status = || request("GET", &format!("/transfers/{id}"), Value::Null);
+    state.http(&h, parallel_request(&sid, &id, 65539)).unwrap();
+    let mut foreign = status();
+    foreign.session = "foreign".into();
+    assert_eq!(state.http(&h, foreign).unwrap_err().0, 404);
+    state.http(&h, abort(&other)).unwrap();
+    assert!(state.uploads.contains_key(&id));
+    for _ in 0..2 {
+        state.http(&h, abort(&sid)).unwrap();
+    }
+    assert!(state.uploads.is_empty());
+    assert_eq!(h.stage_closes.get(), 1);
+    assert_eq!(
+        state.http(&h, status()).unwrap()["body"]["state"],
+        "canceled"
+    );
+    h.files
+        .borrow_mut()
+        .insert("priv/file".into(), Some(vec![1]));
+    let conflict = h.uuid().unwrap();
+    assert_eq!(
+        state.http(&h, parallel_request(&sid, &conflict, 65539)),
+        Err(EXISTS)
+    );
+    state
+        .http(
+            &h,
+            request(
+                "DELETE",
+                &format!("/sessions/{sid}/uploads/{conflict}"),
+                Value::Null,
+            ),
+        )
+        .unwrap();
+    assert_eq!(state.tasks[0].view["state"], "conflict");
+    assert_eq!(h.files.borrow()["priv/file"], Some(vec![1]));
+}
+
+#[test]
 fn part_size_is_validated_before_allocating_a_stage() {
     let h = Fixture::default();
     let mut state = State::default();

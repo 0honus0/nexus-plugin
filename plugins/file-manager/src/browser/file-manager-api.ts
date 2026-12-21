@@ -1,6 +1,10 @@
 import type { DefineSetupFnComponent, Ref } from 'vue';
 import type { PluginScopeApi, PluginWindowApi } from 'nexus-terminal/browser';
 
+import type { ToolbarLayout } from '../shared/file-preferences-types.js';
+
+export type { ToolbarLayout };
+
 export interface FileTerminalDirectoryApi {
 	read(signal: AbortSignal): Promise<string>;
 	change(path: string, signal: AbortSignal): Promise<void>;
@@ -11,8 +15,8 @@ export interface FileManagerPanelProps {
 	readonly ownerId: string;
 	readonly active: boolean;
 	readonly filesOnly?: boolean;
-	/** Toolbar order belongs to the caller. Omit for the built-in order. */
-	readonly order?: readonly string[];
+	/** The caller owns order and visibility. Omit to use panel defaults. */
+	readonly toolbar?: ToolbarLayout;
 	readonly editing?: boolean;
 	/** Use a denser toolbar for a panel presented in a sheet on a small screen. */
 	readonly sheet?: boolean;
@@ -22,7 +26,7 @@ export interface FileManagerPanelProps {
 
 export type FileManagerPanelEvents = {
 	scale: (value: number) => void;
-	'update:order': (value: string[]) => void;
+	'update:toolbar': (value: ToolbarLayout) => void;
 };
 
 export interface FileTransferCenterProps {

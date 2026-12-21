@@ -3,14 +3,15 @@ import type { PluginContextApi } from 'nexus-terminal/browser';
 import {
 	FileFavoritesSchema,
 	FilePreferencesSchema,
-	ToolbarOrderSchema,
+	ToolbarLayoutSchema,
+	type ToolbarLayout,
 	type Favorite,
 	type FavoriteInput,
 } from '../shared/file-preferences-types.js';
 import { FileClient } from './file-client.js';
 
 export class FilePreferences {
-	readonly toolbarOrder = shallowRef<string[]>();
+	readonly toolbar = shallowRef<ToolbarLayout>();
 	readonly toolbarBusy = ref(false);
 	readonly confirmDeletion = ref(true);
 	readonly favorites = shallowRef<Favorite[]>([]);
@@ -27,7 +28,7 @@ export class FilePreferences {
 	}
 
 	async loadToolbar(): Promise<void> {
-		if (this.toolbarBusy.value || this.toolbarOrder.value) return;
+		if (this.toolbarBusy.value || this.toolbar.value) return;
 		this.toolbarBusy.value = true;
 		try {
 			await this.#readToolbar();
@@ -38,21 +39,21 @@ export class FilePreferences {
 
 	async #readToolbar(): Promise<void> {
 		try {
-			const { order } = await this.#client.request('preferences/toolbar', 'GET', undefined, ToolbarOrderSchema);
+			const toolbar = await this.#client.request('preferences/toolbar', 'GET', undefined, ToolbarLayoutSchema);
 			this.context.signal.throwIfAborted();
-			this.toolbarOrder.value = order;
+			this.toolbar.value = toolbar;
 		} catch (cause) {
 			this.#client.report(cause);
 		}
 	}
 
-	async saveToolbar(order: string[]): Promise<boolean> {
+	async saveToolbar(toolbar: ToolbarLayout): Promise<boolean> {
 		if (this.toolbarBusy.value) return false;
 		this.toolbarBusy.value = true;
 		try {
-			const saved = await this.#client.request('preferences/toolbar', 'PUT', { order }, ToolbarOrderSchema);
+			const saved = await this.#client.request('preferences/toolbar', 'PUT', toolbar, ToolbarLayoutSchema);
 			this.context.signal.throwIfAborted();
-			this.toolbarOrder.value = saved.order;
+			this.toolbar.value = saved;
 			return true;
 		} catch (cause) {
 			this.#client.report(cause);

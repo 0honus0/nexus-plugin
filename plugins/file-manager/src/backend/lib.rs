@@ -87,15 +87,17 @@ fn current(items: &[Favorite], id: &str, expected: u64) -> Result<usize, Problem
         .ok_or(CONFLICT)
 }
 
-fn valid_toolbar_order(preferences: &Value) -> bool {
-    let Some(object) = preferences.as_object().filter(|obj| obj.len() == 1) else {
-        return false;
-    };
-    let Some(order) = object.get("order") else {
-        return false;
-    };
+fn valid_toolbar(preferences: &Value) -> bool {
+    preferences
+        .as_object()
+        .is_some_and(|fields| fields.len() == 2)
+        && valid_tool_ids(&preferences["order"])
+        && valid_tool_ids(&preferences["hidden"])
+}
+
+fn valid_tool_ids(ids: &Value) -> bool {
     let mut seen = std::collections::HashSet::new();
-    order.as_array().is_some_and(|items| {
+    ids.as_array().is_some_and(|items| {
         items.len() <= 64
             && items.iter().all(|item| {
                 item.as_str().is_some_and(|id| {
@@ -123,20 +125,20 @@ fn handle(host: &dyn Host, req: Request) -> Response {
             if !empty {
                 return Err(INVALID);
             }
-            let order = host.storage().get("preferences.toolbar")?;
-            if order.is_null() {
-                return Ok((200, json!({"order": []})));
+            let toolbar = host.storage().get("preferences.toolbarLayout")?;
+            if toolbar.is_null() {
+                return Ok((200, json!({"order": [], "hidden": []})));
             }
-            if !valid_toolbar_order(&order) {
+            if !valid_toolbar(&toolbar) {
                 return Err(INTERNAL);
             }
-            return Ok((200, order));
+            return Ok((200, toolbar));
         }
         ("PUT", ["", "preferences", "toolbar"]) => {
-            if !valid_toolbar_order(&body) {
+            if !valid_toolbar(&body) {
                 return Err(INVALID);
             }
-            host.storage().set("preferences.toolbar", &body)?;
+            host.storage().set("preferences.toolbarLayout", &body)?;
             return Ok((200, body));
         }
         ("GET", ["", "preferences"]) if empty => {

@@ -304,30 +304,31 @@ test('only editing can change modules, and pinned panes replace compact shortcut
 	assert.equal(presentation.visible('files'), false);
 });
 
-test('toolbar order stays local until Save and survives file pane removal and reattachment', async (t) => {
+test('toolbar order and visibility stay local until Save and survives file pane removal and reattachment', async (t) => {
 	const { presentation, actions, enable, values } = await mount(t, 960);
 	await enable(true);
 	actions.onSelect('edit-layout');
-	presentation.fileOrder.value = ['second', 'first'];
+	const draft = { order: ['second', 'first'], hidden: ['first'] };
+	presentation.fileToolbar.value = draft;
 	presentation.setPane('files', false);
 	assert.equal(values.has('wide'), false);
 	presentation.setPane('files', true);
 	presentation.saveLayout();
 	assert.equal(presentation.locked.value, true);
-	assert.deepEqual(values.get('wide').value.fileOrder, ['second', 'first']);
+	assert.deepEqual(values.get('wide').value.fileToolbar, draft);
 	assert.equal(values.has('compact'), false);
 	await enable(false);
 	await enable(true);
-	assert.deepEqual(presentation.fileOrder.value, ['second', 'first']);
+	assert.deepEqual(presentation.fileToolbar.value, draft);
 	actions.onSelect('edit-layout');
 	presentation.reset();
-	assert.deepEqual(presentation.fileOrder.value, []);
+	assert.deepEqual(presentation.fileToolbar.value, { order: [], hidden: [] });
 	actions.onSelect('edit-layout');
-	assert.deepEqual(presentation.fileOrder.value, ['second', 'first']);
+	assert.deepEqual(presentation.fileToolbar.value, draft);
 	actions.onSelect('edit-layout');
 	presentation.reset();
 	presentation.saveLayout();
-	assert.equal(values.get('wide').value.fileOrder, undefined);
+	assert.equal(values.get('wide').value.fileToolbar, undefined);
 });
 
 test('cancel restores the original dock and never publishes the draft, even through suspension or tab switches', async (t) => {

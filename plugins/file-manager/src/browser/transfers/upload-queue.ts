@@ -1,4 +1,5 @@
 import type { PluginHttpQueueApi } from 'nexus-terminal/browser';
+import { PluginHttpError } from 'nexus-terminal/browser';
 import PQueue from 'p-queue';
 import type { FileClient } from '../file-client';
 
@@ -44,8 +45,8 @@ export class UploadQueue {
 				const send = (url: string, method: string, body?: Blob) =>
 					this.upload(client, url, { method, body, headers, signal: active });
 
-				await send(base + '?' + query, 'POST', single ? file : undefined);
-				if (single) return;
+				if (single) return send(base + '?' + query, 'POST', file);
+				let initialized = false;
 				let offset = 0;
 
 				const worker = async () => {
@@ -58,16 +59,19 @@ export class UploadQueue {
 				};
 
 				try {
+					await send(base + '?' + query, 'POST');
+					initialized = true;
 					await Promise.all(
 						Array.from({ length: Math.min(concurrency, Math.ceil(file.size / partSize)) }, worker),
 					);
 					await send(path + '/complete', 'POST');
 				} catch (cause) {
 					stop.abort();
-					// A target may appear between staging and publication. The backend
-					// has released the stage but keeps this task for overwrite or skip.
-					if (!signal.aborted && !isUploadConflict(cause))
-						await client.request('transfers/cancel', 'POST', { ids: [task] }).catch(() => {});
+					// Only release an owned stage. A lost response may hide a
+					// conflict or a successful publication, neither of which is cancelable here.
+					const rejected = !initialized && cause instanceof PluginHttpError && cause.status < 500;
+					if (!signal.aborted && !rejected && !isUploadConflict(cause))
+						await client.request(path, 'DELETE').catch(() => {});
 					throw cause;
 				}
 			},

@@ -92,9 +92,18 @@
 	);
 	watch(conflict, () => (applyRemaining.value = false), { flush: 'sync' });
 	watch(
-		() => props.transfers.uploadConflicts.value.length > 0,
-		(waiting) => {
-			if (!waiting) return;
+		() => props.transfers.uploadConflicts.value,
+		(prompts, previous = []) => {
+			if (!prompts.length) {
+				conflictBatch.value = undefined;
+				return;
+			}
+			// Keep an open decision stable. After dismissal only a new prompt
+			// should reopen it, including another upload of the same path.
+			if (conflict.value) return;
+			const next = conflictBatch.value ? prompts[0] : prompts.find((item) => !previous.includes(item));
+			if (!next) return;
+			conflictBatch.value = next.batch.id;
 			section.value = 'active';
 			props.transfers.open.value = true;
 			if (selected.value && !conflictsByBatch.value.has(taskKey(selected.value))) backToList();

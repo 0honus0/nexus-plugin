@@ -4,6 +4,7 @@
 	import { DockviewVue, type DockviewOptions } from 'dockview-vue';
 	import { Check, ChevronDown, GripHorizontal, RotateCcw, X } from '@lucide/vue';
 	import { UiButton, UiDialog, UiDropdownMenu, UiTransition } from 'nexus-terminal/browser/ui';
+	import type { ToolbarLayout } from '@nexus-terminal/file-manager/file-manager-api';
 	import type { WorkspacePane } from '../../shared/workspace-layout-types';
 	import type { PresentationContext, PresentationItem, WorkspaceTool } from './presentation-types';
 	import { usePresentation } from './use-presentation';
@@ -28,7 +29,7 @@
 		saveLayout,
 		setPane,
 		availablePanes,
-		fileOrder,
+		fileToolbar,
 		reset,
 		ready,
 		resize,
@@ -108,10 +109,10 @@
 						view.state.value.mode !== 'minimized' &&
 						(panelVisibility.files || focused.value),
 					editing: !locked.value,
-					order: fileOrder.value,
+					toolbar: fileToolbar.value,
 
-					'onUpdate:order': (order: string[]) => {
-						fileOrder.value = order;
+					'onUpdate:toolbar': (toolbar: ToolbarLayout) => {
+						fileToolbar.value = toolbar;
 					},
 
 					sheet: !panelVisibility.files && config.value.tools.files?.presentation === 'sheet',

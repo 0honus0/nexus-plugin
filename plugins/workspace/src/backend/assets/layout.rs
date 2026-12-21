@@ -59,28 +59,43 @@ pub(crate) fn valid_scales(raw: &mut Value) -> bool {
         })
 }
 
+// The optional panel owns action names. Only check the shape of the saved IDs.
+fn valid_tool_ids(ids: &Value) -> bool {
+    let mut seen = HashSet::new();
+    ids.as_array().is_some_and(|items| {
+        items.len() <= 64
+            && items.iter().all(|item| {
+                item.as_str().is_some_and(|id| {
+                    (1..=64).contains(&id.len())
+                        && id
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                        && seen.insert(id)
+                })
+            })
+    })
+}
+
 fn valid_layout(layout: &mut Value) -> bool {
     if layout["version"].as_f64() != Some(4.) || !layout["locked"].is_boolean() {
         return false;
     }
     retain(
         layout,
-        &["version", "tools", "scales", "locked", "dock", "fileOrder"],
+        &[
+            "version",
+            "tools",
+            "scales",
+            "locked",
+            "dock",
+            "fileToolbar",
+        ],
     );
-    if let Some(order) = layout.get("fileOrder") {
-        let mut seen = HashSet::new();
-        if !order.as_array().is_some_and(|items| {
-            items.len() <= 64
-                && items.iter().all(|item| {
-                    item.as_str().is_some_and(|id| {
-                        (1..=64).contains(&id.len())
-                            && id
-                                .bytes()
-                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-                            && seen.insert(id)
-                    })
-                })
-        }) {
+    if let Some(toolbar) = layout.get("fileToolbar") {
+        if !only(toolbar, &["order", "hidden"])
+            || !valid_tool_ids(&toolbar["order"])
+            || !valid_tool_ids(&toolbar["hidden"])
+        {
             return false;
         }
     }

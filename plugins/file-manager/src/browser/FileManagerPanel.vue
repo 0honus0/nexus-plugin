@@ -5,7 +5,7 @@
 	import SshHostTrust from './connections/SshHostTrust.vue';
 	import FilePane from './FilePane.vue';
 	import type { FileManagerI18n } from './file-manager-i18n.js';
-	import type { FileManagerPanelProps } from './file-manager-api.js';
+	import type { FileManagerPanelProps, ToolbarLayout } from './file-manager-api.js';
 	import { fileNavigationKey } from './file-navigation.js';
 	import type { FileManagerWindow } from './file-manager-window.js';
 
@@ -15,7 +15,7 @@
 			i18n: FileManagerI18n;
 		}
 	>();
-	const emit = defineEmits<{ scale: [value: number]; 'update:order': [value: string[]] }>();
+	const emit = defineEmits<{ scale: [value: number]; 'update:toolbar': [value: ToolbarLayout] }>();
 	const navigation = inject(fileNavigationKey, undefined);
 	const entry = computed(() => props.window.get(props.ownerId));
 	const { t } = props.i18n;
@@ -34,9 +34,9 @@
 				:manager="window"
 				:i18n="i18n"
 				:files-only="filesOnly"
-				:order="order"
+				:toolbar="toolbar"
 				:editing="editing"
-				@update:order="emit('update:order', $event)"
+				@update:toolbar="emit('update:toolbar', $event)"
 				:sheet="sheet"
 				:scale="scale"
 				:terminal-directory="terminalDirectory"

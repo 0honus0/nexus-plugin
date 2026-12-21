@@ -22,7 +22,8 @@ test('action IDs follow the caller and skip missing buttons without discarding h
 
 test('a lost toolbar response triggers a readback and never changes deletion settings', async () => {
 	const requests = [];
-	let saved = { order: [] };
+	let saved = { order: [], hidden: [] };
+	const draft = { order: ['refresh', 'upload'], hidden: ['search'] };
 	const prefs = new FilePreferences({
 		signal: new AbortController().signal,
 		app: {
@@ -41,9 +42,9 @@ test('a lost toolbar response triggers a readback and never changes deletion set
 		},
 	});
 	await prefs.loadToolbar();
-	assert.deepEqual(prefs.toolbarOrder.value, []);
-	assert.equal(await prefs.saveToolbar(['refresh', 'upload']), false);
-	assert.deepEqual(prefs.toolbarOrder.value, ['refresh', 'upload']);
+	assert.deepEqual(prefs.toolbar.value, saved);
+	assert.equal(await prefs.saveToolbar(draft), false);
+	assert.deepEqual(prefs.toolbar.value, draft);
 	assert.equal(prefs.deletionLoaded.value, false);
 	assert.deepEqual(requests, ['GET', 'PUT', 'GET']);
 });

@@ -121,6 +121,15 @@ impl State {
             .ok_or(MISSING)
     }
 
+    // A lost initialization or publication reply may also mean a conflict.
+    // Only discard a live multipart stage belonging to this file session.
+    pub fn abort_multipart(&mut self, host: &dyn Host, s: &Session, id: &str) -> ResultValue {
+        if self.owned_upload(s, id).is_ok_and(Upload::multipart) {
+            self.cancel(host, &s.owner, id, false)?;
+        }
+        Ok(empty_reply())
+    }
+
     pub fn upload_part(
         &mut self,
         host: &dyn Host,

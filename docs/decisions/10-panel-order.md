@@ -1,6 +1,6 @@
 # P10 文件工具栏由面板渲染，顺序由调用方保存
 
-部分由 [P11](11-layout-editing.md)、[P12](12-toolbar-wrap.md) 替代 · 2026-12-20 · 遵循 [P01](01-ownership.md) 和 [P03](03-services.md)。
+部分由 [P11](11-layout-editing.md)、[P12](12-toolbar-wrap.md)、[P17](17-file-toolbar.md) 替代 · 2026-12-20 · 遵循 [P01](01-ownership.md) 和 [P03](03-services.md)。
 
 ## 背景
 
@@ -8,7 +8,7 @@
 
 ## 决策
 
-终端编辑按钮的再次点击行为和提交时机已由 [P11](11-layout-editing.md) 调整。嵌入工具栏的横向滚动已由 [P12](12-toolbar-wrap.md) 的自动换行替代。以下保留原决策。
+终端编辑按钮的再次点击行为和提交时机已由 [P11](11-layout-editing.md) 调整。嵌入工具栏的横向滚动已由 [P12](12-toolbar-wrap.md) 的自动换行替代。仅传顺序的接口由 [P17](17-file-toolbar.md) 的工具栏布局替代。以下保留原决策。
 
 文件面板通过公开的 `order` 和 `editing` 属性接收顺序和编辑状态。每次拖动结束或方向键移动后，通过 `update:order` 返回新的按钮 ID 数组。面板维护按钮定义、可用条件、交互和默认顺序。调用方用 `v-model:order` 维护草稿，点击完成时保存。面板无需调用方标识，调用方无需读取面板内部状态。
 

@@ -412,6 +412,9 @@ try {
 
 		await expect(metric).toBeVisible();
 		const small = await sizes();
+		const searchTool = tools.locator('[data-action="search"]');
+		await searchTool.tap();
+		await expect(searchTool).toHaveAttribute('data-hidden', 'true');
 		await tools.locator('[data-action="upload"]').press('ArrowRight');
 		await action('Remove Quick commands').click();
 		await expect(action('Remove Quick commands')).toHaveCount(0);
@@ -420,6 +423,7 @@ try {
 		await expect(page.locator('.workspace-layout-edit-bar')).toHaveCount(0);
 		await expect(tools.locator('button').first()).toHaveAccessibleName('Upload files');
 		await expect(page.locator('[data-pane="commands"]:visible')).toHaveCount(1);
+		await expect(tools.locator('.workspace-file-search-trigger')).toBeVisible();
 		assert.deepEqual(await request(layoutPath), previous);
 		assert.deepEqual(writes, []);
 		await edit.click();
@@ -450,11 +454,16 @@ try {
 		await expect.poll(async () => (await upload.boundingBox())?.y).toBeGreaterThan(origin.y);
 		await tools.evaluate((bar) => bar.style.removeProperty('inline-size'));
 		await expect(tools.locator('button').first()).toHaveAttribute('data-action', 'uploadDirectory');
+		await expect(tools.locator('[data-hidden]')).toHaveCount(0);
+		await searchTool.click();
+		await expect(searchTool).toHaveAttribute('data-hidden', 'true');
 		await page.locator('.workspace-layout-edit-bar').getByRole('button', { name: 'Save', exact: true }).click();
 		await expect(tools.locator('button').first()).toHaveAccessibleName('Upload folder');
 		await expect
-			.poll(async () => (await request(plugin('workspace') + '/layouts/wide')).layout?.fileOrder?.[0])
+			.poll(async () => (await request(plugin('workspace') + '/layouts/wide')).layout?.fileToolbar?.order?.[0])
 			.toBe('uploadDirectory');
+		await expect(tools.locator('.workspace-file-search-trigger')).toHaveCount(0);
+		assert.deepEqual((await request(layoutPath)).layout.fileToolbar.hidden, ['search']);
 		page.off('request', recordWrite);
 		assert.equal(writes.length, 1);
 	}
@@ -462,14 +471,41 @@ try {
 	async function editStandaloneToolbar() {
 		const tools = page.locator('.workspace-file-tools:visible');
 		await expect(tools.locator('button').first()).toHaveAccessibleName('Upload files');
-		await page.getByRole('button', { name: 'Edit toolbar', exact: true }).click();
+		const search = tools.locator('.workspace-file-search-trigger');
+		const field = page.locator('.workspace-file-header:visible').getByRole('searchbox');
+		// The global notification layer handles Escape before the file panel.
+		await expect(page.locator('[data-ui="toast"]')).toHaveCount(0, { timeout: 12000 });
+		await search.click();
+		await expect(field).toBeFocused();
+		await field.press('Escape');
+		await expect(search).toBeFocused();
+		const edit = page.getByRole('button', { name: 'Edit toolbar', exact: true });
+		const done = page.getByRole('button', { name: 'Done', exact: true });
+		const path = plugin('file-manager') + '/preferences/toolbar';
+		await edit.click();
 		const refresh = tools.locator('[data-action="refresh"]');
 		await refresh.press('ArrowLeft');
 		await refresh.press('ArrowLeft');
-		await page.getByRole('button', { name: 'Done', exact: true }).click();
+		await tools.locator('[data-action="search"]').press('Space');
+		await done.click();
 		await expect(tools.locator('button').first()).toHaveAccessibleName('Refresh directory');
-		assert.equal((await request(plugin('file-manager') + '/preferences/toolbar')).order[0], 'refresh');
-		assert.equal((await request(plugin('workspace') + '/layouts/wide')).layout.fileOrder[0], 'uploadDirectory');
+		await expect(search).toHaveCount(0);
+		const saved = await request(path);
+		assert.equal(saved.order[0], 'refresh');
+		assert.deepEqual(saved.hidden, ['search']);
+		const pane = page.locator('.workspace-files:visible');
+		await pane.press('Control+f');
+		await expect(field).toBeFocused();
+		await field.press('Escape');
+		await expect(pane).toBeFocused();
+		await edit.click();
+		await page.getByRole('button', { name: 'Reset toolbar', exact: true }).click();
+		await done.click();
+		await expect(search).toBeVisible();
+		assert.deepEqual(await request(path), { order: [], hidden: [] });
+		const terminal = (await request(plugin('workspace') + '/layouts/wide')).layout.fileToolbar;
+		assert.equal(terminal.order[0], 'uploadDirectory');
+		assert.deepEqual(terminal.hidden, ['search']);
 	}
 
 	async function terminalSessions() {
@@ -527,6 +563,85 @@ try {
 		console.log('Three same-name sessions, independent input, recent tab selection and minimize/restore verified');
 	}
 
+	async function repeatedUploads() {
+		const name = 'repeated-upload.txt';
+		const center = page.locator('.workspace-transfer-center');
+		const dialog = page.getByRole('dialog', { name: 'File already exists', exact: true });
+		const result = center.locator('.workspace-transfer-summary-result .workspace-transfer-status');
+
+		async function upload(text) {
+			const [chooser] = await Promise.all([
+				page.waitForEvent('filechooser'),
+				page.getByRole('button', { name: 'Upload files', exact: true }).click(),
+			]);
+			await chooser.setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
+		}
+
+		// Hold the first request so a completion-only notification cannot pass this check.
+		const release = Promise.withResolvers();
+		const uploads = /\/uploads\?/u;
+		await page.route(
+			uploads,
+			async (route) => {
+				await release.promise;
+				await route.continue();
+			},
+			{ times: 1 },
+		);
+		let request;
+		try {
+			const [first] = await Promise.all([page.waitForRequest(uploads), upload('initial')]);
+			request = new URL(first.url());
+			await expect(center).toBeVisible();
+			await expect(center.locator('h3').filter({ hasText: name })).toBeVisible();
+			await expect(result).toHaveCount(0);
+		} finally {
+			release.resolve();
+		}
+		await expect(result).toHaveText('Completed');
+		const path =
+			request.pathname.replace(/\/uploads$/u, '/file') +
+			'?path=' +
+			encodeURIComponent(request.searchParams.get('path'));
+
+		async function checkRemote(text) {
+			const file = await page.request.get(path);
+			assert.equal(file.status(), 200);
+			assert.equal(await file.text(), text);
+		}
+
+		await checkRemote('initial');
+		await center.getByRole('button', { name: 'Collapse', exact: true }).click();
+		await expect(center).toBeHidden();
+		await upload('discard');
+		await expect(dialog).toContainText(name);
+		await dialog.getByRole('button', { name: 'Skip', exact: true }).click();
+		await expect(result).toHaveText('Skipped');
+		await checkRemote('initial');
+		await upload('replacement');
+		await expect(dialog).toContainText(name);
+		await dialog.getByRole('button', { name: 'Overwrite', exact: true }).click();
+		await expect(result).toHaveText('Completed');
+		await checkRemote('replacement');
+
+		// Drop the decision while keeping the transfer socket online.
+		await upload('discard-again');
+		await expect(dialog).toContainText(name);
+		await page.route(/\/transfers\/[^/]+\/skip$/u, (route) => route.abort(), { times: 1 });
+		const [checked] = await Promise.all([
+			page.waitForResponse(/\/transfers\/[^/]+$/u),
+			dialog.getByRole('button', { name: 'Skip', exact: true }).click(),
+		]);
+		assert.equal((await checked.json()).state, 'conflict');
+		await expect(dialog).toContainText(name);
+		await dialog.getByRole('button', { name: 'Skip', exact: true }).click();
+		await expect(result).toHaveText('Skipped');
+		await checkRemote('replacement');
+		await center.getByRole('button', { name: 'Collapse', exact: true }).click();
+		await expect(center).toBeHidden();
+		console.log('Upload progress before acknowledgement, skip, repeat conflict and overwrite verified');
+	}
+
 	async function fileEditing() {
 		const editor = page.locator('.monaco-editor .view-lines');
 
@@ -558,6 +673,7 @@ try {
 		await expect(readme).toBeVisible();
 		await expect(page.locator('.application-window:visible')).toHaveCount(1);
 		console.log('Credential selection, save and automatic SFTP continuation verified');
+		await repeatedUploads();
 		await editStandaloneToolbar();
 		const pathInput = page.getByRole('combobox', { name: 'Remote path' });
 		const current = await pathInput.inputValue();
@@ -571,8 +687,8 @@ try {
 		await remove.click();
 		await expect(pathInput).toBeFocused();
 		await expect(entry).toHaveCount(0);
-		// The save toast handles Escape before a focused control.
-		await expect(page.getByText('Connection saved.', { exact: true })).toHaveCount(0, { timeout: 8000 });
+		// Save and upload error notifications handle Escape before a focused control.
+		await expect(page.locator('[data-ui="toast"]')).toHaveCount(0, { timeout: 12000 });
 		await pathInput.fill('/draft');
 		await pathInput.press('Escape');
 		await expect(pathInput).toHaveValue(current);

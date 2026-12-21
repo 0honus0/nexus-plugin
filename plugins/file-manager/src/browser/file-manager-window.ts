@@ -28,6 +28,7 @@ import type { FileManagerOpenFile } from './file-document-types.js';
 import type { FileEntry } from '../shared/workspace-file-types.js';
 import type {
 	FileManagerPanelEvents,
+	ToolbarLayout,
 	FileManagerPanelProps,
 	FileManagerWindowApi,
 	FileTerminalDirectoryApi,
@@ -155,7 +156,7 @@ export class FileManagerWindow implements FileManagerWindowApi {
 
 									onScale: (value: number) => emit('scale', value),
 
-									'onUpdate:order': (value: string[]) => emit('update:order', value),
+									'onUpdate:toolbar': (value: ToolbarLayout) => emit('update:toolbar', value),
 								})
 							: null;
 				},
@@ -165,13 +166,13 @@ export class FileManagerWindow implements FileManagerWindowApi {
 						ownerId: { type: String, required: true },
 						active: { type: Boolean, required: true },
 						filesOnly: Boolean,
-						order: Array as PropType<readonly string[]>,
+						toolbar: Object as PropType<ToolbarLayout>,
 						editing: Boolean,
 						sheet: Boolean,
 						scale: Number,
 						terminalDirectory: Object as PropType<FileTerminalDirectoryApi>,
 					},
-					emits: ['scale', 'update:order'],
+					emits: ['scale', 'update:toolbar'],
 				},
 			),
 		);

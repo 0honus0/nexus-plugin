@@ -1,6 +1,7 @@
 <script setup lang="ts">
 	import { computed, inject } from 'vue';
 	import type { PluginContextApi } from 'nexus-terminal/browser';
+	import type { ToolbarLayout } from '@nexus-terminal/file-manager/file-manager-api';
 	import type { SessionInfo } from '../shared/workspace-types.js';
 	import { useWorkspaceFilePane } from './workspace-file-window.js';
 	import { panePresentationKey } from './presentation/pane-presentation.js';
@@ -13,7 +14,7 @@
 		editing: boolean;
 		terminalAvailable: boolean;
 	}>();
-	const order = defineModel<string[]>('order');
+	const toolbar = defineModel<ToolbarLayout>('toolbar');
 	const { opened, terminalDirectory } = useWorkspaceFilePane(props);
 	const presentation = inject(panePresentationKey);
 	const scale = computed(() => presentation?.scales.files ?? presentation?.defaultScale('files'));
@@ -33,7 +34,7 @@
 		:active="active"
 		:sheet="sheet"
 		:editing="editing"
-		v-model:order="order"
+		v-model:toolbar="toolbar"
 		:scale="scale"
 		:terminal-directory="terminalDirectory"
 		@scale="setScale"

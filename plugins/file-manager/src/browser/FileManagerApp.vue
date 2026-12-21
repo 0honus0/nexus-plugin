@@ -158,11 +158,6 @@
 		},
 	);
 
-	function created(connection: Connection, connectNow: boolean): void {
-		createOpen.value = false;
-		if (connectNow) connect(connection.id);
-	}
-
 	function confirmClose(id?: string): Promise<boolean> {
 		if (!files.hasPendingOperations(id)) return Promise.resolve(true);
 		if (answerClose) return Promise.resolve(false);
@@ -344,7 +339,6 @@
 		:view="view"
 		:i18n="i18n"
 		:report="report"
-		@created="created"
 	/>
 	<UiDialog
 		:open="confirmOpen"

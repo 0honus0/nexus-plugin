@@ -131,9 +131,6 @@
 	line-height: 1.7;
 	color: var(--ui-muted);
 }
-.file-catalog-create-dialog {
-	container: file-connection-dialog / inline-size;
-}
 .file-catalog-create-form {
 	display: grid;
 	gap: 14px;
@@ -291,20 +288,6 @@
 @media (max-width: 480px) {
 	.file-catalog-inline-cred {
 		grid-template-columns: minmax(0, 1fr);
-	}
-}
-
-@container file-connection-dialog (max-width: 440px) {
-	.file-catalog-create-dialog [data-ui-part='dialog-footer'] {
-		--ui-dialog-footer-gap: 6px;
-	}
-
-	.file-catalog-create-dialog [data-ui-part='dialog-footer'] [data-ui='button'] {
-		--ui-button-padding-inline: 5px;
-		--ui-button-font-size: 12px;
-		white-space: normal;
-		line-height: 1.2;
-		text-align: center;
 	}
 }
 

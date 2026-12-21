@@ -159,7 +159,7 @@
 	color: var(--ui-muted);
 }
 .workspace-create-dialog {
-	container: ssh-connection-dialog / inline-size;
+	container-type: inline-size;
 }
 .workspace-create-form {
 	display: grid;
@@ -309,20 +309,6 @@
 @container (max-width: 320px) {
 	.workspace-inline-cred__row {
 		grid-template-columns: minmax(0, 1fr);
-	}
-}
-
-@container ssh-connection-dialog (max-width: 440px) {
-	.workspace-create-dialog [data-ui-part='dialog-footer'] {
-		--ui-dialog-footer-gap: 6px;
-	}
-
-	.workspace-create-dialog [data-ui-part='dialog-footer'] [data-ui='button'] {
-		--ui-button-padding-inline: 5px;
-		--ui-button-font-size: 12px;
-		white-space: normal;
-		line-height: 1.2;
-		text-align: center;
 	}
 }
 

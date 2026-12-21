@@ -177,11 +177,6 @@
 		if (connections.value) createOpen.value = true;
 	}
 
-	function handleCreated(connection: { id: string }, connectNow: boolean): void {
-		createOpen.value = false;
-		if (connectNow) start(connection.id);
-	}
-
 	function preloadSessionTabs(): void {
 		if (!props.view.signal.aborted) void preloadTabs().catch(() => undefined);
 	}
@@ -425,7 +420,6 @@
 		:view="view"
 		:i18n="i18n"
 		:report="report"
-		@created="handleCreated"
 	/>
 	<UiDialog v-model:open="suspendedOpen" :title="t('sessions')" :close-label="t('cancel')" size="lg">
 		<WorkspaceSuspendedSessions

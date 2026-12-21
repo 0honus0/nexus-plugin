@@ -2,7 +2,7 @@
 	import { useFileManagerServices } from '../file-manager-services.js';
 
 	import './connection-catalog.css';
-	import type { Connection, ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
+	import type { ConnectionsClientApi } from '@nexus-terminal/connections/connections-client-api';
 	import type { CredentialInput, CredentialsClientApi } from '@nexus-terminal/credentials/credentials-client-api';
 	import { Terminal, Upload } from '@lucide/vue';
 	import { computed, ref, useId, watch } from 'vue';
@@ -22,7 +22,6 @@
 
 	const emit = defineEmits<{
 		'update:open': [value: boolean];
-		created: [connection: Connection, connectNow: boolean];
 	}>();
 
 	const { t } = props.i18n;
@@ -41,7 +40,6 @@
 	const savedCredentialChoice = ref<string>();
 	const credentialChosen = ref(false);
 	const saving = ref(false);
-	const saveAction = ref<'save' | 'connect'>('connect');
 	const command = ref('');
 	const commandInvalid = ref(false);
 	const inlineCredential = ref({
@@ -58,7 +56,6 @@
 		return choice === 'password' || choice === 'privateKey' ? choice : undefined;
 	});
 	const existingCredential = computed(() => credentialItems.value.find(({ id }) => id === credentialChoice.value));
-	const hasCredential = computed(() => !!(inlineType.value || existingCredential.value));
 	const authMode = computed(() => inlineType.value ?? 'saved');
 	const authModes = computed(
 		() =>
@@ -171,7 +168,7 @@
 		(cause) => props.report(cause),
 	);
 
-	async function submit(connectNow: boolean): Promise<void> {
+	async function submit(): Promise<void> {
 		const { connections, credentials } = props;
 		if (saving.value || readingKey.value || !props.open || props.view.signal.aborted || !connections) return;
 
@@ -190,7 +187,7 @@
 				);
 				return;
 			}
-		} else if (!existingCredential.value && (connectNow || ambiguous.value || missingCredential.value)) {
+		} else if (!existingCredential.value && (ambiguous.value || missingCredential.value)) {
 			props.report(
 				Object.assign(new Error('WORKSPACE_CREDENTIAL_REQUIRED'), { code: 'WORKSPACE_CREDENTIAL_REQUIRED' }),
 			);
@@ -204,10 +201,9 @@
 			props.credentials === credentials;
 
 		saving.value = true;
-		saveAction.value = connectNow ? 'connect' : 'save';
 		try {
 			const linkedCredentialId = existingCredential.value?.id ?? null;
-			const created = await connections.create(
+			await connections.create(
 				{
 					name: name.value.trim() || trimmedHost.slice(0, 120).replace(/[\uD800-\uDBFF]$/u, ''),
 					type: 'ssh',
@@ -219,13 +215,7 @@
 				},
 				{ view: props.view, signal: props.view.signal, inlineCredential: credInput },
 			);
-			if (!current()) return;
-			if (!created) {
-				resetForm();
-				emit('update:open', false);
-				return;
-			}
-			emit('created', created, connectNow && !created.credentialTarget);
+			if (current()) emit('update:open', false);
 		} catch (cause) {
 			if (current()) props.report(cause);
 		} finally {
@@ -236,7 +226,6 @@
 <template>
 	<UiDialog
 		:open="open"
-		class="file-catalog-create-dialog"
 		:title="t('quickConnect.title')"
 		:close-label="t('close')"
 		size="md"
@@ -244,13 +233,7 @@
 		:close-on-interact-outside="false"
 		@update:open="(value) => !saving && emit('update:open', value)"
 	>
-		<form
-			ref="formEl"
-			:id="formId"
-			class="file-catalog-create-form"
-			novalidate
-			@submit.prevent="submit(hasCredential)"
-		>
+		<form ref="formEl" :id="formId" class="file-catalog-create-form" novalidate @submit.prevent="submit">
 			<UiField class="file-catalog-create-import" :label="t('quickConnect.command')" v-slot="field">
 				<UiInput
 					v-model="command"
@@ -435,26 +418,15 @@
 		<template #footer>
 			<UiButton :disabled="saving" @click="emit('update:open', false)">{{ t('cancel') }}</UiButton>
 			<UiButton
-				:disabled="saving || readingKey"
-				:loading="saving && saveAction === 'save'"
-				loading-animation="spinner"
-				:tone="hasCredential ? 'neutral' : 'primary'"
-				:appearance="hasCredential ? 'soft' : 'solid'"
-				@click="submit(false)"
-			>
-				{{ t('save') }}
-			</UiButton>
-			<UiButton
-				v-if="hasCredential"
 				:form="formId"
 				type="submit"
 				tone="primary"
 				appearance="solid"
 				:disabled="saving || readingKey"
-				:loading="saving && saveAction === 'connect'"
+				:loading="saving"
 				loading-animation="spinner"
 			>
-				{{ t('quickConnect.saveAndConnect') }}
+				{{ t('save') }}
 			</UiButton>
 		</template>
 	</UiDialog>

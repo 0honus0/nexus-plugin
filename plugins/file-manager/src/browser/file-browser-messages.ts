@@ -81,7 +81,6 @@ export const fileBrowserMessages = {
 		manage: '连接管理',
 		emptyConnections: '还没有 SSH 连接',
 		fileManagerEmptyHint: '添加 SSH 连接后即可管理远程文件。',
-		emptyHint: '填写服务器地址与认证信息，保存后即可直接开始终端会话。',
 
 		noCredential: '未关联认证',
 		quickConnect: {
@@ -108,7 +107,6 @@ export const fileBrowserMessages = {
 			passphrase: '私钥口令（可选）',
 			credentialName: '认证名称',
 			credentialNamePlaceholder: "留空默认使用用户名{'@'}主机",
-			saveAndConnect: '保存并连接',
 		},
 		cancel: '取消',
 		close: '关闭',
@@ -259,7 +257,6 @@ export const fileBrowserMessages = {
 		manage: 'Connections',
 		emptyConnections: 'No SSH connections yet',
 		fileManagerEmptyHint: 'Add an SSH connection to manage remote files.',
-		emptyHint: 'Enter a server address and credential to start a terminal session right away.',
 
 		noCredential: 'No credential linked',
 		quickConnect: {
@@ -286,7 +283,6 @@ export const fileBrowserMessages = {
 			passphrase: 'Key passphrase (optional)',
 			credentialName: 'Credential name',
 			credentialNamePlaceholder: "Defaults to username{'@'}host",
-			saveAndConnect: 'Save & connect',
 		},
 		cancel: 'Cancel',
 		close: 'Close',

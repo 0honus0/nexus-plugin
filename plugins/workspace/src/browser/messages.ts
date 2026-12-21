@@ -110,7 +110,7 @@ export const messages = {
 		connection: '连接',
 		emptyConnections: '还没有 SSH 连接',
 		fileManagerEmptyHint: '添加 SSH 连接后即可管理远程文件。',
-		emptyHint: '填写服务器地址与认证信息，保存后即可直接开始终端会话。',
+		emptyHint: '保存服务器地址与认证信息后，可从连接列表启动终端会话。',
 		noCredential: '未关联认证',
 		quickConnect: {
 			title: '添加 SSH 连接',
@@ -140,7 +140,6 @@ export const messages = {
 			passwordType: '密码认证',
 			privateKeyType: '密钥认证',
 			uploadPrivateKey: '选择私钥文件',
-			saveAndConnect: '保存并连接',
 		},
 		cancel: '取消',
 		close: '关闭',
@@ -340,7 +339,7 @@ export const messages = {
 		connection: 'Connections',
 		emptyConnections: 'No SSH connections yet',
 		fileManagerEmptyHint: 'Add an SSH connection to manage remote files.',
-		emptyHint: 'Enter a server address and credential to start a terminal session right away.',
+		emptyHint: 'Save a server address and credential, then start a session from the connection list.',
 		noCredential: 'No credential linked',
 		quickConnect: {
 			title: 'Add SSH connection',
@@ -370,7 +369,6 @@ export const messages = {
 			passwordType: 'Password',
 			privateKeyType: 'Private key',
 			uploadPrivateKey: 'Choose private key file',
-			saveAndConnect: 'Save & connect',
 		},
 		cancel: 'Cancel',
 		close: 'Close',

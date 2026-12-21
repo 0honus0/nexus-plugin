@@ -28,7 +28,7 @@ fn issue(status: u16, body: &Value) -> Problem {
         "SSH_TOOLS_ARCHIVE_FAILED" => Problem(status, "SSH_TOOLS_ARCHIVE_FAILED"),
         "SSH_FILE_EXISTS" | "SSH_TOOLS_FILE_EXISTS" => EXISTS,
         "SSH_PERMISSION_DENIED" | "SSH_TOOLS_PERMISSION_DENIED" => {
-            Problem(403, "WORKSPACE_PERMISSION_DENIED")
+            Problem(403, "WORKSPACE_FILE_PERMISSION_DENIED")
         }
         "SSH_FILE_NOT_FOUND" | "SSH_TOOLS_FILE_NOT_FOUND" if status == 404 => {
             Problem(404, "WORKSPACE_FILE_NOT_FOUND")

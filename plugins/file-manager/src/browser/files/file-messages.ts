@@ -162,7 +162,11 @@ export const fileErrors = {
 		SSH_TOOLS_SHELL_SETUP_TIMEOUT: '终端目录集成初始化超时。',
 		WORKSPACE_TRANSFER_SAME_PATH: '不能将文件复制到自身或自己的子目录。',
 		WORKSPACE_OPERATION_FAILED: '文件操作失败。',
-		WORKSPACE_UPLOAD_INTERRUPTED: '上传连接已中断。',
+		WORKSPACE_UPLOAD_INTERRUPTED: '上传中断，未写入目标文件。请检查网络连接后重试。',
+		WORKSPACE_UPLOAD_TOO_LARGE: '服务器或反向代理拒绝了上传请求（HTTP 413），请检查请求体大小限制。',
+		WORKSPACE_UPLOAD_TIMEOUT: '上传请求超时，请检查网络连接和反向代理的超时设置。',
+		WORKSPACE_UPLOAD_HTTP_FAILED: '上传请求被拒绝，请检查登录状态和反向代理配置。',
+		WORKSPACE_SESSION_DISCONNECTED: '远程文件会话已断开，请重新连接后重试。',
 		WORKSPACE_TRANSFER_SIZE_MISMATCH: '传输后的文件大小与源文件不一致，请检查目标文件。',
 		WORKSPACE_TRANSFER_METHOD_UNAVAILABLE:
 			'指定的传输方式不可用。请检查源服务器的工具和免交互 SSH 授权，或选择 SFTP 中转。',
@@ -197,7 +201,13 @@ export const fileErrors = {
 		SSH_TOOLS_SHELL_SETUP_TIMEOUT: 'Terminal directory integration timed out.',
 		WORKSPACE_TRANSFER_SAME_PATH: 'A file cannot be copied onto itself or into its own directory.',
 		WORKSPACE_OPERATION_FAILED: 'The file operation failed.',
-		WORKSPACE_UPLOAD_INTERRUPTED: 'The upload connection was interrupted.',
+		WORKSPACE_UPLOAD_INTERRUPTED:
+			'Upload interrupted before the file was published. Check the connection and retry.',
+		WORKSPACE_UPLOAD_TOO_LARGE:
+			'Upload rejected (HTTP 413). Check the request body limit on the server or reverse proxy.',
+		WORKSPACE_UPLOAD_TIMEOUT: 'The upload timed out. Check the network connection and reverse proxy timeouts.',
+		WORKSPACE_UPLOAD_HTTP_FAILED: 'Upload request rejected. Check your login and reverse proxy settings.',
+		WORKSPACE_SESSION_DISCONNECTED: 'The remote file session disconnected. Reconnect and try again.',
 		WORKSPACE_TRANSFER_SIZE_MISMATCH:
 			'The transferred file size differs from the source. Check the destination file.',
 		WORKSPACE_TRANSFER_METHOD_UNAVAILABLE:

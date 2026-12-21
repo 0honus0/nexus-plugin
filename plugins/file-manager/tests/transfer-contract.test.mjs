@@ -7,7 +7,7 @@ import { FileClient } from '../src/browser/file-client.ts';
 import { WorkspacePreviewFile } from '../src/browser/files/workspace-preview-file.ts';
 import { PreviewSession } from '../src/browser/preview-document.ts';
 import { previewFormat } from '../src/browser/preview-formats.ts';
-import { transferRoute } from '../src/browser/transfers/transfer-view.ts';
+import { transferReadout, transferRoute } from '../src/browser/transfers/transfer-view.ts';
 import {
 	transferLabel,
 	transferPaths,
@@ -183,10 +183,14 @@ test('folder history and request both exclude skipped files, including a skipped
 					return this;
 				},
 
-				async stream(path, { body }) {
-					if (path.endsWith('/preview')) return Response.json({ conflicts: ['skip.txt', 'folder/old.txt'] });
+				async stream(path) {
+					assert.ok(path.endsWith('/preview'));
+					return Response.json({ conflicts: ['skip.txt', 'folder/old.txt'] });
+				},
+
+				async upload(_path, { body }) {
 					submitted = JSON.parse(body.get('manifest')).entries;
-					return new Response(null, { status: 204 });
+					return 204;
 				},
 			},
 			ws: { connect() {} },
@@ -237,7 +241,7 @@ test('a local cancel does not flicker or log a failure when the interrupted uplo
 					return this;
 				},
 
-				async stream(_path, { signal }) {
+				async upload(_path, { signal }) {
 					return new Promise((_, reject) =>
 						signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
 					);
@@ -307,8 +311,8 @@ test('only a complete reconnect snapshot can retire local upload retry files', a
 					return this;
 				},
 
-				async stream() {
-					return new Response();
+				async upload() {
+					return 204;
 				},
 			},
 			ws: {
@@ -675,6 +679,21 @@ test('transfer events carry direct methods and omitted ZIP paths cannot trigger 
 	assert.equal(requests.length, 1);
 });
 
+test('transfer failures use localized notices and retain unmapped error codes', () => {
+	const i18n = {
+		language: ref('zh-CN'),
+
+		t: (key, params) => params?.code ?? key,
+	};
+
+	const reason = (code, state = 'failed') => transferIssueReason({ state, error: { code } }, i18n);
+
+	assert.match(reason('WORKSPACE_UPLOAD_TOO_LARGE'), /HTTP 413/);
+	assert.match(reason('WORKSPACE_SESSION_DISCONNECTED'), /重新连接/);
+	assert.equal(reason('UNMAPPED_FAILURE'), 'UNMAPPED_FAILURE');
+	assert.equal(reason('UNMAPPED_FAILURE', 'unknown'), 'transferCenter.unknown');
+});
+
 test('text previews accept 16 MiB and enforce both declared and streamed lengths', async () => {
 	const limit = 16 * 1024 * 1024;
 	for (const name of ['notes', 'file.txt', 'file.js', 'file.md', 'file.csv', 'file.tsv', 'file.gbk'])
@@ -738,7 +757,7 @@ for (const update of ['canceled', 'removed']) {
 						return this;
 					},
 
-					async stream() {
+					async upload() {
 						requests++;
 						throw { code: 'WORKSPACE_FILE_EXISTS' };
 					},
@@ -877,11 +896,11 @@ test('progress updates keep unrelated history, active batches and cancel targets
 function mockQueue(concurrency) {
 	const requests = new PQueue({ concurrency });
 	return {
-		stream: (path, options) =>
+		upload: (path, options) =>
 			requests.add(
 				async () => {
 					await this.binary(path, options);
-					return new Response(null, { status: 204 });
+					return 204;
 				},
 				{ signal: options.signal },
 			),
@@ -922,6 +941,51 @@ test('default uploads keep medium files on one stream and slice large files with
 	assert.equal(calls.filter((c) => c.size === 32 << 20).length, 8);
 	assert.equal(calls.find((c) => c.path.endsWith('/parts/8')).size, 1);
 	assert.equal(calls.at(-1).path, 'sessions/session/uploads/example/complete');
+});
+
+test('only confirmed writes drive upload percent even after the browser sends the whole file', () => {
+	const upload = { ...task, kind: 'upload', state: 'transferring', totalBytes: 400 << 20 };
+	const i18n = { t: String, n: String };
+	const first = transferReadout(upload, i18n, upload.totalBytes);
+	assert.equal(first.local, '400 MB');
+	assert.equal(first.percent, 0);
+	assert.equal(first.amount, '0 / 400 MB');
+	assert.equal(transferReadout({ ...upload, bytes: 1 << 20 }, i18n).percent, 0.2);
+	assert.equal(transferReadout({ ...upload, bytes: upload.totalBytes }, i18n).percent, 99.9);
+	assert.equal(transferReadout({ ...upload, state: 'failed' }, i18n, 123).local, undefined);
+});
+
+test('out-of-order multipart progress accumulates only new bytes from each request', async () => {
+	const { UploadQueue } = await import('../src/browser/transfers/upload-queue.ts');
+	const queue = new UploadQueue({ threshold: 1, concurrency: 2, partSize: 65536 });
+	const updates = [];
+	const part = Promise.withResolvers();
+	const client = {
+		queue: mockQueue,
+
+		async binary(path, { onProgress }) {
+			onProgress(0);
+			if (path.endsWith('/parts/0')) {
+				onProgress(512);
+				await part.promise;
+				onProgress(65536);
+			} else if (path.endsWith('/parts/1')) {
+				onProgress(1);
+				onProgress(1);
+				part.resolve();
+			}
+		},
+	};
+	await queue.send(
+		client,
+		'session',
+		new File([new Uint8Array(65537)], 'test'),
+		() => new URLSearchParams({ taskId: 'one' }),
+		new AbortController().signal,
+		(value) => updates.push(value),
+	);
+	assert.deepEqual([...new Set(updates)], [0, 512, 513, 65537]);
+	assert.equal(updates.at(-1), 65537);
 });
 
 test('multiple files and shuffled parts share the same request budget and publish only after acknowledgements', async () => {
@@ -981,7 +1045,7 @@ test('a late multipart publication conflict keeps the task available for overwri
 			if (path.endsWith('/complete') && ++attempts === 1) throw conflict;
 		},
 
-		async request() {
+		async discardUpload() {
 			canceled = true;
 		},
 	};
@@ -1010,7 +1074,7 @@ test('skip remaining conflicts is limited to one batch and blocked same-path fil
 			return this;
 		},
 
-		async stream(path) {
+		async upload(path) {
 			calls.push(new URLSearchParams(path.split('?')[1]).get('path'));
 			throw { code: 'WORKSPACE_FILE_EXISTS' };
 		},
@@ -1058,7 +1122,7 @@ for (const decision of ['skip', 'overwrite']) {
 					return this;
 				},
 
-				async stream(path) {
+				async upload(path) {
 					if (new URLSearchParams(path.split('?')[1]).get('overwrite') === 'true') return fail();
 					throw { code: 'WORKSPACE_FILE_EXISTS' };
 				},
@@ -1127,7 +1191,7 @@ test('a lost initial conflict response restores the decision from the server wit
 			return this;
 		},
 
-		async stream() {
+		async upload() {
 			calls++;
 			throw new TypeError('lost conflict reply');
 		},
@@ -1160,8 +1224,8 @@ test('lost multipart initialization releases just that stage even if cleanup als
 			throw failure;
 		},
 
-		async request(path, method) {
-			calls.push([path, method]);
+		async discardUpload(path, reason) {
+			calls.push([path, reason]);
 			throw new TypeError('cleanup offline');
 		},
 	};
@@ -1175,7 +1239,10 @@ test('lost multipart initialization releases just that stage even if cleanup als
 		),
 		failure,
 	);
-	assert.deepEqual(calls, ['sessions/session/uploads', ['sessions/session/uploads/task', 'DELETE']]);
+	assert.deepEqual(calls, [
+		'sessions/session/uploads',
+		['sessions/session/uploads/task', 'WORKSPACE_UPLOAD_INTERRUPTED'],
+	]);
 });
 
 test('a rejected initialization cannot discard a pre-existing multipart task', async () => {
@@ -1190,7 +1257,7 @@ test('a rejected initialization cannot discard a pre-existing multipart task', a
 			throw failure;
 		},
 
-		request: assert.fail,
+		discardUpload: assert.fail,
 	};
 	await assert.rejects(
 		queue.send(
@@ -1222,7 +1289,7 @@ test('a failed part aborts siblings and cancels the stage without publishing', a
 			assert.fail(path);
 		},
 
-		async request(...args) {
+		async discardUpload(...args) {
 			calls.push(args);
 		},
 	};
@@ -1236,7 +1303,89 @@ test('a failed part aborts siblings and cancels the stage without publishing', a
 		),
 		failure,
 	);
-	assert.deepEqual(calls, [['sessions/session/uploads/task', 'DELETE']]);
+	assert.deepEqual(calls, [['sessions/session/uploads/task', 'WORKSPACE_UPLOAD_INTERRUPTED']]);
+});
+
+test('a structured 413 is recorded before a pending sibling can report a generic interruption', async () => {
+	const { UploadQueue } = await import('../src/browser/transfers/upload-queue.ts');
+	const { PluginHttpError } = await import('nexus-terminal/browser');
+	const queue = new UploadQueue({ threshold: 1, concurrency: 2, partSize: 65536 });
+	const events = [];
+	const ready = Promise.withResolvers();
+	const client = {
+		queue: mockQueue,
+
+		async binary(path, { signal }) {
+			if (path.endsWith('/0')) {
+				await ready.promise;
+				throw new PluginHttpError(413, 'HTTP_PAYLOAD_TOO_LARGE');
+			}
+			if (path.endsWith('/1')) {
+				ready.resolve();
+				return new Promise((_, reject) =>
+					signal.addEventListener(
+						'abort',
+						() => {
+							events.push('interrupted');
+							reject(signal.reason);
+						},
+						{ once: true },
+					),
+				);
+			}
+		},
+
+		async discardUpload(_path, reason) {
+			await Promise.resolve();
+			events.push(reason);
+		},
+	};
+	await assert.rejects(
+		queue.send(
+			client,
+			'session',
+			new File([new Uint8Array(131072)], 'data'),
+			() => new URLSearchParams({ taskId: 'task' }),
+			new AbortController().signal,
+		),
+		{ status: 413, code: 'WORKSPACE_UPLOAD_TOO_LARGE' },
+	);
+	assert.deepEqual(events, ['WORKSPACE_UPLOAD_TOO_LARGE', 'interrupted']);
+});
+
+test('multipart proxy errors keep a safe reason when releasing an unpublished stage', async () => {
+	const { UploadQueue } = await import('../src/browser/transfers/upload-queue.ts');
+	const { PluginHttpError } = await import('nexus-terminal/browser');
+	for (const [status, code] of [
+		[413, 'WORKSPACE_UPLOAD_TOO_LARGE'],
+		[504, 'WORKSPACE_UPLOAD_TIMEOUT'],
+		[502, 'WORKSPACE_UPLOAD_HTTP_FAILED'],
+	]) {
+		const calls = [];
+		const client = {
+			queue: mockQueue,
+
+			async binary(path) {
+				if (path.includes('/parts/')) throw new PluginHttpError(status, 'PLUGIN_HTTP_REQUEST_FAILED');
+			},
+
+			async discardUpload(...args) {
+				calls.push(args);
+			},
+		};
+		const queue = new UploadQueue({ threshold: 1, concurrency: 1, partSize: 65536 });
+		await assert.rejects(
+			queue.send(
+				client,
+				'session',
+				new File([new Uint8Array(65537)], 'data'),
+				() => new URLSearchParams({ taskId: 'task' }),
+				new AbortController().signal,
+			),
+			{ code, status },
+		);
+		assert.deepEqual(calls, [['sessions/session/uploads/task', code]]);
+	}
 });
 
 test('ordinary uploads share the network queue and wait for the previous file at the same path', async (t) => {
@@ -1256,12 +1405,14 @@ test('ordinary uploads share the network queue and wait for the previous file at
 					assert.equal(concurrency, 3);
 					queues++;
 					return {
-						async stream(url, { body }) {
+						async upload(url, { body, onProgress }) {
+							onProgress(0);
+							onProgress(body.size);
 							assert.equal(new URLSearchParams(url.split('?')[1]).has('partSize'), false);
 							const text = await body.text();
 							sent.push(text);
 							if (text === 'first') await first.promise;
-							return new Response(null, { status: 204 });
+							return 204;
 						},
 					};
 				},
@@ -1285,6 +1436,12 @@ test('ordinary uploads share the network queue and wait for the previous file at
 	]);
 	await new Promise((resolve) => setImmediate(resolve));
 	assert.deepEqual(sent, ['first', 'third']);
+	assert.deepEqual(
+		transfers.tasks.value.slice(0, 3).map((task) => task.state),
+		['transferring', 'queued', 'queued'],
+	);
+	assert.equal(transfers.sentBytes([transfers.tasks.value[0]]), 5);
+	assert.equal(transfers.tasks.value[0].bytes, 0);
 	// Cancel the middle entry without letting the following one overtake the first.
 	const waiting = transfers.tasks.value[1];
 	await transfers.cancel([waiting]);

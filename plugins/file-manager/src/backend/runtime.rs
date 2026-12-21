@@ -349,7 +349,12 @@ impl State {
                     ("GET" | "DELETE", ["directory"]) => self.directory(host, &session, &req),
                     ("GET" | "HEAD", ["file"]) => self.download(host, &session, &req),
                     ("POST", ["uploads"]) => self.upload(host, &session, &req, None),
-                    ("DELETE", ["uploads", task]) => self.abort_multipart(host, &session, task),
+                    ("DELETE", ["uploads", task]) => self.abort_multipart(
+                        host,
+                        &session,
+                        task,
+                        req.query.get("reason").map(String::as_str),
+                    ),
                     ("PUT", ["uploads", task, "parts", index]) => {
                         self.upload_part(host, &session, task, index, &req)
                     }

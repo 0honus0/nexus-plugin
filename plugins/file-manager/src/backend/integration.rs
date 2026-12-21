@@ -2265,6 +2265,9 @@ fn lost_upload_reply_cleanup_is_scoped_and_preserves_conflicts() {
     };
     let status = || request("GET", &format!("/transfers/{id}"), Value::Null);
     state.http(&h, parallel_request(&sid, &id, 65539)).unwrap();
+    let started = state.http(&h, status()).unwrap();
+    assert_eq!(started["body"]["state"], "transferring");
+    assert_eq!(started["body"]["bytes"], 0);
     let mut foreign = status();
     foreign.session = "foreign".into();
     assert_eq!(state.http(&h, foreign).unwrap_err().0, 404);
@@ -2275,9 +2278,34 @@ fn lost_upload_reply_cleanup_is_scoped_and_preserves_conflicts() {
     }
     assert!(state.uploads.is_empty());
     assert_eq!(h.stage_closes.get(), 1);
+    assert_eq!(state.http(&h, status()).unwrap()["body"]["state"], "failed");
     assert_eq!(
-        state.http(&h, status()).unwrap()["body"]["state"],
-        "canceled"
+        state.http(&h, status()).unwrap()["body"]["error"]["code"],
+        "WORKSPACE_UPLOAD_INTERRUPTED"
+    );
+    let rejected = h.uuid().unwrap();
+    state
+        .http(&h, parallel_request(&sid, &rejected, 65539))
+        .unwrap();
+    let mut cleanup = request(
+        "DELETE",
+        &format!("/sessions/{sid}/uploads/{rejected}"),
+        Value::Null,
+    );
+    cleanup
+        .query
+        .insert("reason".into(), "WORKSPACE_UPLOAD_TOO_LARGE".into());
+    state.http(&h, cleanup).unwrap();
+    let result = state
+        .http(
+            &h,
+            request("GET", &format!("/transfers/{rejected}"), Value::Null),
+        )
+        .unwrap();
+    assert_eq!(result["body"]["state"], "failed");
+    assert_eq!(
+        result["body"]["error"]["code"],
+        "WORKSPACE_UPLOAD_TOO_LARGE"
     );
     h.files
         .borrow_mut()
@@ -2386,6 +2414,10 @@ fn small_uploads_yield_and_publish_only_after_sftp_ack() {
     let a = state.http(&h, first).unwrap();
     let b = state.http(&h, second).unwrap();
     assert_eq!(h.writes.borrow().len(), 2);
+    assert!(state
+        .tasks
+        .iter()
+        .all(|task| task.view["state"] == "transferring" && task.view["bytes"] == 0));
     assert!(!h.files.borrow().contains_key("priv/file"));
     for pending in [b, a] {
         state

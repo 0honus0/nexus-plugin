@@ -14,6 +14,7 @@
 
 	const props = defineProps<{
 		task: TransferTask;
+		sentBytes?: number;
 		members: readonly TransferTask[];
 		paths: readonly string[];
 		i18n: FileManagerI18n;
@@ -35,7 +36,7 @@
 	const finished = computed(() => isTransferFinished(props.task.state));
 	const cancelable = computed(() => props.members.filter(canCancelTransfer));
 	const state = computed(() => transferDisplayState(props.task, props.members));
-	const readout = computed(() => transferReadout(props.task, props.i18n));
+	const readout = computed(() => transferReadout(props.task, props.i18n, props.sentBytes));
 	const route = computed(() => transferRoute(props.task, props.members, props.i18n));
 	const timestamp = computed(() => {
 		const date = new Date(props.task.updatedAt);
@@ -128,8 +129,22 @@
 					>
 				</div>
 				<dl v-if="readout.amount || readout.rate" class="workspace-transfer-detail-metrics">
+					<div v-if="readout.local">
+						<dt>{{ t('transferCenter.localSent') }}</dt>
+						<dd>{{ readout.local }}</dd>
+					</div>
 					<div v-if="readout.amount">
-						<dt>{{ t(readout.archive ? 'transferCenter.processed' : 'transferCenter.sent') }}</dt>
+						<dt>
+							{{
+								t(
+									readout.archive
+										? 'transferCenter.processed'
+										: readout.local
+											? 'transferCenter.remoteWritten'
+											: 'transferCenter.sent',
+								)
+							}}
+						</dt>
 						<dd>{{ readout.amount }}</dd>
 					</div>
 					<div v-if="readout.rate">

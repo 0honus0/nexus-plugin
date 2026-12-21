@@ -59,19 +59,28 @@ function reading(value: number, index: number, n: FileManagerI18n['n']) {
 	return n(Math.round((value / 1024 ** index) * 10) / 10);
 }
 
-function percentOf(value: number, total: number | null) {
-	return total ? Math.min(99, Math.floor((value / total) * 100)) : undefined;
+// Tenths of a GB can hide over 100 MiB of real activity on a slow link.
+function uploadReading(value: number, index: number, n: FileManagerI18n['n']) {
+	const scale = index >= 3 ? 1000 : 10;
+	return n(Math.floor((value / 1024 ** index) * scale) / scale);
 }
 
-export function transferReadout(task: TransferTask, { t, n }: FileManagerI18n) {
+function percentOf(value: number, total: number | null, precise = false) {
+	if (!total) return;
+	const scale = precise ? 10 : 1;
+	return Math.min(100 * scale - 1, Math.floor((value / total) * 100 * scale)) / scale;
+}
+
+export function transferReadout(task: TransferTask, { t, n }: FileManagerI18n, sentBytes?: number) {
 	const { bytes, speed, totalBytes, state } = task;
 	const progressing = state === 'transferring';
 	const finished = isTransferFinished(state);
 	const archive = task.kind === 'compress' || task.kind === 'extract';
 	const byEntries = archive && task.totalItems > 0;
 	const index = unitIndex(Math.max(bytes, totalBytes ?? 0));
-	const sent = reading(bytes, index, n);
-	const total = totalBytes === null || finished ? undefined : reading(totalBytes, index, n);
+	const formatAmount = task.kind === 'upload' && progressing ? uploadReading : reading;
+	const sent = formatAmount(bytes, index, n);
+	const total = totalBytes === null || finished ? undefined : formatAmount(totalBytes, index, n);
 	let amount: string | undefined;
 	if (byEntries) {
 		const processed = n(task.completedItems);
@@ -91,8 +100,15 @@ export function transferReadout(task: TransferTask, { t, n }: FileManagerI18n) {
 			time = t('transferCenter.remainingMinutes', { minutes: n(Math.ceil(remaining / 60)) });
 		else time = t('transferCenter.remainingHours', { hours: n(Math.ceil(remaining / 3600)) });
 	}
-	const percent = byEntries ? percentOf(task.completedItems, task.totalItems) : percentOf(bytes, totalBytes);
-	return { amount, archive, rate, time, progressing, percent: progressing ? percent : undefined };
+	const percent = byEntries
+		? percentOf(task.completedItems, task.totalItems)
+		: percentOf(bytes, totalBytes, task.kind === 'upload');
+	const localIndex = unitIndex(sentBytes ?? 0);
+	const local =
+		progressing && task.kind === 'upload' && sentBytes !== undefined
+			? uploadReading(sentBytes, localIndex, n) + ' ' + units[localIndex]
+			: undefined;
+	return { local, amount, archive, rate, time, progressing, percent: progressing ? percent : undefined };
 }
 
 export interface TransferFileNode {
@@ -107,7 +123,8 @@ function memberFileProgress(member: TransferTask, index: number) {
 	const reported = member.fileProgress?.[index];
 	if (reported !== undefined) return reported;
 	if (['queued', 'preparing', 'connecting'].includes(member.state)) return 0;
-	if (member.paths.length === 1 && member.state === 'transferring') return percentOf(member.bytes, member.totalBytes);
+	if (member.paths.length === 1 && member.state === 'transferring')
+		return percentOf(member.bytes, member.totalBytes, member.kind === 'upload');
 	if ((member.kind === 'copy' || member.kind === 'move') && member.method === 'sftp') return 0;
 }
 

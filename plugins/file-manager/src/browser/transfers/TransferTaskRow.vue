@@ -19,11 +19,12 @@
 	import { canCancelTransfer, isTransferFinished, type TransferTask } from '../../shared/workspace-transfer-types';
 	import type { FileManagerI18n } from '../file-manager-i18n';
 	import TransferCancelAction from './TransferCancelAction.vue';
-	import { transferLabel } from './transfer-presentation';
+	import { hasTransferIssue, transferIssueReason, transferLabel } from './transfer-presentation';
 	import { transferDisplayState, transferReadout } from './transfer-view';
 
 	const props = defineProps<{
 		task: TransferTask;
+		sentBytes?: number;
 		i18n: FileManagerI18n;
 		members: readonly TransferTask[];
 		hasConflict: boolean;
@@ -56,6 +57,10 @@
 	const resultIcon = computed(() => resultIcons[outcome.value as keyof typeof resultIcons]);
 	const kind = computed(() => t('transferCenter.kinds.' + props.task.kind));
 	const state = computed(() => t('transferCenter.states.' + outcome.value));
+	const resultHint = computed(() => {
+		const issue = props.members.find(hasTransferIssue);
+		return issue ? transferIssueReason(issue, props.i18n) : state.value;
+	});
 	const source = computed(() => props.task.source || t('transferCenter.local'));
 	const destination = computed(() =>
 		props.task.kind === 'copy' && props.members.length > 1
@@ -65,7 +70,7 @@
 			: props.task.destination || t('transferCenter.local'),
 	);
 	const cancelable = computed(() => props.members.filter(canCancelTransfer));
-	const readout = computed(() => transferReadout(props.task, props.i18n));
+	const readout = computed(() => transferReadout(props.task, props.i18n, props.sentBytes));
 	const timestamp = computed(() => {
 		const date = new Date(props.task.updatedAt);
 		if (finished.value && Number.isFinite(date.getTime()))
@@ -103,7 +108,7 @@
 					:id="resultId"
 					class="workspace-transfer-status workspace-transfer-card-result"
 					:data-state="outcome"
-					:data-ui-tooltip="state"
+					:data-ui-tooltip="resultHint"
 					role="img"
 					:aria-label="state"
 				>
@@ -126,7 +131,10 @@
 						aria-hidden="true"
 						>{{ n(readout.percent) }}%</span
 					>
-					<span v-if="readout.amount">{{ readout.amount }}</span>
+					<span v-if="readout.local">{{ t('transferCenter.localSent') }} {{ readout.local }}</span>
+					<span v-if="readout.amount">{{
+						readout.local ? t('transferCenter.remoteWritten') + ' ' + readout.amount : readout.amount
+					}}</span>
 					<span v-if="readout.rate">{{ readout.rate }}</span>
 					<span v-if="readout.time">{{ readout.time }}</span>
 				</template>

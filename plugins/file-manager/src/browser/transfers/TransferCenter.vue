@@ -122,6 +122,13 @@
 	watch([props.transfers.focusedBatch, () => focusedTask.value?.state], ([batchId]) => {
 		const task = focusedTask.value;
 		if (!batchId || !task || !props.transfers.open.value) return;
+		if (task.kind === 'upload') {
+			section.value = 'active';
+			selectedKey.value = undefined;
+			detailTrigger.value = undefined;
+			props.transfers.focusedBatch.value = undefined;
+			return;
+		}
 		selectedKey.value = taskKey(task);
 		section.value = isTransferFinished(task.state) ? 'history' : 'active';
 		if (isTransferFinished(task.state)) props.transfers.focusedBatch.value = undefined;
@@ -333,6 +340,11 @@
 										:task="task"
 										:i18n="i18n"
 										:members="members(task)"
+										:sent-bytes="
+											task.kind === 'upload' && task.state === 'transferring'
+												? transfers.sentBytes(members(task))
+												: undefined
+										"
 										:has-conflict="conflictsByBatch.has(taskKey(task))"
 										:time-format="timeFormat"
 										@details="showDetails(task, $event)"
@@ -350,6 +362,11 @@
 						:key="taskKey(selected)"
 						:task="selected"
 						:members="members(selected)"
+						:sent-bytes="
+							selected.kind === 'upload' && selected.state === 'transferring'
+								? transfers.sentBytes(members(selected))
+								: undefined
+						"
 						:paths="transfers.pathsFor(selected)"
 						:i18n="i18n"
 						:can-retry="transfers.canRetry"

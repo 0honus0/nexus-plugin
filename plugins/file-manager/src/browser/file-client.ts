@@ -98,6 +98,15 @@ export class FileClient {
 		);
 	}
 
+	// A failed upload must be able to release its stage even when the
+	// file's own request signal has been aborted. Keep cleanup bounded.
+	discardUpload(path: string, reason: string) {
+		return this.ctx.app.http.json(path + '?' + new URLSearchParams({ reason }), z.undefined(), {
+			method: 'DELETE',
+			signal: AbortSignal.any([this.signal, AbortSignal.timeout(5000)]),
+		});
+	}
+
 	queue(concurrency: number): PluginHttpQueueApi {
 		return this.ctx.app.http.queue({ concurrency });
 	}

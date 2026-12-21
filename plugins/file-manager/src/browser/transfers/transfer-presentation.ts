@@ -1,6 +1,5 @@
 import { isTransferFinished, type TransferTask } from '../../shared/workspace-transfer-types';
-import type { FileManagerI18n } from '../file-manager-i18n';
-import { fileErrors } from '../files/file-messages';
+import { fileNotice, type FileManagerI18n } from '../file-manager-i18n';
 
 export function hasTransferIssue(task: TransferTask): boolean {
 	// Upload conflicts get their action from the browser's pending decision.
@@ -8,12 +7,13 @@ export function hasTransferIssue(task: TransferTask): boolean {
 }
 
 export function transferIssueReason(task: TransferTask, i18n: FileManagerI18n): string {
-	const messages: Record<string, string> = fileErrors[i18n.language.value];
 	const code = task.error?.code;
-	return (
-		(code === undefined ? undefined : messages[String(code)]) ??
-		i18n.t(task.state === 'unknown' ? 'transferCenter.unknown' : 'transferCenter.states.' + task.state)
-	);
+	if (code !== undefined) {
+		const message = fileNotice(code, i18n.language.value);
+		if (message) return message;
+		if (task.state === 'failed') return i18n.t('errors.unknown', { code });
+	}
+	return i18n.t(task.state === 'unknown' ? 'transferCenter.unknown' : 'transferCenter.states.' + task.state);
 }
 
 export function transferLabel(task: TransferTask, { t, n }: FileManagerI18n) {

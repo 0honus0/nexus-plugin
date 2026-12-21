@@ -101,6 +101,8 @@ impl State {
         if size == 0 {
             return self.complete_upload(host, &session, id);
         }
+        // The stage is open, even before the first SFTP write is acknowledged.
+        self.upload_progress(id);
         if single {
             let result = self.upload_part(host, &session, id, "0", req);
             if let Err(e) = result {
@@ -123,9 +125,26 @@ impl State {
 
     // A lost initialization or publication reply may also mean a conflict.
     // Only discard a live multipart stage belonging to this file session.
-    pub fn abort_multipart(&mut self, host: &dyn Host, s: &Session, id: &str) -> ResultValue {
+    pub fn abort_multipart(
+        &mut self,
+        host: &dyn Host,
+        s: &Session,
+        id: &str,
+        reason: Option<&str>,
+    ) -> ResultValue {
         if self.owned_upload(s, id).is_ok_and(Upload::multipart) {
-            self.cancel(host, &s.owner, id, false)?;
+            // This endpoint cleans up a failed request. User cancellation uses /transfers/cancel.
+            // The client may report a transport failure, never arbitrary server messages.
+            let issue = match reason {
+                Some("WORKSPACE_UPLOAD_TOO_LARGE") => Problem(413, "WORKSPACE_UPLOAD_TOO_LARGE"),
+                Some("WORKSPACE_UPLOAD_TIMEOUT") => Problem(504, "WORKSPACE_UPLOAD_TIMEOUT"),
+                Some("WORKSPACE_UPLOAD_HTTP_FAILED") => {
+                    Problem(502, "WORKSPACE_UPLOAD_HTTP_FAILED")
+                }
+                _ => UPLOAD_INTERRUPTED,
+            };
+            self.discard_upload(host, id);
+            self.finish(id, "failed", Some(&issue));
         }
         Ok(empty_reply())
     }

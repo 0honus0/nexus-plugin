@@ -567,7 +567,16 @@ try {
 		const name = 'repeated-upload.txt';
 		const center = page.locator('.workspace-transfer-center');
 		const dialog = page.getByRole('dialog', { name: 'File already exists', exact: true });
-		const result = center.locator('.workspace-transfer-summary-result .workspace-transfer-status');
+		const active = center.getByRole('tab', { name: 'Active' });
+		const history = center.getByRole('tab', { name: 'History' });
+
+		async function checkResult(state) {
+			await expect(active).toHaveAttribute('aria-selected', 'true');
+			await expect(center.locator('.workspace-transfer-task:visible')).toHaveCount(0);
+			await history.click();
+			const latest = center.locator('.workspace-transfer-task:visible').filter({ hasText: name }).first();
+			await expect(latest.getByRole('img', { name: state, exact: true })).toBeVisible();
+		}
 
 		async function upload(text) {
 			const [chooser] = await Promise.all([
@@ -593,12 +602,16 @@ try {
 			const [first] = await Promise.all([page.waitForRequest(uploads), upload('initial')]);
 			request = new URL(first.url());
 			await expect(center).toBeVisible();
-			await expect(center.locator('h3').filter({ hasText: name })).toBeVisible();
-			await expect(result).toHaveCount(0);
+			await expect(active).toHaveAttribute('aria-selected', 'true');
+			await expect(center.getByRole('button', { name, exact: true })).toBeVisible();
+			await expect(center).toContainText('Sent locally');
+			await expect(center).toContainText('Written remotely 0 / 7 B');
+			await expect(center).not.toContainText('Queued');
+			await expect(center.locator('[data-detail]')).toHaveCount(0);
 		} finally {
 			release.resolve();
 		}
-		await expect(result).toHaveText('Completed');
+		await checkResult('Completed');
 		const path =
 			request.pathname.replace(/\/uploads$/u, '/file') +
 			'?path=' +
@@ -616,12 +629,12 @@ try {
 		await upload('discard');
 		await expect(dialog).toContainText(name);
 		await dialog.getByRole('button', { name: 'Skip', exact: true }).click();
-		await expect(result).toHaveText('Skipped');
+		await checkResult('Skipped');
 		await checkRemote('initial');
 		await upload('replacement');
 		await expect(dialog).toContainText(name);
 		await dialog.getByRole('button', { name: 'Overwrite', exact: true }).click();
-		await expect(result).toHaveText('Completed');
+		await checkResult('Completed');
 		await checkRemote('replacement');
 
 		// Drop the decision while keeping the transfer socket online.
@@ -635,7 +648,7 @@ try {
 		assert.equal((await checked.json()).state, 'conflict');
 		await expect(dialog).toContainText(name);
 		await dialog.getByRole('button', { name: 'Skip', exact: true }).click();
-		await expect(result).toHaveText('Skipped');
+		await checkResult('Skipped');
 		await checkRemote('replacement');
 		await center.getByRole('button', { name: 'Collapse', exact: true }).click();
 		await expect(center).toBeHidden();

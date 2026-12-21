@@ -158,7 +158,6 @@ export const fileBrowserMessages = {
 			WORKSPACE_CONNECTION_REQUIRED: '请选择有效的 SSH 连接。',
 			WORKSPACE_CONNECTIONS_READ_FAILED: '无法读取连接列表。',
 			WORKSPACE_CREDENTIAL_REQUIRED: '此连接未关联认证信息，请打开连接管理补充。',
-			WORKSPACE_SESSION_DISCONNECTED: 'SSH 连接已断开。',
 			WORKSPACE_RECONNECT_TARGET_CHANGED: '目标配置已变化。核对连接设置后手动重新连接。',
 			WORKSPACE_RECONNECT_CREDENTIAL_CHANGED: 'SSH 认证已变化。检查配置后手动重新连接。',
 			WORKSPACE_RECONNECT_TIMEOUT: '重新建立 SSH 连接超时。',
@@ -334,7 +333,6 @@ export const fileBrowserMessages = {
 			WORKSPACE_CONNECTION_REQUIRED: 'Select a valid SSH connection.',
 			WORKSPACE_CONNECTIONS_READ_FAILED: 'Could not load connections.',
 			WORKSPACE_CREDENTIAL_REQUIRED: 'Link a credential in Connections first.',
-			WORKSPACE_SESSION_DISCONNECTED: 'SSH disconnected.',
 			WORKSPACE_RECONNECT_TIMEOUT: 'The SSH reconnect timed out.',
 			WORKSPACE_RECONNECT_TARGET_CHANGED:
 				'The target configuration changed. Check the connection settings before retrying.',

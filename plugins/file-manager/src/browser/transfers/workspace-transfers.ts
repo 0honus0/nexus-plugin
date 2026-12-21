@@ -53,6 +53,9 @@ export class WorkspaceTransfers {
 	readonly #lifetime = new AbortController();
 	readonly #signal: AbortSignal;
 	readonly #client: FileClient;
+	// Outgoing HTTP bytes exist only in the sending window. Socket events
+	// can replace whole tasks and always own the remote counters.
+	readonly #sent = shallowReactive(new Map<string, number>());
 	readonly #uploads = new UploadQueue();
 	readonly #destinations = new Map<string, Promise<void>>();
 	readonly #retryFiles = new Map<string, { file: File; directory: string }>();
@@ -85,6 +88,7 @@ export class WorkspaceTransfers {
 				this.#snapshot = [];
 				this.#pendingCuts.clear();
 				this.#retryFiles.clear();
+				this.#sent.clear();
 				this.#uploadOutcomes.clear();
 				this.#uploadTreePaths.clear();
 				const pending = this.active.value.filter(
@@ -125,8 +129,27 @@ export class WorkspaceTransfers {
 		this.#pendingCuts.delete(id);
 		this.#retryFiles.delete(id);
 		this.#uploadOutcomes.delete(id);
+		this.#sent.delete(id);
 		this.#uploadTreePaths.delete(id);
 		this.#completedIds.delete(id);
+	}
+
+	sentBytes(members: readonly TransferTask[]): number | undefined {
+		let total = 0;
+		let local = false;
+		for (const member of members) {
+			const sent = this.#sent.get(member.id);
+			if (sent !== undefined) local = true;
+			total += sent ?? member.bytes;
+		}
+		return local ? total : undefined;
+	}
+
+	#sending(id: string, sent: number) {
+		const task = this.#tasks.value.get(id);
+		if (!task || this.#controllers.get(id)?.signal.aborted) return;
+		if (task.state === 'queued' || task.state === 'preparing') task.state = 'transferring';
+		if (task.state === 'transferring') this.#sent.set(id, sent);
 	}
 
 	pathsFor(task: TransferTask): readonly string[] {
@@ -213,6 +236,7 @@ export class WorkspaceTransfers {
 	#finishTask(task: TransferTask, changed: boolean) {
 		// Another window may have canceled an upload while this one awaits a conflict decision.
 		this.#controllers.get(task.id)?.abort();
+		this.#sent.delete(task.id);
 		this.#uploadOutcomes.delete(task.id);
 		const generation = this.#pendingCuts.get(task.id);
 		this.#pendingCuts.delete(task.id);
@@ -227,8 +251,9 @@ export class WorkspaceTransfers {
 				params: { taskId: task.id },
 				userVisible:
 					changed &&
-					(task.kind === 'compress' || task.kind === 'extract') &&
-					this.files.sessions.value.some(({ id }) => task.sessionIds.includes(id)),
+					((task.kind === 'upload' && this.#controllers.has(task.id)) ||
+						((task.kind === 'compress' || task.kind === 'extract') &&
+							this.files.sessions.value.some(({ id }) => task.sessionIds.includes(id)))),
 			});
 	}
 
@@ -303,6 +328,7 @@ export class WorkspaceTransfers {
 	async #askUpload(id: string, label: string, path: string, batch: UploadBatch, signal: AbortSignal) {
 		signal.throwIfAborted();
 		const task = this.#tasks.value.get(id);
+		this.#sent.delete(id);
 		if (task) task.state = 'conflict';
 		const { promise, resolve, reject } = Promise.withResolvers<UploadDecision>();
 		const prompt = { id, label, path, batch, resolve };
@@ -343,6 +369,7 @@ export class WorkspaceTransfers {
 		}
 		if (acknowledged) this.#backendIds.add(id);
 		if (acknowledged || (state === 'unknown' && !this.#backendIds.has(id))) this.#retryFiles.delete(id);
+		this.#sent.delete(id);
 		task.state = state;
 		task.error = error;
 		task.speed = 0;
@@ -421,7 +448,13 @@ export class WorkspaceTransfers {
 						await this.#client.request('transfers/' + id + '/skip', 'POST');
 						this.#settleUpload(id, { state: 'skipped' });
 					} else {
-						await this.#uploads.send(this.#client, sessionId, file, prepare, uploadSignal);
+						if (chosen === 'overwrite') {
+							const task = this.#tasks.value.get(id);
+							if (task?.state === 'conflict') task.state = 'queued';
+						}
+						await this.#uploads.send(this.#client, sessionId, file, prepare, uploadSignal, (sent) =>
+							this.#sending(id, sent),
+						);
 						this.#settleUpload(id, { state: 'completed' });
 					}
 					return;
@@ -488,7 +521,7 @@ export class WorkspaceTransfers {
 		this.#tasks.value.set(taskId, {
 			id: taskId,
 			kind: 'upload',
-			state: 'queued',
+			state: 'preparing',
 			...this.#treeSelection(taskId, remote, entries),
 			source: '',
 			destination,
@@ -536,6 +569,8 @@ export class WorkspaceTransfers {
 				method: 'POST',
 				body,
 				signal,
+
+				onProgress: (sent) => this.#sending(taskId, sent),
 			});
 			this.#settleUpload(taskId, { state: 'completed' });
 		} catch (cause) {

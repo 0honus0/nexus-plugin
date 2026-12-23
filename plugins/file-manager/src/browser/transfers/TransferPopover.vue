@@ -63,18 +63,20 @@
 	.workspace-transfer-popover {
 		z-index: var(--ui-menu-z-index, 110);
 		display: grid;
-		inline-size: 232px;
+		inline-size: 238px;
 		max-inline-size: var(--reka-popover-content-available-width, calc(100vw - 24px));
 		max-block-size: min(240px, var(--reka-popover-content-available-height, calc(100dvh - 24px)));
-		gap: 6px;
-		padding: 10px 12px;
+		gap: 7px;
+		padding: 12px 14px;
 		overflow: auto;
 		overscroll-behavior: contain;
-		border: 1px solid var(--ui-menu-border, var(--ui-border));
-		border-radius: var(--ui-menu-radius, 10px);
-		background: var(--ui-menu-background, var(--ui-surface));
+		border: 1px solid color-mix(in srgb, var(--ui-primary) 16%, var(--ui-border));
+		border-radius: 15px;
+		background: var(--ui-surface-glass-strong, var(--ui-menu-background, var(--ui-surface)));
+		backdrop-filter: blur(20px) saturate(165%);
+		-webkit-backdrop-filter: blur(20px) saturate(165%);
 		color: var(--ui-text);
-		box-shadow: var(--ui-menu-shadow, 0 8px 24px rgb(0 0 0 / 18%));
+		box-shadow: var(--ui-menu-shadow, 0 12px 32px rgb(0 0 0 / 20%));
 	}
 	.workspace-transfer-popover h4,
 	.workspace-transfer-popover p {

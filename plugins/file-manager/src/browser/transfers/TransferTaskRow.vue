@@ -81,6 +81,8 @@
 <template>
 	<article
 		class="workspace-transfer-task"
+		:data-kind="task.kind"
+		:data-outcome="finished ? outcome : 'active'"
 		:data-actions="(!finished && (cancelable.length || hasConflict)) || undefined"
 	>
 		<UiProgress
@@ -174,23 +176,60 @@
 
 <style scoped>
 	.workspace-transfer-task {
-		--transfer-card-icon-size: 44px;
+		--_task-tone: var(--ui-primary);
+		--transfer-card-icon-size: 40px;
 		--transfer-card-inset: 12px;
 		position: relative;
 		isolation: isolate;
 		display: grid;
-		min-block-size: 70px;
+		min-block-size: 68px;
 		min-inline-size: 0;
 		grid-template-columns: var(--transfer-card-icon-size) minmax(0, 1fr);
 		align-items: center;
 		column-gap: 12px;
 		padding: var(--transfer-card-inset);
-		border: 1px solid var(--transfer-hairline);
+		overflow: hidden;
+		border: 1px solid
+			light-dark(
+				color-mix(in srgb, var(--_task-tone) 20%, var(--ui-border)),
+				color-mix(in srgb, var(--_task-tone) 24%, var(--ui-border))
+			);
 		border-radius: 16px;
-		background: var(--ui-surface);
+		background: linear-gradient(
+			154deg,
+			light-dark(
+				color-mix(in srgb, var(--_task-tone) 5%, #ffffff),
+				color-mix(in srgb, var(--_task-tone) 12%, #1f1c2e)
+			),
+			light-dark(
+				color-mix(in srgb, var(--_task-tone) 10%, #ffffff),
+				color-mix(in srgb, var(--_task-tone) 18%, #252136)
+			)
+		);
+		box-shadow:
+			0 5px 14px -8px light-dark(rgba(48, 36, 84, 0.16), rgba(0, 0, 0, 0.44)),
+			0 1px 3px light-dark(rgba(48, 36, 84, 0.06), rgba(0, 0, 0, 0.24)),
+			inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.86), rgba(255, 255, 255, 0.08));
 		transition:
-			background-color var(--ui-motion-duration, 140ms),
-			border-color var(--ui-motion-duration, 140ms);
+			background-color var(--ui-motion-duration, 140ms) ease,
+			border-color var(--ui-motion-duration, 140ms) ease,
+			box-shadow var(--ui-motion-duration, 140ms) ease,
+			transform var(--ui-motion-duration, 140ms) ease;
+	}
+	.workspace-transfer-task[data-kind='download'] {
+		--_task-tone: var(--ui-app-cyan, #167b92);
+	}
+	.workspace-transfer-task:is([data-kind='copy'], [data-kind='move']) {
+		--_task-tone: var(--ui-app-blue, #356cba);
+	}
+	.workspace-transfer-task:is([data-kind='compress'], [data-kind='extract']) {
+		--_task-tone: var(--ui-app-amber, #946519);
+	}
+	.workspace-transfer-task[data-outcome='failed'] {
+		--_task-tone: var(--ui-danger);
+	}
+	.workspace-transfer-task[data-outcome='completed'] {
+		--_task-tone: var(--ui-success);
 	}
 	.workspace-transfer-task[data-actions] {
 		grid-template-columns: var(--transfer-card-icon-size) minmax(0, 1fr) auto;
@@ -201,13 +240,17 @@
 	}
 	@media (hover: hover) {
 		.workspace-transfer-task:has(.workspace-transfer-open:hover) {
-			border-color: var(--ui-border);
-			background: color-mix(in srgb, var(--ui-text) 3%, var(--ui-surface));
+			transform: translateY(-1px);
+			border-color: color-mix(in srgb, var(--_task-tone) 44%, var(--ui-border));
+			box-shadow:
+				0 8px 20px -8px light-dark(rgba(48, 36, 84, 0.22), rgba(0, 0, 0, 0.54)),
+				0 2px 5px light-dark(rgba(48, 36, 84, 0.08), rgba(0, 0, 0, 0.3)),
+				inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.94), rgba(255, 255, 255, 0.12));
 		}
 	}
 	.workspace-transfer-card-progress[data-ui='progress'] {
 		--ui-progress-height: 100%;
-		--ui-progress-color: color-mix(in srgb, var(--ui-primary) 10%, transparent);
+		--ui-progress-color: color-mix(in srgb, var(--_task-tone) 13%, transparent);
 		--ui-border: transparent;
 		position: absolute;
 		inset: 0;
@@ -225,7 +268,7 @@
 		background: repeating-linear-gradient(
 				-45deg,
 				transparent 0 6px,
-				color-mix(in srgb, var(--ui-primary) 26%, transparent) 6px 10px
+				color-mix(in srgb, var(--_task-tone) 28%, transparent) 6px 10px
 			)
 			bottom / 100% 3px no-repeat;
 	}
@@ -239,9 +282,12 @@
 		block-size: var(--transfer-card-icon-size);
 		place-items: center;
 		margin-block: auto;
-		border-radius: 50%;
-		background: color-mix(in srgb, var(--ui-text) 5%, var(--ui-surface));
-		color: var(--ui-muted);
+		border-radius: 12px;
+		background: color-mix(in srgb, var(--_task-tone) 15%, light-dark(#ffffff, #242136));
+		color: var(--_task-tone);
+		box-shadow:
+			inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.1)),
+			inset 0 0 0 1px color-mix(in srgb, var(--_task-tone) 22%, transparent);
 	}
 	.workspace-transfer-card-content {
 		display: grid;
@@ -254,7 +300,7 @@
 	}
 	.workspace-transfer-open {
 		display: flex;
-		min-block-size: 23px;
+		min-block-size: 22px;
 		min-inline-size: 0;
 		align-items: center;
 		padding: 0;
@@ -262,8 +308,9 @@
 		background: transparent;
 		color: var(--ui-text);
 		font: inherit;
-		font-size: 14px;
-		font-weight: 560;
+		font-size: 13.8px;
+		font-weight: 610;
+		letter-spacing: -0.01em;
 		text-align: start;
 		cursor: pointer;
 	}
@@ -283,14 +330,14 @@
 	}
 	.workspace-transfer-card-summary {
 		display: flex;
-		min-block-size: 16px;
+		min-block-size: 18px;
 		min-inline-size: 0;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 2px 8px;
+		gap: 3px 7px;
 		color: var(--ui-muted);
-		font-size: 12px;
-		line-height: 16px;
+		font-size: 11.8px;
+		line-height: 17px;
 		font-variant-numeric: tabular-nums;
 	}
 	.workspace-transfer-card-content[data-finished] .workspace-transfer-card-summary {
@@ -308,10 +355,17 @@
 	}
 	.workspace-transfer-route-connector {
 		margin-inline: 4px;
+		opacity: 0.72;
 	}
 	.workspace-transfer-card-percent {
-		color: var(--ui-primary);
-		font-weight: 650;
+		display: inline-flex;
+		align-items: center;
+		padding: 0 6px;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--_task-tone) 14%, transparent);
+		color: var(--_task-tone);
+		font-size: 11px;
+		font-weight: 700;
 	}
 	.workspace-transfer-card-result {
 		position: absolute;
@@ -319,10 +373,12 @@
 		inset-inline-end: var(--transfer-card-inset);
 		z-index: 1;
 		display: grid;
-		inline-size: 21px;
-		block-size: 21px;
+		inline-size: 24px;
+		block-size: 24px;
 		place-items: center;
 		margin-block: auto;
+		border-radius: 999px;
+		background: color-mix(in srgb, currentColor 12%, transparent);
 	}
 	.workspace-transfer-card-actions {
 		z-index: 1;

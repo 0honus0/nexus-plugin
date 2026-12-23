@@ -13,6 +13,7 @@ export const messages = {
 		background: backgroundMessages.zh,
 		tools: toolMessages.zh,
 		commands: '快捷指令',
+		moreActions: '更多操作',
 		themes: '终端设置',
 		keyboard: '小键盘',
 		showKeyboard: '显示小键盘',
@@ -96,6 +97,7 @@ export const messages = {
 
 		title: '远程终端',
 		tile: {
+			compact: { attached: '已连接', suspended: '已挂起', disconnected: '已断开' },
 			attached: '已连接',
 			suspended: '已挂起',
 			disconnected: '已断开',
@@ -242,6 +244,7 @@ export const messages = {
 		background: backgroundMessages.en,
 		tools: toolMessages.en,
 		commands: 'Quick commands',
+		moreActions: 'More actions',
 		themes: 'Terminal settings',
 		keyboard: 'Keyboard',
 		showKeyboard: 'Show keyboard',
@@ -325,6 +328,7 @@ export const messages = {
 
 		title: 'Remote Terminal',
 		tile: {
+			compact: { attached: 'Live', suspended: 'Paused', disconnected: 'Offline' },
 			attached: 'Connected',
 			suspended: 'Suspended',
 			disconnected: 'Disconnected',

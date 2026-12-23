@@ -7,7 +7,7 @@ import type { DockviewApi, DockviewReadyEvent, DockviewWillDropEvent } from 'doc
 import type { PluginContextApi } from 'nexus-terminal/browser';
 import type { PluginWindowApi } from 'nexus-terminal/browser';
 import { resolveLayoutProfile } from '../layout-profile.js';
-import type { LayoutProfile } from '../../shared/layout-types.js';
+import { LayoutProfiles, type LayoutProfile } from '../../shared/layout-types.js';
 import {
 	WorkspaceLayoutSchema,
 	type WorkspaceLayout,
@@ -76,6 +76,7 @@ export function useWorkspaceLayout(props: {
 		if (dock.width !== width || dock.height !== height) dock.layout(width, height);
 	}
 
+	const narrow = ref(true);
 	const profile = ref<LayoutProfile>('compact');
 	const config = computed<PresentationProfile>(() => {
 		const base: PresentationProfile = presentationProfiles[profile.value];
@@ -400,6 +401,8 @@ export function useWorkspaceLayout(props: {
 
 	function resize(width: number, height: number) {
 		if (width <= 0) return;
+		// 短窗口可以采用紧凑面板，标题栏只受可用宽度影响。
+		narrow.value = width < LayoutProfiles.wide.minWidth;
 		const next = resolveLayoutProfile(width, height);
 		if (next !== profile.value) {
 			if (props.active) capture();
@@ -538,6 +541,7 @@ export function useWorkspaceLayout(props: {
 		setPane,
 		fileToolbar,
 		api,
+		narrow,
 		profile,
 		locked,
 		loaded,

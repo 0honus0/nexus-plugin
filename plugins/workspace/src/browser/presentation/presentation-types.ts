@@ -57,4 +57,6 @@ export interface NavigationItem extends WindowAction {
 	run?(menuId?: string): void;
 }
 
+export const windowToolsKey: InjectionKey<Readonly<Ref<readonly NavigationItem[]>>> = Symbol('workspace-window-tools');
+
 export const keyboardOpenKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol('workspace-keyboard-open');

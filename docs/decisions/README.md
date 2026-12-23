@@ -21,6 +21,7 @@
 | P15  | [并行传输、上传进度与失败处理](15-http-streams.md) | 生效                      |
 | P16  | [宿主选版与集成测试边界](16-host-testing.md)       | 生效                      |
 | P17  | [文件工具栏的排序和隐藏](17-file-toolbar.md)       | 生效                      |
+| P18  | [终端窄窗操作折叠](18-terminal-actions.md)         | 生效                      |
 
 ## 更新方法
 

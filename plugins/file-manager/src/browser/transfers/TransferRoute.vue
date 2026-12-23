@@ -57,19 +57,19 @@
 
 <style scoped>
 	.workspace-transfer-route {
-		--route-surface: color-mix(in srgb, var(--ui-text) 3.5%, var(--ui-surface));
-		--route-connector: color-mix(in srgb, var(--ui-muted) 34%, var(--route-surface));
-		--route-edge: color-mix(in srgb, var(--ui-text) 8%, transparent);
-		--route-inset: 8px;
-		--route-marker-size: 20px;
+		--route-surface: light-dark(color-mix(in srgb, var(--ui-primary) 4%, #f8f9fd), rgba(255, 255, 255, 0.035));
+		--route-connector: color-mix(in srgb, var(--ui-primary) 34%, var(--ui-border));
+		--route-edge: color-mix(in srgb, var(--ui-primary) 14%, var(--ui-border));
+		--route-inset: 9px;
+		--route-marker-size: 24px;
 		--route-marker-radius: calc(var(--route-marker-size) / 2);
-		--route-branch-size: 18px;
+		--route-branch-size: 20px;
 		--route-branch-top: calc(var(--route-inset) + var(--route-marker-radius));
-		--route-inline-gap: 5px;
+		--route-inline-gap: 8px;
 		margin: 0;
-		padding: 4px 7px;
+		padding: 6px 11px;
 		border: 1px solid var(--route-edge);
-		border-radius: 12px;
+		border-radius: 15px;
 		background: var(--route-surface);
 		list-style: none;
 	}
@@ -124,16 +124,19 @@
 		inline-size: var(--route-marker-size);
 		block-size: var(--route-marker-size);
 		place-items: center;
-		border-radius: 6px;
-		background: color-mix(in srgb, var(--ui-text) 9%, var(--ui-surface));
-		color: color-mix(in srgb, var(--ui-text) 82%, var(--ui-muted));
+		border-radius: 8px;
+		background: color-mix(in srgb, var(--ui-primary) 13%, light-dark(#ffffff, #242136));
+		color: var(--ui-primary);
 		box-shadow:
-			inset 0 0 0 1px var(--route-edge),
+			inset 0 0 0 1px color-mix(in srgb, var(--ui-primary) 22%, transparent),
 			0 0 0 2px var(--route-surface);
 	}
 	[data-target] .workspace-transfer-route-icon {
-		background: color-mix(in srgb, var(--ui-text) 6%, var(--ui-surface));
+		background: color-mix(in srgb, var(--ui-text) 7%, light-dark(#ffffff, #242136));
 		color: var(--ui-muted);
+		box-shadow:
+			inset 0 0 0 1px var(--route-edge),
+			0 0 0 2px var(--route-surface);
 	}
 	.workspace-transfer-route-address {
 		display: grid;

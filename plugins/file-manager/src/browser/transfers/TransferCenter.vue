@@ -281,7 +281,7 @@
 					>
 						<UiButton
 							class="workspace-transfer-bulk"
-							appearance="ghost"
+							appearance="tinted"
 							density="compact"
 							tone="danger"
 							:disabled="!cancelable.length"
@@ -293,7 +293,7 @@
 					<UiButton
 						v-else
 						class="workspace-transfer-bulk"
-						appearance="ghost"
+						appearance="tinted"
 						density="compact"
 						tone="danger"
 						:disabled="!history.length"
@@ -441,13 +441,17 @@
 <style>
 	[data-ui='dialog'].workspace-transfer-center {
 		--transfer-gutter: 16px;
+		--transfer-hairline: color-mix(in srgb, var(--ui-primary) 12%, var(--ui-border));
 		inset: auto 24px 24px auto;
-		width: min(444px, calc(100vw - 32px));
-		height: min(566px, calc(100dvh - 72px));
+		width: min(452px, calc(100vw - 32px));
+		height: min(580px, calc(100dvh - 72px));
 		max-height: none;
 		transform: none;
-		border-radius: 20px;
+		border-radius: 22px;
 		font-size: 13px;
+		box-shadow:
+			0 22px 54px -18px light-dark(rgba(36, 28, 72, 0.28), rgba(0, 0, 0, 0.68)),
+			0 4px 12px -2px light-dark(rgba(36, 28, 72, 0.08), rgba(0, 0, 0, 0.34));
 	}
 	.workspace-transfer-center[data-narrow='true'] {
 		--transfer-gutter: clamp(10px, 4vw, 16px);
@@ -456,10 +460,11 @@
 		height: min(78dvh, 710px);
 		padding-bottom: env(safe-area-inset-bottom);
 		border-bottom: 0;
-		border-radius: 22px 22px 0 0;
+		border-radius: 24px 24px 0 0;
 	}
 	.workspace-transfer-center[data-ui='dialog'] [data-ui-part='dialog-header'] {
 		padding-inline: var(--transfer-gutter);
+		border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 58%, transparent);
 	}
 	.workspace-transfer-center[data-narrow='true'] [data-ui-part='dialog-header'] {
 		touch-action: none;
@@ -468,34 +473,33 @@
 		display: flex;
 		align-items: center;
 		gap: 9px;
-		font-size: 16px;
+		font-size: 15.5px;
+		font-weight: 650;
+		letter-spacing: -0.015em;
 	}
 	.workspace-transfer-center[data-detail] [data-ui-part='dialog-header'] {
 		background: transparent;
 	}
 	.workspace-transfer-center[data-detail] [data-ui-part='dialog-title'] {
-		font-size: 14px;
-		font-weight: 520;
+		font-size: 14.5px;
+		font-weight: 600;
 	}
 	.workspace-transfer-center[data-narrow='true']::before {
 		position: absolute;
-		inset: 3px auto auto 50%;
+		inset: 5px auto auto 50%;
 		z-index: 1;
-		width: 32px;
-		height: 3px;
+		width: 34px;
+		height: 3.5px;
 		border-radius: 999px;
-		background: color-mix(in srgb, var(--ui-muted) 45%, var(--ui-border));
+		background: color-mix(in srgb, var(--ui-muted) 42%, var(--ui-border));
 		pointer-events: none;
 		transform: translateX(-50%);
 		content: '';
 	}
-	.workspace-transfer-center {
-		--transfer-hairline: color-mix(in srgb, var(--ui-border) 66%, transparent);
-	}
 
 	.workspace-transfer-center .workspace-transfer-back[data-ui='button'],
 	.workspace-transfer-center [data-ui-part='dialog-close'] {
-		--ui-button-radius: 8px;
+		--ui-button-radius: 999px;
 		--ui-button-background: transparent;
 		--ui-button-border: transparent;
 	}
@@ -513,8 +517,7 @@
 	}
 
 	.workspace-transfer-body {
-		--transfer-toolbar-height: 36px;
-		--transfer-bulk-width: 96px;
+		--transfer-toolbar-height: 34px;
 		container: transfer-panel / inline-size;
 		position: relative;
 		overflow: hidden;
@@ -525,48 +528,54 @@
 
 	.workspace-transfer-tabs [data-ui-part='tabs-list'] {
 		flex: none;
+		inline-size: fit-content;
 		block-size: var(--transfer-toolbar-height);
-		max-inline-size: 166px;
-		gap: 6px;
-		margin: 5px var(--transfer-gutter) 8px;
-		margin-inline-end: calc(var(--transfer-gutter) + var(--transfer-bulk-width) + 10px);
-		padding: 0;
-		background: transparent;
+		max-inline-size: calc(100% - var(--transfer-gutter) * 2 - 96px);
+		gap: 3px;
+		margin: 10px var(--transfer-gutter) 10px;
+		padding: 3px;
+		border: 1px solid color-mix(in srgb, var(--ui-primary) 14%, var(--ui-border));
+		border-radius: 999px;
+		background: light-dark(color-mix(in srgb, var(--ui-primary) 5%, #f1f3fa), rgba(255, 255, 255, 0.055));
 	}
 
 	.workspace-transfer-tabs [data-ui-part='tabs-trigger'] {
 		min-block-size: 0;
-		padding: 4px 8px;
-		border-radius: 8px;
+		padding: 3px 12px;
+		border-radius: 999px;
 		background: transparent;
-		font-weight: 460;
+		color: var(--ui-muted);
+		font-size: 12.5px;
+		font-weight: 520;
 		white-space: nowrap;
+		transition:
+			background-color var(--ui-motion-duration, 140ms) ease,
+			color var(--ui-motion-duration, 140ms) ease,
+			box-shadow var(--ui-motion-duration, 140ms) ease;
 	}
 
 	.workspace-transfer-tabs[data-ui='tabs'] [data-ui-part='tabs-trigger'][data-ui-active] {
-		background: color-mix(in srgb, var(--ui-text) 7%, transparent);
-		color: var(--ui-text);
-		font-weight: 550;
+		background: light-dark(#ffffff, #2c2840);
+		color: var(--ui-primary);
+		font-weight: 630;
+		box-shadow:
+			0 2px 8px -3px light-dark(rgba(48, 36, 84, 0.2), rgba(0, 0, 0, 0.48)),
+			inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.09));
 	}
 
 	.workspace-transfer-bulk[data-ui='button'] {
 		--ui-button-height: var(--transfer-toolbar-height);
-		--ui-button-padding-inline: 6px;
-		--ui-button-radius: 8px;
-		--ui-button-font-weight: 510;
-		--ui-button-text: var(--ui-muted);
-		--ui-button-hover-background: color-mix(in srgb, var(--ui-danger) 8%, transparent);
-		--ui-button-disabled-border: transparent;
+		--ui-button-padding-inline: 12px;
+		--ui-button-radius: 999px;
+		--ui-button-font-size: 12px;
+		--ui-button-font-weight: 580;
+		--ui-button-disabled-border: color-mix(in srgb, var(--ui-border) 56%, transparent);
 		--ui-button-disabled-background: transparent;
 		position: absolute;
-		inset-block-start: 5px;
-		inset-inline-end: calc(var(--transfer-gutter) + var(--ui-scrollbar-size, 0px));
+		inset-block-start: 10px;
+		inset-inline-end: var(--transfer-gutter);
 		z-index: 1;
-		inline-size: var(--transfer-bulk-width);
-	}
-
-	.workspace-transfer-bulk[data-ui='button']:not(:disabled):is(:hover, :focus-visible) {
-		--ui-button-text: var(--ui-danger);
+		inline-size: auto;
 	}
 
 	.workspace-transfer-list {
@@ -574,8 +583,8 @@
 		flex: 1 1 auto;
 		flex-direction: column;
 		min-height: 0;
-		gap: 10px;
-		padding: 1px var(--transfer-gutter) 12px;
+		gap: 12px;
+		padding: 2px var(--transfer-gutter) 16px;
 	}
 
 	.workspace-transfer-list [data-ui='empty-state'] {
@@ -585,15 +594,16 @@
 	.workspace-transfer-group {
 		display: grid;
 		flex: none;
-		gap: 8px;
+		gap: 9px;
 		min-inline-size: 0;
 	}
 
 	.workspace-transfer-day {
-		margin: 3px 8px 0;
+		margin: 4px 4px 0;
 		color: var(--ui-muted);
 		font-size: 11.5px;
-		font-weight: 540;
+		font-weight: 620;
+		letter-spacing: 0.01em;
 	}
 
 	.workspace-transfer-body > .workspace-transfer-detail {
@@ -605,7 +615,7 @@
 		color: var(--ui-muted);
 		font-family: inherit;
 		font-size: 11.5px;
-		font-weight: 550;
+		font-weight: 600;
 		line-height: 18px;
 		white-space: nowrap;
 	}
@@ -623,12 +633,12 @@
 	}
 
 	.workspace-transfer-cancel-button[data-ui='button'] {
-		--ui-button-height: 30px;
-		--ui-button-radius: 50%;
+		--ui-button-height: 28px;
+		--ui-button-radius: 999px;
 		--ui-button-text: var(--ui-muted);
-		--ui-button-background: color-mix(in srgb, var(--ui-text) 5%, var(--ui-surface));
-		--ui-button-hover-background: color-mix(in srgb, var(--ui-danger) 9%, transparent);
-		--ui-button-active-background: color-mix(in srgb, var(--ui-danger) 15%, transparent);
+		--ui-button-background: light-dark(rgba(48, 36, 84, 0.055), rgba(255, 255, 255, 0.07));
+		--ui-button-hover-background: color-mix(in srgb, var(--ui-danger) 12%, transparent);
+		--ui-button-active-background: color-mix(in srgb, var(--ui-danger) 18%, transparent);
 	}
 
 	.workspace-transfer-cancel-button[data-ui='button']:not(:disabled):is(:hover, :focus-visible) {
@@ -658,9 +668,10 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 9px;
-		padding: 9px 11px;
-		border-radius: 9px;
-		background: color-mix(in srgb, var(--ui-text) 5%, var(--ui-surface));
+		padding: 10px 12px;
+		border: 1px solid color-mix(in srgb, var(--ui-border) 72%, transparent);
+		border-radius: 12px;
+		background: light-dark(color-mix(in srgb, var(--ui-primary) 4%, #f8f9fd), rgba(255, 255, 255, 0.04));
 		overflow-wrap: anywhere;
 	}
 	.workspace-upload-conflict dd {
@@ -669,6 +680,7 @@
 	}
 	.workspace-upload-conflict dt {
 		flex: none;
+		font-weight: 560;
 	}
 	.workspace-upload-conflict dd {
 		min-width: 0;

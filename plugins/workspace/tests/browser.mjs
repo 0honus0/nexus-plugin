@@ -827,10 +827,28 @@ try {
 		const title = mobile.locator('.application-window__titlebar:visible');
 		const tools = mobile.locator('.workspace-navigation:visible');
 		const fileButton = tools.getByRole('button', { name: 'Files', exact: true });
-		for (const width of [320, 390, 639, 640, 699, 700, 390]) {
+		const more = title.getByRole('button', { name: 'More actions', exact: true });
+		const settings = title.getByRole('button', { name: 'Terminal settings', exact: true });
+		const tab = title.getByRole('tab', { name: 'Local Fixture' });
+		for (const width of [320, 390, 639, 640, 699, 700, 960, 390]) {
 			await mobile.setViewportSize({ width, height: width >= 640 ? 390 : 780 });
 			await expect(title.getByRole('button', { name: 'Minimize', exact: true })).toBeVisible();
 			await expect(title.getByRole('button', { name: 'Close application', exact: true })).toBeVisible();
+			await expect(title.getByRole('button', { name: 'Terminal connection status' })).toBeVisible();
+			await expect(tab).toBeInViewport({ ratio: 0.95 });
+			if (width < 700) {
+				await expect(more).toBeVisible();
+				await expect(settings).toHaveCount(0);
+			} else if (width === 960) {
+				const surface = mobile.locator('.workspace-surface:visible');
+				if ((await surface.evaluate((el) => el.clientWidth)) < 700) {
+					await expect(more).toBeVisible();
+					await title.getByRole('button', { name: 'Maximize', exact: true }).tap();
+				}
+				await expect.poll(() => surface.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(700);
+				await expect(settings).toBeVisible();
+				await expect(more).toHaveCount(0);
+			}
 			if (width < 640) {
 				await expect(title.getByRole('button', { name: 'Maximize', exact: true })).toHaveCount(0);
 				await expect(title.getByRole('button', { name: 'New session' })).toBeVisible();
@@ -839,6 +857,15 @@ try {
 				assert.ok(await title.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
 			}
 		}
+		await more.tap();
+		const menu = mobile.getByRole('menu');
+		for (const name of ['Transfers', 'Edit layout', 'Terminal settings'])
+			await expect(menu.getByRole('menuitem', { name, exact: true })).toBeVisible();
+		await menu.getByRole('menuitem', { name: 'Terminal settings' }).tap();
+		const appearance = mobile.getByRole('dialog', { name: 'Terminal settings' });
+		await expect(appearance).toBeVisible();
+		await appearance.getByRole('button', { name: 'Close', exact: true }).first().tap();
+		await expect(appearance).toHaveCount(0);
 		assert.deepEqual(fileCalls, []);
 		const touch = await mobile.context().newCDPSession(mobile);
 		const bounds = await screen.boundingBox();
@@ -997,7 +1024,6 @@ try {
 		await expect(output).toContainText('Touch123');
 		assert.equal(fileCalls.filter((k) => k === 'directory').length, loads);
 		assert.ok(!sent.join('').includes('NotForTheShell'));
-		const tab = title.getByRole('tab', { name: 'Local Fixture' });
 		await tab.click({ button: 'right' });
 		await mobile.getByText('Mark for suspend', { exact: true }).click();
 		await tab.click({ button: 'right' });

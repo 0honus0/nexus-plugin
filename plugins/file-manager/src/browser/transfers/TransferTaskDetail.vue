@@ -228,41 +228,51 @@
 <style scoped>
 	.workspace-transfer-detail {
 		min-block-size: 0;
-		padding: 4px var(--transfer-gutter) 14px;
+		padding: 10px var(--transfer-gutter) 16px;
 	}
 
 	.workspace-transfer-summary {
 		display: grid;
-		gap: 8px;
-		margin-block-end: 11px;
-		padding: 7px 8px 3px;
-	}
-
-	.workspace-transfer-summary[data-active] {
-		padding: 10px 12px;
-		border: 1px solid var(--transfer-hairline);
-		border-radius: 12px;
-		background: var(--ui-surface);
+		gap: 11px;
+		margin-block-end: 12px;
+		padding: 13px 14px;
+		border: 1px solid color-mix(in srgb, var(--ui-primary) 18%, var(--ui-border));
+		border-radius: 16px;
+		background: linear-gradient(
+			154deg,
+			light-dark(
+				color-mix(in srgb, var(--ui-primary) 6%, #ffffff),
+				color-mix(in srgb, var(--ui-primary) 12%, #1f1c2e)
+			),
+			light-dark(
+				color-mix(in srgb, var(--ui-primary) 11%, #ffffff),
+				color-mix(in srgb, var(--ui-primary) 18%, #252136)
+			)
+		);
+		box-shadow:
+			0 6px 16px -10px light-dark(rgba(48, 36, 84, 0.16), rgba(0, 0, 0, 0.44)),
+			inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.08));
 	}
 
 	.workspace-transfer-summary-heading {
 		display: grid;
-		grid-template-columns: 36px minmax(0, 1fr) auto;
+		grid-template-columns: 38px minmax(0, 1fr) auto;
 		align-items: center;
-		gap: 10px;
+		gap: 11px;
 	}
 
 	.workspace-transfer-summary-icon {
 		display: grid;
-		block-size: 36px;
+		block-size: 38px;
 		place-items: center;
-		border-radius: 8px;
-		background: color-mix(in srgb, var(--ui-text) 5%, var(--ui-surface));
+		border-radius: 11px;
+		background: color-mix(in srgb, var(--ui-primary) 13%, light-dark(#ffffff, #242136));
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-primary) 20%, transparent);
 	}
 
 	.workspace-transfer-summary-icon :deep(svg) {
-		inline-size: 17px;
-		block-size: 17px;
+		inline-size: 18px;
+		block-size: 18px;
 	}
 
 	.workspace-transfer-summary-name {
@@ -272,8 +282,8 @@
 
 	.workspace-transfer-summary-name h3 {
 		margin: 0;
-		font-size: 15px;
-		font-weight: 620;
+		font-size: 14.5px;
+		font-weight: 640;
 		line-height: 1.35;
 	}
 
@@ -287,89 +297,99 @@
 	.workspace-transfer-summary-result {
 		display: grid;
 		justify-items: end;
-		gap: 2px;
+		gap: 3px;
 		color: var(--ui-muted);
-		font-size: 11.5px;
+		font-size: 11px;
 		font-variant-numeric: tabular-nums;
+	}
+
+	.workspace-transfer-summary-result .workspace-transfer-status {
+		padding: 1px 8px;
+		border-radius: 999px;
+		background: color-mix(in srgb, currentColor 13%, transparent);
 	}
 
 	.workspace-transfer-detail-actions {
 		display: flex;
 		align-items: center;
-		gap: 3px;
+		gap: 4px;
 	}
 
 	.workspace-transfer-detail-cancel[data-ui='button'] {
-		--ui-button-height: 24px;
-		--ui-button-background: color-mix(in srgb, var(--ui-danger) 7%, transparent);
+		--ui-button-height: 26px;
+		--ui-button-radius: 999px;
+		--ui-button-background: color-mix(in srgb, var(--ui-danger) 10%, transparent);
 		--ui-button-text: var(--ui-danger);
 	}
 
 	.workspace-transfer-detail-progress {
-		position: relative;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 10px;
 	}
 
 	.workspace-transfer-detail-progress [data-ui='progress'] {
-		--ui-progress-height: 18px;
+		--ui-progress-height: 8px;
 	}
 
 	.workspace-transfer-detail-percent {
-		position: absolute;
-		inset: 0;
-		display: grid;
-		place-items: center;
-		color: var(--ui-text);
-		font-size: 11px;
-		font-weight: 680;
+		padding: 1px 7px;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--ui-primary) 14%, transparent);
+		color: var(--ui-primary);
+		font-size: 11.5px;
+		font-weight: 700;
 		font-variant-numeric: tabular-nums;
-		text-shadow: 0 0 4px var(--ui-surface);
-		pointer-events: none;
+		line-height: 1.4;
 	}
 
 	.workspace-transfer-detail-metrics {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: space-between;
-		gap: 4px 8px;
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+		gap: 6px;
 		margin: 0;
 		color: var(--ui-muted);
-		font-size: 11.5px;
+		font-size: 11px;
 	}
 
 	.workspace-transfer-detail-metrics > div {
-		display: flex;
-		align-items: baseline;
-		gap: 6px;
+		display: grid;
+		gap: 2px;
+		padding: 6px 9px;
+		border-radius: 10px;
+		background: light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.05));
+		border: 1px solid color-mix(in srgb, var(--ui-border) 62%, transparent);
 	}
 
 	.workspace-transfer-detail-metrics dd {
 		margin: 0;
 		color: var(--ui-text);
-		font-size: 13px;
-		font-weight: 620;
+		font-size: 12.5px;
+		font-weight: 650;
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
 	}
 
 	.workspace-transfer-file-list {
-		--transfer-file-inset: 10px;
-		margin-block-start: 13px;
+		--transfer-file-inset: 12px;
+		margin-block-start: 12px;
 		overflow: hidden;
-		border: 1px solid var(--transfer-hairline);
-		border-radius: 11px;
-		background: var(--ui-surface);
+		border: 1px solid color-mix(in srgb, var(--ui-primary) 14%, var(--ui-border));
+		border-radius: 15px;
+		background: light-dark(rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.03));
 	}
 
 	.workspace-transfer-file-heading {
 		display: flex;
-		min-block-size: 32px;
+		min-block-size: 34px;
 		align-items: center;
 		justify-content: space-between;
 		padding-inline: var(--transfer-file-inset);
-		background: color-mix(in srgb, var(--ui-text) 4%, var(--ui-surface));
+		background: light-dark(color-mix(in srgb, var(--ui-primary) 5%, #f4f6fc), rgba(255, 255, 255, 0.04));
 		color: var(--ui-muted);
-		font-size: 11px;
-		font-weight: 560;
+		font-size: 11.5px;
+		font-weight: 600;
 	}
 
 	.workspace-transfer-file-list > [data-ui='button'] {

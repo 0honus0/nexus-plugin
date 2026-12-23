@@ -1,9 +1,10 @@
 import { useWorkspaceFileWindow } from '../workspace-file-window.js';
 import { computed, inject, ref, watch, onScopeDispose } from 'vue';
 import { useMediaQuery } from '@vueuse/core';
-import { FolderOpen, Keyboard, Gauge, Zap, Server, Palette, LayoutDashboard } from '@lucide/vue';
+import { Ellipsis, FolderOpen, Keyboard, Gauge, Zap, Server, Palette, LayoutDashboard } from '@lucide/vue';
 import {
 	keyboardOpenKey,
+	windowToolsKey,
 	type PresentationContext,
 	type NavigationItem,
 	type WorkspaceTool,
@@ -198,11 +199,33 @@ export function usePresentation(context: () => PresentationContext, predictionEn
 			? tools.value.filter((item) => ['files', 'commands', 'status', 'keyboard'].includes(item.id))
 			: [],
 	);
+	const windowTools = inject(windowToolsKey)!;
+	const titleActions = computed<NavigationItem[]>(() => {
+		if (!context().active) return [];
+		const actions = [...windowTools.value, ...tools.value.filter((item) => !navigation.value.includes(item))];
+		if (!layout.narrow.value) return actions;
+
+		// 状态提示依赖按钮的打开和关闭事件，保留在菜单外。
+		const commands = actions.filter((item) => !item.tooltip);
+		return [
+			...actions.filter((item) => item.tooltip),
+			{
+				id: 'more',
+				label: context().i18n.t('moreActions'),
+				icon: Ellipsis,
+				items: commands.map(({ id, label, icon, disabled }) => ({ id, label, icon, disabled })),
+
+				run(id) {
+					commands.find((item) => item.id === id)?.run?.();
+				},
+			},
+		];
+	});
 	onScopeDispose(
 		context().view.registerActions({
-			items: () => (context().active ? tools.value.filter((item) => !navigation.value.includes(item)) : []),
+			items: titleActions,
 
-			onSelect: (action, id) => tools.value.find((item) => item.id === action)?.run?.(id),
+			onSelect: (action, id) => titleActions.value.find((item) => item.id === action)?.run?.(id),
 		}),
 	);
 	watch(

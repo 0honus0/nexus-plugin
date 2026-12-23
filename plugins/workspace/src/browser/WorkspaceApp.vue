@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { keyboardOpenKey, type NavigationItem } from './presentation/presentation-types';
+	import { keyboardOpenKey, windowToolsKey, type NavigationItem } from './presentation/presentation-types';
 	import { useEventListener } from '@vueuse/core';
 	import { Pause, Play, ArrowDownUp, History } from '@lucide/vue';
 	import { UiButton, UiDialog, UiField, UiInput } from 'nexus-terminal/browser/ui';
@@ -269,6 +269,7 @@
 			});
 		return items;
 	});
+	provide(windowToolsKey, windowTools);
 	const keyboardOpen = ref(false);
 	let layoutWidth = window.innerWidth;
 	let layoutHeight = window.innerHeight;
@@ -294,7 +295,8 @@
 	provide(keyboardOpenKey, keyboardOpen);
 	onScopeDispose(
 		props.view.registerActions({
-			items: () => windowTools.value,
+			// 会话页由当前会话合并窗口操作和会话操作，保持单一菜单。
+			items: () => (active.value === 'home' ? windowTools.value : []),
 
 			onSelect(id) {
 				windowTools.value.find((item) => item.id === id)?.run?.();

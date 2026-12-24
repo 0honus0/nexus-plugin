@@ -1,1 +1,674 @@
-[]
+[
+  {
+    "id": "@nexus-terminal/document",
+    "versions": [
+      {
+        "package": {
+          "name": "@nexus-terminal/document",
+          "version": "0.0.1",
+          "type": "module",
+          "displayName": "Document storage",
+          "description": "Chunked document storage and list transfer plans for native plugins",
+          "peerDependencies": {
+            "nexus-terminal": "~0.0.1"
+          },
+          "nexus": {
+            "kind": "extension",
+            "entry": {
+              "backend": "native/backend.so"
+            },
+            "i18n": {
+              "zh-CN": {
+                "displayName": "文档存储",
+                "description": "为原生插件提供文档分块、槽位切换和列表传输策略"
+              }
+            }
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/document/v0.0.1-dev/document-0.0.1-linux-amd64.tgz",
+            "integrity": "sha256-rEeVpSO1QdQpoKSmf/bBJo9rrhCSSeyQACujIGjTlzk=",
+            "platform": {
+              "os": "linux",
+              "arch": "amd64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          },
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/document/v0.0.1-dev/document-0.0.1-linux-arm64.tgz",
+            "integrity": "sha256-ER6GVQ7MWf5tBIGysM0bt4jHLHfgYYpOmnR9eUdOy8c=",
+            "platform": {
+              "os": "linux",
+              "arch": "arm64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "@nexus-terminal/ui",
+    "versions": [
+      {
+        "package": {
+          "name": "@nexus-terminal/ui",
+          "version": "0.0.1",
+          "type": "module",
+          "displayName": "Shared UI",
+          "description": "Shared cards, tabs, comboboxes, catalog styles, keyboard focus and input scaling for browser plugins",
+          "peerDependencies": {
+            "nexus-terminal": "~0.0.1"
+          },
+          "nexus": {
+            "kind": "extension",
+            "entry": {
+              "frontend": "dist/browser/index.js"
+            },
+            "i18n": {
+              "zh-CN": {
+                "displayName": "公共界面",
+                "description": "提供卡片、页签、组合框、列表样式、键盘焦点管理和输入缩放"
+              }
+            }
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/ui/v0.0.1-dev/ui-0.0.1.tgz",
+            "integrity": "sha256-CYsF1wWky27KFtOg+xz2UrqLBerWO//ellb4OrGlN+c="
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "@nexus-terminal/utils",
+    "versions": [
+      {
+        "package": {
+          "name": "@nexus-terminal/utils",
+          "version": "0.0.1",
+          "type": "module",
+          "displayName": "Browser Utilities",
+          "description": "Format network addresses for browser plugins",
+          "peerDependencies": {
+            "nexus-terminal": "~0.0.1"
+          },
+          "nexus": {
+            "kind": "extension",
+            "icon": "wrench",
+            "entry": {
+              "frontend": "dist/browser/index.js"
+            },
+            "i18n": {
+              "zh-CN": {
+                "displayName": "基础工具",
+                "description": "为浏览器插件提供网络地址格式化能力"
+              }
+            }
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/utils/v0.0.1-dev/utils-0.0.1.tgz",
+            "integrity": "sha256-9DvcTcI1L7r5oT3DMNMBKkPEfkOLUsjXiAAd2hrB2m0="
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "@nexus-terminal/oidc",
+    "versions": [
+      {
+        "package": {
+          "name": "@nexus-terminal/oidc",
+          "version": "0.0.1",
+          "type": "module",
+          "displayName": "OpenID Connect",
+          "description": "Sign in with an OpenID Connect provider",
+          "peerDependencies": {
+            "nexus-terminal": "~0.0.1"
+          },
+          "nexus": {
+            "kind": "application",
+            "icon": "shield-check",
+            "entry": {
+              "frontend": "dist/browser/index.js",
+              "backend": "native/backend.so"
+            },
+            "login": {
+              "id": "oidc",
+              "start": "start",
+              "finish": "finish",
+              "redirect": true
+            },
+            "i18n": {
+              "zh-CN": {
+                "description": "使用 OpenID Connect 身份提供方登录",
+                "displayName": "OpenID Connect"
+              }
+            }
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/oidc/v0.0.1-dev/oidc-0.0.1-linux-amd64.tgz",
+            "integrity": "sha256-dy54lLZ5atAJ06KnyUyEQHDOnoLrBcDDEtU6ujA4TwI=",
+            "platform": {
+              "os": "linux",
+              "arch": "amd64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          },
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/oidc/v0.0.1-dev/oidc-0.0.1-linux-arm64.tgz",
+            "integrity": "sha256-H6Hkuf0ElYA55ei040IGbQSo9xFErFRGTApfns2k9do=",
+            "platform": {
+              "os": "linux",
+              "arch": "arm64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "@nexus-terminal/passkey",
+    "versions": [
+      {
+        "package": {
+          "name": "@nexus-terminal/passkey",
+          "version": "0.0.1",
+          "type": "module",
+          "displayName": "Passkeys",
+          "description": "Sign in with WebAuthn passkeys",
+          "peerDependencies": {
+            "nexus-terminal": "~0.0.1"
+          },
+          "nexus": {
+            "kind": "application",
+            "icon": "fingerprint",
+            "entry": {
+              "frontend": "dist/browser/index.js",
+              "backend": "native/backend.so"
+            },
+            "login": {
+              "id": "passkey",
+              "start": "options",
+              "finish": "verify",
+              "redirect": false
+            },
+            "i18n": {
+              "zh-CN": {
+                "description": "管理通行密钥并用于登录",
+                "displayName": "通行密钥"
+              }
+            }
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/passkey/v0.0.1-dev/passkey-0.0.1-linux-amd64.tgz",
+            "integrity": "sha256-kn7RVqrCkoEoM8Byaf2ZwTWCdSKLHJPWFXRjOlhxPf0=",
+            "platform": {
+              "os": "linux",
+              "arch": "amd64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          },
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/passkey/v0.0.1-dev/passkey-0.0.1-linux-arm64.tgz",
+            "integrity": "sha256-zrLYGptAnAFXTvmEpSDzd3VVWCu9zOkWaidAfwe+zuk=",
+            "platform": {
+              "os": "linux",
+              "arch": "arm64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "@nexus-terminal/theme",
+    "versions": [
+      {
+        "package": {
+          "name": "@nexus-terminal/theme",
+          "version": "0.0.1",
+          "type": "module",
+          "displayName": "Theme",
+          "description": "Customize light and dark palettes and component corners in Nexus",
+          "peerDependencies": {
+            "nexus-terminal": "~0.0.1"
+          },
+          "nexus": {
+            "kind": "application",
+            "icon": "palette",
+            "entry": {
+              "frontend": "dist/browser/index.js"
+            },
+            "i18n": {
+              "zh-CN": {
+                "displayName": "主题",
+                "description": "自定义 Nexus 的浅色、深色配色和组件圆角"
+              }
+            }
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/theme/v0.0.1-dev/theme-0.0.1.tgz",
+            "integrity": "sha256-p19FLKhamvsYyuZ20GKjnMWpQoxl4X1xAhpt6jKliCI="
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "@nexus-terminal/credentials",
+    "versions": [
+      {
+        "package": {
+          "name": "@nexus-terminal/credentials",
+          "version": "0.0.1",
+          "type": "module",
+          "displayName": "Credentials",
+          "description": "Manage usernames, passwords and SSH keys",
+          "peerDependencies": {
+            "nexus-terminal": "~0.0.1"
+          },
+          "nexus": {
+            "kind": "application",
+            "icon": "key-round",
+            "entry": {
+              "frontend": "dist/browser/index.js",
+              "backend": "native/backend.so"
+            },
+            "dependsOn": {
+              "@nexus-terminal/document": "~0.0.1",
+              "@nexus-terminal/ui": "~0.0.1"
+            },
+            "i18n": {
+              "zh-CN": {
+                "description": "管理用户名、密码和 SSH 密钥",
+                "displayName": "认证管理"
+              }
+            }
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/credentials/v0.0.1-dev/credentials-0.0.1-linux-amd64.tgz",
+            "integrity": "sha256-wHbok3cx8c3mStAL9R23jE4oruElqe9R2Dq1r10qfh4=",
+            "platform": {
+              "os": "linux",
+              "arch": "amd64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          },
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/credentials/v0.0.1-dev/credentials-0.0.1-linux-arm64.tgz",
+            "integrity": "sha256-hiMXAJRzR4YVWnTOiPeUQWr+RIOFLSKWM+f7Fv6KVVQ=",
+            "platform": {
+              "os": "linux",
+              "arch": "arm64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "@nexus-terminal/connections",
+    "versions": [
+      {
+        "package": {
+          "name": "@nexus-terminal/connections",
+          "version": "0.0.1",
+          "type": "module",
+          "displayName": "Connections",
+          "description": "Manage SSH, RDP and VNC connections",
+          "peerDependencies": {
+            "nexus-terminal": "~0.0.1"
+          },
+          "nexus": {
+            "kind": "application",
+            "icon": "server",
+            "entry": {
+              "frontend": "dist/browser/index.js",
+              "backend": "native/backend.so"
+            },
+            "dependsOn": {
+              "@nexus-terminal/document": "~0.0.1",
+              "@nexus-terminal/ui": "~0.0.1",
+              "@nexus-terminal/utils": "~0.0.1",
+              "@nexus-terminal/credentials": "~0.0.1"
+            },
+            "i18n": {
+              "zh-CN": {
+                "description": "管理 SSH、RDP 和 VNC 连接",
+                "displayName": "连接管理"
+              }
+            }
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/connections/v0.0.1-dev/connections-0.0.1-linux-amd64.tgz",
+            "integrity": "sha256-m2nJ/CTOueHKIHXyluBNRkT/pMWfEQ11bfT+Qw1/6sA=",
+            "platform": {
+              "os": "linux",
+              "arch": "amd64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          },
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/connections/v0.0.1-dev/connections-0.0.1-linux-arm64.tgz",
+            "integrity": "sha256-Dhm//EIiz1LJWhyFICuGC9FBj7vK9Y3AWfumtScvbjo=",
+            "platform": {
+              "os": "linux",
+              "arch": "arm64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "@nexus-terminal/desktop-tools",
+    "versions": [
+      {
+        "package": {
+          "name": "@nexus-terminal/desktop-tools",
+          "version": "0.0.1",
+          "type": "module",
+          "displayName": "Desktop Tools",
+          "description": "RDP and VNC sessions, certificate verification and browser clients",
+          "peerDependencies": {
+            "nexus-terminal": "~0.0.1"
+          },
+          "nexus": {
+            "kind": "extension",
+            "icon": "wrench",
+            "entry": {
+              "frontend": "dist/browser/index.js",
+              "backend": "native/backend.so"
+            },
+            "dependsOn": {
+              "@nexus-terminal/connections": "~0.0.1",
+              "@nexus-terminal/credentials": "~0.0.1"
+            },
+            "i18n": {
+              "zh-CN": {
+                "displayName": "桌面工具",
+                "description": "RDP、VNC 会话、证书验证与浏览器客户端"
+              }
+            }
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/desktop-tools/v0.0.1-dev/desktop-tools-0.0.1-linux-amd64.tgz",
+            "integrity": "sha256-CP+xudkORyhNyU5Xf9Z/hsuZAfyJAcZvpgwzT+4m5LE=",
+            "platform": {
+              "os": "linux",
+              "arch": "amd64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          },
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/desktop-tools/v0.0.1-dev/desktop-tools-0.0.1-linux-arm64.tgz",
+            "integrity": "sha256-6NilKG0/ANIMsRe737M/WMleDTKvOad2luXoKEEpESw=",
+            "platform": {
+              "os": "linux",
+              "arch": "arm64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "@nexus-terminal/ssh-tools",
+    "versions": [
+      {
+        "package": {
+          "name": "@nexus-terminal/ssh-tools",
+          "version": "0.0.1",
+          "type": "module",
+          "displayName": "SSH Tools",
+          "description": "Connect saved SSH profiles, manage remote files and read server status",
+          "peerDependencies": {
+            "nexus-terminal": "~0.0.1"
+          },
+          "nexus": {
+            "kind": "extension",
+            "icon": "wrench",
+            "entry": {
+              "backend": "native/backend.so"
+            },
+            "dependsOn": {
+              "@nexus-terminal/connections": "~0.0.1",
+              "@nexus-terminal/credentials": "~0.0.1"
+            },
+            "i18n": {
+              "zh-CN": {
+                "displayName": "SSH 工具",
+                "description": "连接已保存的 SSH 档案、管理远程文件和读取服务器状态"
+              }
+            }
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/ssh-tools/v0.0.1-dev/ssh-tools-0.0.1-linux-amd64.tgz",
+            "integrity": "sha256-1O4nYmema7klfKV6suLOkx2803B9NyT3jJZO0b3aXtA=",
+            "platform": {
+              "os": "linux",
+              "arch": "amd64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          },
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/ssh-tools/v0.0.1-dev/ssh-tools-0.0.1-linux-arm64.tgz",
+            "integrity": "sha256-J40I6nEqQgHIhi/nYpucON2myTPTkJN87AIDJmL/+hg=",
+            "platform": {
+              "os": "linux",
+              "arch": "arm64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "@nexus-terminal/remote-desktop",
+    "versions": [
+      {
+        "package": {
+          "name": "@nexus-terminal/remote-desktop",
+          "version": "0.0.1",
+          "type": "module",
+          "displayName": "Remote Desktop",
+          "description": "RDP and VNC with native browser clients or a Guacamole gateway",
+          "peerDependencies": {
+            "nexus-terminal": "~0.0.1"
+          },
+          "nexus": {
+            "kind": "application",
+            "icon": "monitor",
+            "entry": {
+              "frontend": "dist/browser/index.js"
+            },
+            "dependsOn": {
+              "@nexus-terminal/ui": "~0.0.1",
+              "@nexus-terminal/connections": "~0.0.1",
+              "@nexus-terminal/credentials": "~0.0.1",
+              "@nexus-terminal/utils": "~0.0.1",
+              "@nexus-terminal/desktop-tools": "~0.0.1"
+            },
+            "i18n": {
+              "zh-CN": {
+                "displayName": "远程桌面",
+                "description": "使用原生或 Guacamole 模式连接 RDP 和 VNC"
+              }
+            }
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/remote-desktop/v0.0.1-dev/remote-desktop-0.0.1.tgz",
+            "integrity": "sha256-w+B3L82Hv4jr8qs68TTr2pPCDou/yY7F8LwHjtci6Ek="
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "@nexus-terminal/file-manager",
+    "versions": [
+      {
+        "package": {
+          "name": "@nexus-terminal/file-manager",
+          "version": "0.0.1",
+          "type": "module",
+          "displayName": "File Manager",
+          "description": "Browse and transfer files on saved SSH connections",
+          "peerDependencies": {
+            "nexus-terminal": "~0.0.1"
+          },
+          "nexus": {
+            "kind": "application",
+            "icon": "folder-open",
+            "entry": {
+              "frontend": "dist/browser/index.js",
+              "backend": "native/backend.so"
+            },
+            "dependsOn": {
+              "@nexus-terminal/connections": "~0.0.1",
+              "@nexus-terminal/credentials": "~0.0.1",
+              "@nexus-terminal/ssh-tools": "~0.0.1",
+              "@nexus-terminal/ui": "~0.0.1",
+              "@nexus-terminal/utils": "~0.0.1"
+            },
+            "i18n": {
+              "zh-CN": {
+                "displayName": "文件管理器",
+                "description": "浏览和传输已保存 SSH 连接上的文件"
+              }
+            }
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/file-manager/v0.0.1-dev/file-manager-0.0.1-linux-amd64.tgz",
+            "integrity": "sha256-vBVNWZzessRhx/XGLiYwqfKQL11EWHpjbNtTTDwD0Gc=",
+            "platform": {
+              "os": "linux",
+              "arch": "amd64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          },
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/file-manager/v0.0.1-dev/file-manager-0.0.1-linux-arm64.tgz",
+            "integrity": "sha256-bxEhcbwZz39LstLcegrsjvnkDnohKGsL5prZrt3F87s=",
+            "platform": {
+              "os": "linux",
+              "arch": "arm64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "@nexus-terminal/workspace",
+    "versions": [
+      {
+        "package": {
+          "name": "@nexus-terminal/workspace",
+          "version": "0.0.1",
+          "type": "module",
+          "displayName": "Remote Terminal",
+          "description": "SSH terminals, server status, quick commands and optional file management",
+          "peerDependencies": {
+            "nexus-terminal": "~0.0.1"
+          },
+          "nexus": {
+            "kind": "application",
+            "icon": "square-terminal",
+            "entry": {
+              "frontend": "dist/browser/index.js",
+              "backend": "native/backend.so"
+            },
+            "dependsOn": {
+              "@nexus-terminal/document": "~0.0.1",
+              "@nexus-terminal/credentials": "~0.0.1",
+              "@nexus-terminal/connections": "~0.0.1",
+              "@nexus-terminal/ssh-tools": "~0.0.1",
+              "@nexus-terminal/ui": "~0.0.1",
+              "@nexus-terminal/utils": "~0.0.1"
+            },
+            "optionalServices": {
+              "@nexus-terminal/file-manager": "~0.0.1"
+            },
+            "i18n": {
+              "zh-CN": {
+                "displayName": "远程终端",
+                "description": "SSH 终端、服务器状态和快捷指令，可选文件管理"
+              }
+            }
+          }
+        },
+        "distributions": [
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/workspace/v0.0.1-dev/workspace-0.0.1-linux-amd64.tgz",
+            "integrity": "sha256-P/hK1W13WSCpuYsiq+vpvizPT5459wsqUVGy5JJYUMY=",
+            "platform": {
+              "os": "linux",
+              "arch": "amd64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          },
+          {
+            "tarball": "https://github.com/0honus0/nexus-plugin/releases/download/workspace/v0.0.1-dev/workspace-0.0.1-linux-arm64.tgz",
+            "integrity": "sha256-rCVEJCvza2xnEEsWZVKJpUmAp+dcPhxCBgGPDfQclpc=",
+            "platform": {
+              "os": "linux",
+              "arch": "arm64",
+              "libc": "glibc",
+              "abi": "1"
+            }
+          }
+        ]
+      }
+    ]
+  }
+]
